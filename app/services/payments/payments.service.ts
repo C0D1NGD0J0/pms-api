@@ -1529,6 +1529,11 @@ export class PaymentService implements ICronProvider {
           ...(data.receipt
             ? { receipt: { ...data.receipt, uploadedBy: recordedBy, uploadedAt: now } }
             : {}),
+          ...(data.managerReview && {
+            'managerReview.reviewedBy': data.managerReview.reviewedBy,
+            'managerReview.reviewedAt': data.managerReview.reviewedAt,
+            ...(data.managerReview.notes && { 'managerReview.notes': data.managerReview.notes }),
+          }),
         },
         $push: {
           notes: {
@@ -2145,6 +2150,10 @@ export class PaymentService implements ICronProvider {
       throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
     }
     this.assertAmountMatchesCharge(payment, input.amount);
+    // An open card checkout could still be paid on top of the offline payment. A Stripe one is
+    // closed here; a Paystack one can't be, so Paystack refunds a card payment that arrives
+    // while the proof is in review (PaystackPaymentService.settleTransaction).
+    await this.expireOpenCardCheckout(payment);
 
     // Only while the charge is unchanged and nothing is already waiting for review
     const updated = await this.paymentDAO.update(
@@ -2175,6 +2184,14 @@ export class PaymentService implements ICronProvider {
     );
     if (!updated) {
       throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+    }
+
+    // A rejected earlier proof's receipt is replaced: remove its file so it isn't left behind
+    const previousReceiptKey = payment.tenantProof ? payment.receipt?.key : undefined;
+    if (previousReceiptKey && previousReceiptKey !== receipt.key) {
+      this.s3Service?.deleteFile(previousReceiptKey).catch((error) => {
+        this.log.warn({ error, cuid, pytuid }, 'Could not remove the replaced proof receipt');
+      });
     }
 
     this.log.info({ cuid, pytuid }, 'Tenant submitted proof of payment');
@@ -2303,11 +2320,16 @@ export class PaymentService implements ICronProvider {
         baseAmount: payment.baseAmount,
         paidAt: payment.tenantProof!.paidAt,
         receipt: payment.receipt,
+        // Saved with the settlement in one write, so the audit trail can't miss the reviewer
+        managerReview: {
+          reviewedBy: new Types.ObjectId(reviewerId),
+          reviewedAt: dayjs().toDate(),
+          ...(data?.notes ? { notes: data.notes } : {}),
+        },
       },
       // The manager confirmed it themselves — no second review needed
       'pm_initiated'
     );
-    await this.paymentDAO.update({ _id: payment._id }, { $set: review });
 
     this.emitterService.emit(EventTypes.PAYMENT_SUCCEEDED, {
       cuid,

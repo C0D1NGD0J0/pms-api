@@ -545,7 +545,7 @@ export class PaymentController {
     });
 
     // An approved tenant proof was just recorded as a manual payment: build its receipt PDF
-    if (decision !== 'reject' && result.data?.tenantProof) {
+    if (decision === 'approve' && result.data?.tenantProof) {
       this.invoiceService.requestInvoice(pytuid, cuid).catch((err) => {
         this.log.warn({ err, pytuid, cuid }, 'Background receipt generation failed to queue');
       });

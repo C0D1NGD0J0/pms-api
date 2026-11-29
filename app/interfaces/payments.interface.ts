@@ -145,6 +145,31 @@ export interface IPaymentDocument extends Document {
   cuid: string;
 }
 
+export interface IManualPaymentFormData {
+  /** Set by the service when a manager approves a tenant's proof — never taken from a request */
+  managerReview?: { reviewedBy: Types.ObjectId; reviewedAt: Date; notes?: string };
+  receipt?: {
+    url?: string;
+    filename?: string;
+    key?: string;
+  };
+  paymentType: PaymentRecordType;
+  paymentMethod: PaymentMethod;
+  status?: PaymentRecordStatus;
+  period?: IPaymentPeriod;
+  processingFee?: number; // In cents
+  description?: string;
+  propertyId?: string; // Property ID (pid) — used when no lease
+  baseAmount: number; // In cents
+  /** Tenant's User.uid — resolved to the internal id by the service */
+  tenantUid: string;
+  leaseId?: string;
+  unitId?: string; // Unit ID (puid) — used when no lease
+  pytuid?: string; // Open charge to settle; when omitted the service auto-matches one
+  mruid?: string; // Maintenance request the payment is for
+  paidAt: Date;
+}
+
 /**
  * Shape of each item returned by getPayments (list view).
  */
@@ -168,29 +193,6 @@ export interface IPaymentListItem {
   amount: number;
   dueDate: Date;
   paidAt?: Date;
-}
-
-export interface IManualPaymentFormData {
-  receipt?: {
-    url?: string;
-    filename?: string;
-    key?: string;
-  };
-  paymentType: PaymentRecordType;
-  paymentMethod: PaymentMethod;
-  status?: PaymentRecordStatus;
-  period?: IPaymentPeriod;
-  processingFee?: number; // In cents
-  description?: string;
-  propertyId?: string; // Property ID (pid) — used when no lease
-  baseAmount: number; // In cents
-  /** Tenant's User.uid — resolved to the internal id by the service */
-  tenantUid: string;
-  leaseId?: string;
-  unitId?: string; // Unit ID (puid) — used when no lease
-  pytuid?: string; // Open charge to settle; when omitted the service auto-matches one
-  mruid?: string; // Maintenance request the payment is for
-  paidAt: Date;
 }
 
 export interface IPaymentFormData {

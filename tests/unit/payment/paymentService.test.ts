@@ -7907,7 +7907,11 @@ describe('PaymentService - tenant proof of payment', () => {
     reference: 'TRF-88213',
   };
 
-  const setup = (paymentOverrides: Record<string, any> = {}, leaseMethod = 'bank-transfer') => {
+  const setup = (
+    paymentOverrides: Record<string, any> = {},
+    leaseMethod = 'bank-transfer',
+    services: Record<string, any> = {}
+  ) => {
     const payment = makePayment({
       tenant: PROFILE_ID,
       baseAmount: 150000,
@@ -7933,6 +7937,7 @@ describe('PaymentService - tenant proof of payment', () => {
         findFirst: jest.fn().mockResolvedValue({ fees: { acceptedPaymentMethod: leaseMethod } }),
       } as any,
       emitterService: emitterService as any,
+      ...services,
     });
     return { svc, payment, paymentDAO, emitterService };
   };
@@ -8025,6 +8030,49 @@ describe('PaymentService - tenant proof of payment', () => {
         svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
       ).rejects.toThrow(t('payment.errors.proofNotAllowed'));
     });
+    it('closes an open card checkout first, so the charge cannot also be paid by card', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'expired' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_open' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(expireCheckoutSession).toHaveBeenCalledWith('stripe', 'cs_open');
+      expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+        $unset: { cardCheckoutSessionId: 1 },
+      });
+    });
+
+    it('refuses proof when a card checkout for the charge was already paid', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'complete' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_paid' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toBeInstanceOf(BadRequestError);
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it('removes the receipt of a rejected earlier proof when a new one is sent', async () => {
+      const deleteFile = jest.fn().mockResolvedValue({});
+      const oldReceipt = { url: 'https://bucket.s3/old.pdf', key: 'payment/old.pdf' };
+      const { svc, payment } = setup(
+        { receipt: oldReceipt, tenantProof: { ...PROOF, submittedAt: new Date() } },
+        undefined,
+        { s3Service: { deleteFile } }
+      );
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(deleteFile).toHaveBeenCalledWith('payment/old.pdf');
+    });
   });
 
   describe('reviewManualPayment — tenant proof', () => {
@@ -8036,7 +8084,7 @@ describe('PaymentService - tenant proof of payment', () => {
     });
 
     it("approving records the charge as a manual payment with the tenant's receipt", async () => {
-      const { svc, payment, emitterService } = setup(inReview());
+      const { svc, payment, paymentDAO, emitterService } = setup(inReview());
       const recordManualPayment = jest
         .spyOn(svc, 'recordManualPayment')
         .mockResolvedValue({ success: true, data: payment } as any);
@@ -8054,9 +8102,15 @@ describe('PaymentService - tenant proof of payment', () => {
           paidAt: PROOF.paidAt,
           receipt: RECEIPT,
           paymentMethod: PaymentMethod.BANK_TRANSFER,
+          // The reviewer is saved in the same write that settles the charge
+          managerReview: expect.objectContaining({
+            reviewedBy: new Types.ObjectId(REVIEWER_ID),
+            reviewedAt: expect.any(Date),
+          }),
         }),
         'pm_initiated'
       );
+      expect(paymentDAO.update).not.toHaveBeenCalled(); // no second, separate write
       expect(emitterService.emit).toHaveBeenCalledWith(
         EventTypes.PAYMENT_SUCCEEDED,
         expect.objectContaining({ pytuid: payment.pytuid, tenantId: PROFILE_ID.toString() })

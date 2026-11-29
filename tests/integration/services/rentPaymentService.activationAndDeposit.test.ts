@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { t } from '@shared/languages';
 import { UserDAO } from '@dao/userDAO';
 import { LeaseDAO } from '@dao/leaseDAO';
 import mongoose, { Types } from 'mongoose';
@@ -320,7 +321,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           dueDate: notAnniversary.toDate(),
           period: { month: notAnniversary.month() + 1, year: notAnniversary.year() },
         } as any)
-      ).rejects.toThrow(/paid yearly/);
+      ).rejects.toThrow(t('payment.errors.annualPeriodRequired'));
     });
 
     it('bills the lease-year for its anniversary period and tags it annual', async () => {

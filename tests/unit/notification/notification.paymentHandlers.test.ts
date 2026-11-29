@@ -16,6 +16,7 @@ import {
   handlePadPreDebitNotification,
   handlePaymentRetriedWithCard,
   handlePaymentRequestCreated,
+  handlePaymentProofRejected,
   handleDepositRefundFailed,
   handlePaymentRefundFailed,
   handlePadMandateConfirmed,
@@ -540,6 +541,34 @@ describe('handlePaymentRefunded', () => {
       refundAmount: 50000,
     });
     expect(emailCall(ctx, 'paymentRefunded').to).toBe('tenant@example.com');
+  });
+});
+
+describe('payment proof notices', () => {
+  it('tells the tenant why their proof was rejected, in-app and by email', async () => {
+    const ctx = buildCtx();
+    await handlePaymentProofRejected(ctx, {
+      cuid: CUID,
+      pytuid: 'PYT-RENT',
+      amount: 150000,
+      currency: 'CAD',
+      tenantId: tenantProfile._id.toString(),
+      reason: 'Reference not on our statement',
+    });
+
+    const [notice] = individualNotices(ctx);
+    expect(notice.message).toContain('Reference not on our statement');
+
+    // The existing payment-failed email, with the rejection as the reason and no Pay button
+    const email = emailCall(ctx, 'paymentFailed');
+    expect(email.emailType).toBe(MailType.PAYMENT_FAILED);
+    expect(email.data.failureReason).toBe('Reference not on our statement');
+    expect(email.data.hostedInvoiceUrl).toBeUndefined();
+    const { html, text } = await renderTemplate('payment', 'payment-failed', email.data);
+    expect(html).toContain('Reference not on our statement');
+    expect(html).toContain('CA$1,500.00');
+    expect(html).not.toContain('Pay Now');
+    expect(text).toContain('Reason: Reference not on our statement');
   });
 });
 

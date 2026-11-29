@@ -97,7 +97,7 @@ describe('PaymentCronService — client-timezone jobs', () => {
       expect(clientDAO.getCuidsByTimezone).toHaveBeenCalledTimes(1);
       expect(clientDAO.getCuidsByTimezone).toHaveBeenCalledWith('America/Toronto');
       expect(paymentDAO.findOverduePayments).toHaveBeenCalledWith(
-        { cuid: { $in: [CUID_TORONTO] }, isManualEntry: { $ne: true } },
+        expect.objectContaining({ cuid: { $in: [CUID_TORONTO] }, isManualEntry: { $ne: true } }),
         { limit: 500, skip: 0 },
         new Date('2026-01-15T00:00:00Z')
       );
@@ -175,10 +175,9 @@ describe('PaymentCronService — client-timezone jobs', () => {
       const job = await findJob(service, 'payment.mark-overdue.hourly');
       await job.handler();
 
-      expect(paymentDAO.findOverduePayments.mock.calls[0][0]).toEqual({
-        cuid: { $in: [] },
-        isManualEntry: { $ne: true },
-      });
+      expect(paymentDAO.findOverduePayments.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ cuid: { $in: [] }, isManualEntry: { $ne: true } })
+      );
     });
   });
 

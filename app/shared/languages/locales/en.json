@@ -646,12 +646,22 @@
       "cardDeclined": "The card on file was declined. Please pay by card with another card or contact your bank.",
       "annualPeriodRequired": "This lease is paid yearly — choose the lease-year (the start-date anniversary month) to bill.",
       "needsReview": "This payment was received but is being reviewed by your property manager before it's recorded.",
-      "cardCheckoutTypeUnsupported": "This charge can't be paid by card online."
+      "cardCheckoutTypeUnsupported": "This charge can't be paid by card online.",
+      "proofNotAllowed": "Proof of payment can only be sent for a charge you pay outside the app.",
+      "proofAlreadySubmitted": "Proof of payment for this charge is already waiting for your property manager.",
+      "proofReceiptRequired": "Please attach your receipt.",
+      "amountMustMatchCharge": "The amount must match the full charge. Partial payments aren't supported.",
+      "noReviewNeeded": "This payment isn't waiting for a review.",
+      "onlyProofCanBeRejected": "Only a tenant's proof of payment can be rejected."
     },
     "success": {
       "instantPayoutRequested": "Instant payout requested. Funds usually arrive within 30 minutes.",
       "cardCharged": "Payment received. Thank you!",
-      "cardChargeProcessing": "Your payment is being processed. It will show as paid shortly."
+      "cardChargeProcessing": "Your payment is being processed. It will show as paid shortly.",
+      "proofSubmitted": "Proof of payment sent. Your property manager will confirm it.",
+      "proofConfirmed": "Payment confirmed.",
+      "proofRejected": "Proof of payment rejected. The tenant has been told why.",
+      "reviewConfirmed": "Payment review confirmed."
     },
     "instantPayoutReasons": {
       "country_not_supported": "instant payouts are not offered in your payout account's country",
@@ -1092,7 +1102,11 @@
       },
       "paymentNeedsReview": {
         "title": "Payment Needs Review",
-        "message": "A card payment of {{amount}} (reference {{reference}}) was received but couldn't be matched to its charge, so it hasn't been recorded. Please review it, then record or refund it."
+        "message": "A payment of {{amount}} (reference {{reference}}) needs your review before it's recorded. Please check it, then record, refund or reject it."
+      },
+      "proofRejectedTenant": {
+        "title": "Payment Proof Not Accepted",
+        "message": "Your proof of payment for {{amount}} was not accepted. Reason: {{reason}}. Please check it and send it again."
       }
     },
     "fragments": {

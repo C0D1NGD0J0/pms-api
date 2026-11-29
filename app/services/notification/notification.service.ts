@@ -102,6 +102,7 @@ import {
   handlePadPreDebitNotification,
   handlePaymentRetriedWithCard,
   handlePaymentRequestCreated,
+  handlePaymentProofRejected,
   handleDepositRefundFailed,
   handlePaymentRefundFailed,
   handlePadMandateConfirmed,
@@ -1610,6 +1611,9 @@ export class NotificationService {
     );
     this.emitterService.on(EventTypes.PAYMENT_REFUND_FAILED, (p) =>
       handlePaymentRefundFailed(ctx, p)
+    );
+    this.emitterService.on(EventTypes.PAYMENT_PROOF_REJECTED, (p) =>
+      handlePaymentProofRejected(ctx, p)
     );
     this.emitterService.on(EventTypes.PAYMENT_NEEDS_REVIEW, (p) =>
       handlePaymentNeedsReview(ctx, p)

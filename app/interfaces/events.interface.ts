@@ -58,6 +58,7 @@ export enum EventTypes {
   VACATE_REQUEST_REJECTED = 'vacate:request:rejected',
   GUEST_PASS_ACKNOWLEDGED = 'guestPass:acknowledged',
   INSPECTION_AI_ANALYZED = 'inspection:ai:analyzed',
+  PAYMENT_PROOF_REJECTED = 'payment:proof:rejected',
   DEPOSIT_REFUND_FAILED = 'deposit:refund:failed',
   PAYMENT_REFUND_FAILED = 'payment:refund:failed',
   PAD_MANDATE_CONFIRMED = 'pad:mandate:confirmed',
@@ -193,6 +194,7 @@ export type EventPayloadMap = {
   [EventTypes.PAYMENT_RETRIED_WITH_CARD]: PaymentRetriedWithCardPayload;
   [EventTypes.DEPOSIT_REFUND_FAILED]: DepositRefundFailedPayload;
   [EventTypes.PAYMENT_REFUND_FAILED]: PaymentRefundFailedPayload;
+  [EventTypes.PAYMENT_PROOF_REJECTED]: PaymentProofRejectedPayload;
   [EventTypes.PAYMENT_NEEDS_REVIEW]: PaymentNeedsReviewPayload;
   [EventTypes.PAYMENT_REQUEST_CREATED]: PaymentRequestCreatedPayload;
   [EventTypes.PAYMENT_CANCELLED]: PaymentCancelledPayload;
@@ -780,6 +782,17 @@ export interface PaymentDisputeWonPayload {
   cuid: string;
 }
 
+/** A refund the payment provider accepted later failed, so the tenant's money did not go back. */
+/** A manager rejected a tenant's proof of payment; the charge is still owed. */
+export interface PaymentProofRejectedPayload {
+  currency: string;
+  tenantId: string; // Profile _id
+  amount: number; // cents
+  pytuid: string;
+  reason: string;
+  cuid: string;
+}
+
 export interface PadMandateConfirmedPayload {
   institutionName?: string;
   accountLast4?: string;
@@ -991,7 +1004,6 @@ export interface MaintenanceFundsAvailablePayload {
   cuid: string;
 }
 
-/** A refund the payment provider accepted later failed, so the tenant's money did not go back. */
 export interface PaymentRefundFailedPayload {
   currency: string;
   amount: number; // cents

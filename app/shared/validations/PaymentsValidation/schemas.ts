@@ -93,6 +93,26 @@ export const recordManualPayment = z
     path: ['leaseId'],
   });
 
+const proofText = (field: string) =>
+  safeString.pipe(
+    z
+      .string()
+      .trim()
+      .min(1, `${field} is required`)
+      .max(100, `${field} cannot exceed 100 characters`)
+  );
+
+// Tenant proof of an offline payment. The receipt file is required too (checked on upload).
+export const submitPaymentProof = z.object({
+  amount: z.coerce.number().int().min(1, 'Amount must be at least 1 cent'),
+  paidAt: calendarDate().refine(isNotFutureDate, {
+    message: 'Payment date cannot be in the future',
+  }),
+  bankName: proofText('Bank name'),
+  senderName: proofText('Sender name'),
+  reference: proofText('Reference'),
+});
+
 export const refundPayment = z.object({
   amount: z.number().int().positive('Refund amount must be positive').optional(),
   reason: z.string().trim().max(500, 'Reason cannot exceed 500 characters').optional(),
@@ -153,6 +173,13 @@ export const releaseDeposit = z.object({
   reason: z.string().trim().max(500, 'Reason cannot exceed 500 characters').optional(),
 });
 
-export const reviewPayment = z.object({
-  notes: z.string().trim().max(500, 'Notes cannot exceed 500 characters').optional(),
-});
+export const reviewPayment = z
+  .object({
+    notes: z.string().trim().max(500, 'Notes cannot exceed 500 characters').optional(),
+    // reject is only for a tenant's proof of payment; the reason goes in notes
+    decision: z.enum(['approve', 'reject']).default('approve'),
+  })
+  .refine((data) => data.decision !== 'reject' || !!data.notes, {
+    message: 'A reason is required to reject',
+    path: ['notes'],
+  });

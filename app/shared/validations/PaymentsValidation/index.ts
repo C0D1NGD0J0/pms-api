@@ -16,6 +16,7 @@ export const PaymentValidations = {
   cardCheckoutParams: schemas.cardCheckoutParams,
   cardCheckoutBody: schemas.cardCheckoutBody,
   cardCheckoutConfirmQuery: schemas.cardCheckoutConfirmQuery,
+  submitPaymentProof: schemas.submitPaymentProof,
   listPaymentsQuery: schemas.listPaymentsQuery,
   paymentStatsQuery: schemas.paymentStatsQuery,
 };

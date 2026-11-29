@@ -279,7 +279,26 @@ router.post(
   })
 );
 
-// PM/admin confirms a staff-initiated manual payment entry, clears the review flag.
+// Tenant proof of an offline payment (receipt + details). Ownership is checked in the service.
+router.post(
+  '/:cuid/:pytuid/proof',
+  basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.PAYMENT, PermissionAction.CREATE),
+  idempotency,
+  diskUpload(['receipt.file']),
+  scanFile,
+  validateRequest({
+    params: UtilsValidations.cuid.merge(UtilsValidations.pytuid),
+    body: PaymentValidations.submitPaymentProof,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.submitPaymentProof(req, res);
+  })
+);
+
+// PM/admin reviews a payment in the review queue: a staff-initiated manual entry, or a tenant's
+// proof of an offline payment (approve, or reject with a reason in `notes`).
 router.patch(
   '/:cuid/:pytuid/review',
   basicLimiter({ max: 20, windowMs: 15 * 60 * 1000 }),

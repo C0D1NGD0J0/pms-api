@@ -197,6 +197,21 @@ const PaymentSchema = new Schema<IPaymentDocument>(
       uploadedAt: { type: Date },
       uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     },
+    // Form details of a tenant's proof of an offline payment (the receipt is in `receipt`, the
+    // review in `managerReview`)
+    tenantProof: {
+      type: new Schema(
+        {
+          paidAt: { type: Date, required: true },
+          bankName: { type: String, required: true, trim: true, maxlength: 100 },
+          senderName: { type: String, required: true, trim: true, maxlength: 100 },
+          reference: { type: String, required: true, trim: true, maxlength: 100 },
+          submittedAt: { type: Date, required: true },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
     invoiceDocument: {
       url: { type: String },
       key: { type: String },

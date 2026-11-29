@@ -105,6 +105,7 @@ export interface IPaymentDocument extends Document {
     description: string;
     amountInCents: number;
   }[];
+  tenantProof?: ITenantPaymentProof;
   stripePaymentMethodType?: string; // e.g. 'card', 'acss_debit', 'us_bank_account'
   managerReviewRequired?: boolean; // true for staff-initiated manual entries — PM must confirm
   paymentType: PaymentRecordType;
@@ -243,6 +244,19 @@ export interface IPaymentPeriod {
 }
 
 /**
+ * Details a tenant gives when they send proof of a charge they paid outside the app (cash,
+ * cheque, bank transfer). The receipt goes in `receipt`; while the landlord checks it the charge
+ * stays owed with `managerReviewRequired` set, and the review lands in `managerReview`.
+ */
+export interface ITenantPaymentProof {
+  senderName: string;
+  submittedAt: Date;
+  reference: string; // bank transfer reference / cheque number
+  bankName: string;
+  paidAt: Date;
+}
+
+/**
  * Fully populated payment: tenant includes the populated User doc,
  * lease includes the populated Property and PropertyUnit docs.
  * Used for single-payment detail queries (getPaymentByUid).
@@ -250,6 +264,14 @@ export interface IPaymentPeriod {
 export interface IPaymentFullyPopulated extends Omit<IPaymentDocument, 'tenant' | 'lease'> {
   lease?: ILeaseDocumentPopulated;
   tenant: IProfileWithUser;
+}
+
+export interface ITenantPaymentProofInput {
+  senderName: string;
+  reference: string;
+  bankName: string;
+  amount: number; // cents
+  paidAt: Date;
 }
 
 /**

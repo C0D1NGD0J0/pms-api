@@ -112,36 +112,15 @@ export class PaymentController {
     const paymentSource = role === 'staff' ? 'staff_initiated' : 'pm_initiated';
 
     // Upload the receipt first so the payment is saved with it in one write
-    const [receipt] = await this.mediaUploadService.uploadRequestFiles(req, {
-      resourceName: 'payment',
-      resourceId: cuid,
-      fieldName: 'receipt',
-      actorId: userId,
-    });
-    const paymentData = receipt
-      ? {
-          ...req.body,
-          receipt: { url: receipt.url, filename: receipt.filename, key: receipt.key ?? '' },
-        }
-      : req.body;
-
-    let result;
-    try {
-      result = await this.paymentService.recordManualPayment(
+    const result = await this.withUploadedReceipt(req, cuid, userId, (receipt) =>
+      this.paymentService.recordManualPayment(
         cuid,
         userId,
         userId,
-        paymentData,
+        receipt ? { ...req.body, receipt } : req.body,
         paymentSource
-      );
-    } catch (error) {
-      if (receipt) {
-        await this.mediaUploadService.removeUploadedFiles([receipt]).catch((err) => {
-          this.log.warn({ err, cuid }, 'Could not remove receipt of a failed manual payment');
-        });
-      }
-      throw error;
-    }
+      )
+    );
 
     // Fire-and-forget: queue receipt PDF generation in the background
     const pytuid = (result.data as any).pytuid;
@@ -527,22 +506,83 @@ export class PaymentController {
     return res.status(200).json(result);
   }
 
+  /** Tenant: proof of an offline payment — receipt file + payment details. */
+  async submitPaymentProof(req: AppRequest, res: Response) {
+    const { cuid, pytuid } = req.params;
+    const tenantUserId = req.context?.currentuser?.sub;
+    if (!tenantUserId) {
+      return res.status(401).json({ success: false, message: t('common.errors.unauthorized') });
+    }
+    const { amount, paidAt, bankName, senderName, reference } = req.body;
+
+    const result = await this.withUploadedReceipt(req, cuid, tenantUserId, (receipt) =>
+      this.paymentService.submitPaymentProof(
+        cuid,
+        pytuid,
+        tenantUserId,
+        { amount, paidAt, bankName, senderName, reference },
+        receipt
+      )
+    );
+    return res.status(201).json(result);
+  }
+
   /**
-   * PM/admin confirms a staff-initiated manual payment entry, clearing the
-   * managerReviewRequired flag and recording the reviewer identity.
+   * PM/admin reviews a payment waiting in the review queue: confirms a staff-initiated manual
+   * entry, or approves / rejects a tenant's proof of an offline payment.
    */
   async reviewPayment(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
     const reviewerId = req.context?.currentuser?.sub;
     if (!reviewerId) {
-      throw new ForbiddenError({ message: 'Authenticated user identity is required' });
+      throw new ForbiddenError({ message: t('common.errors.unauthorized') });
     }
-    const { notes } = req.body as { notes?: string };
+    const { notes, decision } = req.body as { notes?: string; decision?: 'approve' | 'reject' };
 
     const result = await this.paymentService.reviewManualPayment(cuid, pytuid, reviewerId, {
       notes,
+      decision,
     });
+
+    // An approved tenant proof was just recorded as a manual payment: build its receipt PDF
+    if (decision === 'approve' && result.data?.tenantProof) {
+      this.invoiceService.requestInvoice(pytuid, cuid).catch((err) => {
+        this.log.warn({ err, pytuid, cuid }, 'Background receipt generation failed to queue');
+      });
+    }
     return res.status(200).json(result);
+  }
+
+  /**
+   * Uploads the request's receipt, runs `action` with it, and removes the upload again if the
+   * action fails, so a refused payment leaves no orphan file.
+   */
+  private async withUploadedReceipt<T>(
+    req: AppRequest,
+    cuid: string,
+    actorId: string,
+    action: (receipt?: { url: string; key: string; filename: string }) => Promise<T>
+  ): Promise<T> {
+    const [uploaded] = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'payment',
+      resourceId: cuid,
+      fieldName: 'receipt',
+      actorId,
+    });
+    const receipt = uploaded
+      ? { url: uploaded.url, key: uploaded.key ?? '', filename: uploaded.filename }
+      : undefined;
+
+    try {
+      return await action(receipt);
+    } catch (error) {
+      if (uploaded) {
+        await this.mediaUploadService.removeUploadedFiles([uploaded]).catch((err) => {
+          this.log.warn({ err, cuid }, 'Could not remove the receipt of a refused payment');
+        });
+      }
+      throw error;
+    }
   }
 
   async scanReceipt(req: AppRequest, res: Response) {

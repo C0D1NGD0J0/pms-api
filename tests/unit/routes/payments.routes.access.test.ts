@@ -59,6 +59,7 @@ const controllerMethods = [
   'requestInstantPayout',
   'updatePayoutSchedule',
   'getPayoutAccount',
+  'submitPaymentProof',
   'confirmCardCheckout',
   'listPayoutBanks',
   'resolvePayoutBankAccount',
@@ -345,6 +346,76 @@ describe('payout routes', () => {
       const res = await send('patch', scheduleUrl, { role: ROLES.SUPER_ADMIN }, body);
       expect(res.status).toBe(422);
       expect(mockController.updatePayoutSchedule).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('tenant proof of payment routes', () => {
+  const proofUrl = `${base}/${PYTUID}/proof`;
+  const validProof = {
+    amount: 150000,
+    paidAt: '2026-11-27',
+    bankName: 'RBC',
+    senderName: 'Ada Obi',
+    reference: 'TRF-88213',
+  };
+
+  it('lets a tenant send proof (ownership is checked in the service)', async () => {
+    const res = await send('post', proofUrl, { role: ROLES.TENANT }, validProof);
+    expect(res.status).toBe(200);
+    expect(res.body.handledBy).toBe('submitPaymentProof');
+  });
+
+  it.each([
+    { ...validProof, amount: 0 },
+    { ...validProof, bankName: '' },
+    { ...validProof, senderName: undefined },
+    { ...validProof, reference: undefined },
+    { ...validProof, paidAt: '2099-01-01' },
+  ])('rejects proof body %o (every field is required)', async (body) => {
+    const res = await send('post', proofUrl, { role: ROLES.TENANT }, body);
+    expect(res.status).toBe(422);
+    expect(mockController.submitPaymentProof).not.toHaveBeenCalled();
+  });
+
+  it('lets a manager approve or reject proof through the review route, a reason required to reject', async () => {
+    const reviewUrl = `${base}/${PYTUID}/review`;
+    const approved = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'approve' }
+    );
+    expect(approved.body.handledBy).toBe('reviewPayment');
+
+    const rejected = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'reject', notes: 'Not on our statement' }
+    );
+    expect(rejected.body.handledBy).toBe('reviewPayment');
+
+    const noReason = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'reject' }
+    );
+    expect(noReason.status).toBe(422);
+  });
+
+  it.each([ROLES.TENANT, ROLES.VENDOR, ROLES.STAFF])(
+    'forbids a %s from reviewing a proof',
+    async (role) => {
+      const res = await send(
+        'patch',
+        `${base}/${PYTUID}/review`,
+        { role },
+        { decision: 'approve' }
+      );
+      expect(res.status).toBe(403);
+      expect(mockController.reviewPayment).not.toHaveBeenCalled();
     }
   );
 });

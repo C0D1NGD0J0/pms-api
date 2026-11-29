@@ -4,6 +4,7 @@ import { t } from '@shared/languages';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { envVariables } from '@shared/config';
 import { type QueryFilter, Types } from 'mongoose';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
@@ -53,6 +54,7 @@ import {
   UserDAO,
 } from '@dao/index';
 import {
+  ITenantPaymentProofInput,
   IPaymentGatewayProvider,
   IPaymentFullyPopulated,
   IManualPaymentFormData,
@@ -107,6 +109,8 @@ interface IConstructor {
   invoiceDAO: InvoiceDAO;
   paymentDAO: PaymentDAO;
   profileDAO: ProfileDAO;
+  // Signs receipt links for viewing; optional so tests can build the service without S3
+  s3Service?: S3Service;
   vendorDAO: VendorDAO;
   clientDAO: ClientDAO;
   leaseDAO: LeaseDAO;
@@ -151,6 +155,7 @@ export class PaymentService implements ICronProvider {
   private readonly propertyDAO: PropertyDAO;
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly vendorDAO: VendorDAO;
+  private readonly s3Service?: S3Service;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
@@ -179,6 +184,7 @@ export class PaymentService implements ICronProvider {
     propertyUnitDAO,
     propertyDAO,
     vendorDAO,
+    s3Service,
     invoiceDAO,
     paymentDAO,
     profileDAO,
@@ -202,6 +208,7 @@ export class PaymentService implements ICronProvider {
     this.propertyDAO = propertyDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.vendorDAO = vendorDAO;
+    this.s3Service = s3Service;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
@@ -437,6 +444,21 @@ export class PaymentService implements ICronProvider {
     }
   }
 
+  /**
+   * Receipts sit in a private bucket: replace the stored links with short-lived signed ones so the
+   * landlord can open the tenant's proof and both can open the recorded receipt.
+   */
+  private async signReceiptLinks(paymentObj: {
+    receipt?: { url?: string; key?: string };
+    tenantProof?: { receipt?: { url?: string; key?: string } };
+  }): Promise<void> {
+    if (!this.s3Service) return;
+    const files = [paymentObj.receipt, paymentObj.tenantProof?.receipt].filter(
+      (file): file is { url?: string; key?: string } => !!file?.key
+    );
+    await this.s3Service.signFileUrls(files);
+  }
+
   async getPaymentByUid(
     cuid: string,
     pytuid: string,
@@ -465,7 +487,7 @@ export class PaymentService implements ICronProvider {
             {
               path: 'lease',
               select:
-                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid',
+                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
               populate: [
                 {
                   path: 'property.id',
@@ -546,6 +568,9 @@ export class PaymentService implements ICronProvider {
             propertyStatus: propertyDoc?.operationalStatus,
             bedrooms: unitDoc?.specifications?.bedrooms ?? propertyDoc?.specifications?.bedrooms,
             bathrooms: unitDoc?.specifications?.bathrooms ?? propertyDoc?.specifications?.bathrooms,
+            // Offline leases: how the tenant pays, shown on the payment page
+            acceptedPaymentMethod: (payment.lease as any).fees?.acceptedPaymentMethod,
+            paymentInstructions: (payment.lease as any).fees?.paymentInstructions,
             propertyManager,
           }
         : null;
@@ -637,6 +662,7 @@ export class PaymentService implements ICronProvider {
         }
       }
 
+      await this.signReceiptLinks(paymentObj);
       this.log.info({ pytuid, cuid }, 'Payment retrieved');
 
       return {
@@ -1463,7 +1489,7 @@ export class PaymentService implements ICronProvider {
   private assertAmountMatchesCharge(charge: IPaymentDocument, amountInCents: number): void {
     if (charge.baseAmount !== amountInCents) {
       throw new BadRequestError({
-        message: `The amount must match the charge being settled (${charge.baseAmount} cents, ${charge.pytuid}). Partial manual payments are not supported.`,
+        message: t('payment.errors.amountMustMatchCharge'),
         code: PaymentErrorCode.AMOUNT_MISMATCH,
       });
     }
@@ -1503,6 +1529,11 @@ export class PaymentService implements ICronProvider {
           ...(data.receipt
             ? { receipt: { ...data.receipt, uploadedBy: recordedBy, uploadedAt: now } }
             : {}),
+          ...(data.managerReview && {
+            'managerReview.reviewedBy': data.managerReview.reviewedBy,
+            'managerReview.reviewedAt': data.managerReview.reviewedAt,
+            ...(data.managerReview.notes && { 'managerReview.notes': data.managerReview.notes }),
+          }),
         },
         $push: {
           notes: {
@@ -2094,23 +2125,113 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * PM/admin confirms a staff-initiated manual payment entry.
-   * Clears the managerReviewRequired flag and records who reviewed it.
+   * Tenant proof of an offline payment (cash, cheque, bank transfer): the receipt plus the
+   * payment details. The charge stays owed and joins the existing review queue
+   * (`managerReviewRequired`) until a manager approves or rejects it in `reviewManualPayment`.
+   */
+  async submitPaymentProof(
+    cuid: string,
+    pytuid: string,
+    tenantUserId: string,
+    input: ITenantPaymentProofInput,
+    receipt?: { url: string; key: string; filename?: string }
+  ): IPromiseReturnedData<IPaymentDocument> {
+    if (!receipt?.url || !receipt.key) {
+      throw new BadRequestError({ message: t('payment.errors.proofReceiptRequired') });
+    }
+
+    const payment = await this.paymentDAO.findFirst({ pytuid, cuid, deletedAt: null });
+    const tenantProfile = await this.getProfileOrThrow(tenantUserId);
+    if (!payment || !payment.tenant?.equals(tenantProfile._id)) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Payment' }) });
+    }
+    await this.assertProofAllowed(payment);
+    if (payment.managerReviewRequired) {
+      throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+    }
+    this.assertAmountMatchesCharge(payment, input.amount);
+    // An open card checkout could still be paid on top of the offline payment. A Stripe one is
+    // closed here; a Paystack one can't be, so Paystack refunds a card payment that arrives
+    // while the proof is in review (PaystackPaymentService.settleTransaction).
+    await this.expireOpenCardCheckout(payment);
+
+    // Only while the charge is unchanged and nothing is already waiting for review
+    const updated = await this.paymentDAO.update(
+      {
+        _id: payment._id,
+        cuid,
+        status: payment.status,
+        managerReviewRequired: { $ne: true },
+        deletedAt: null,
+      },
+      {
+        $set: {
+          managerReviewRequired: true,
+          receipt: {
+            ...receipt,
+            uploadedBy: new Types.ObjectId(tenantUserId),
+            uploadedAt: dayjs().toDate(),
+          },
+          tenantProof: {
+            paidAt: input.paidAt,
+            bankName: input.bankName,
+            senderName: input.senderName,
+            reference: input.reference,
+            submittedAt: dayjs().toDate(),
+          },
+        },
+      }
+    );
+    if (!updated) {
+      throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+    }
+
+    // A rejected earlier proof's receipt is replaced: remove its file so it isn't left behind
+    const previousReceiptKey = payment.tenantProof ? payment.receipt?.key : undefined;
+    if (previousReceiptKey && previousReceiptKey !== receipt.key) {
+      this.s3Service?.deleteFile(previousReceiptKey).catch((error) => {
+        this.log.warn({ error, cuid, pytuid }, 'Could not remove the replaced proof receipt');
+      });
+    }
+
+    this.log.info({ cuid, pytuid }, 'Tenant submitted proof of payment');
+    this.emitterService.emit(EventTypes.PAYMENT_NEEDS_REVIEW, {
+      cuid,
+      pytuid,
+      reference: input.reference,
+      amount: payment.baseAmount,
+      currency: payment.currency,
+    });
+    return { success: true, data: updated, message: t('payment.success.proofSubmitted') };
+  }
+
+  /**
+   * Confirms a payment waiting for a manager. A staff manual entry (already PAID) is verified;
+   * a tenant's proof on an open charge is approved — recorded as a manual payment — or
+   * rejected with a reason, leaving the charge owed.
    */
   async reviewManualPayment(
     cuid: string,
     pytuid: string,
     reviewerId: string,
-    data?: { notes?: string }
+    data?: { notes?: string; decision?: 'approve' | 'reject' }
   ): IPromiseReturnedData<IPaymentDocument> {
     try {
       const payment = await this.paymentDAO.findFirst({ pytuid, cuid, deletedAt: null });
       if (!payment) {
-        throw new NotFoundError({ message: 'Payment not found' });
+        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Payment' }) });
       }
 
       if (!payment.managerReviewRequired) {
-        throw new BadRequestError({ message: 'This payment does not require manager review' });
+        throw new BadRequestError({ message: t('payment.errors.noReviewNeeded') });
+      }
+
+      const isTenantProof = payment.status !== PaymentRecordStatus.PAID && !!payment.tenantProof;
+      if (isTenantProof) {
+        return await this.reviewTenantProof(payment, reviewerId, data);
+      }
+      if (data?.decision === 'reject') {
+        throw new BadRequestError({ message: t('payment.errors.onlyProofCanBeRejected') });
       }
 
       const updated = await this.paymentDAO.updateById(payment._id.toString(), {
@@ -2126,11 +2247,124 @@ export class PaymentService implements ICronProvider {
       return {
         success: true,
         data: updated as IPaymentDocument,
-        message: 'Payment review confirmed',
+        message: t('payment.success.reviewConfirmed'),
       };
     } catch (error: any) {
       this.log.error({ error: error.message, cuid, pytuid }, 'Error reviewing manual payment');
       throw error;
+    }
+  }
+
+  private async reviewTenantProof(
+    payment: IPaymentDocument,
+    reviewerId: string,
+    data?: { notes?: string; decision?: 'approve' | 'reject' }
+  ): IPromiseReturnedData<IPaymentDocument> {
+    const { cuid, pytuid } = payment;
+    const review = {
+      'managerReview.reviewedBy': new Types.ObjectId(reviewerId),
+      'managerReview.reviewedAt': dayjs().toDate(),
+      ...(data?.notes ? { 'managerReview.notes': data.notes } : {}),
+    };
+
+    if (data?.decision === 'reject') {
+      const reason = data.notes ?? '';
+      const rejected = await this.paymentDAO.update(
+        { _id: payment._id, cuid, status: payment.status, managerReviewRequired: true },
+        {
+          $set: { managerReviewRequired: false, ...review },
+          $push: {
+            notes: {
+              note: `Proof of payment rejected: ${reason}`,
+              author: reviewerId,
+              createdAt: dayjs().toDate(),
+            },
+          },
+        }
+      );
+      if (!rejected) {
+        throw new BadRequestError({ message: t('payment.errors.noReviewNeeded') });
+      }
+      this.emitterService.emit(EventTypes.PAYMENT_PROOF_REJECTED, {
+        cuid,
+        pytuid,
+        amount: payment.baseAmount,
+        currency: payment.currency,
+        tenantId: payment.tenant.toString(),
+        reason,
+      });
+      return { success: true, data: rejected, message: t('payment.success.proofRejected') };
+    }
+
+    // Approve: settle this charge through the manual-record path, with the tenant's receipt
+    const tenantProfile = (await this.profileDAO.findFirst(
+      { _id: payment.tenant },
+      { populate: { path: 'user', select: 'uid' } }
+    )) as IProfileWithUser | null;
+    const tenantUid = (tenantProfile?.user as any)?.uid;
+    if (!tenantUid) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Tenant' }) });
+    }
+    const result = await this.recordManualPayment(
+      cuid,
+      reviewerId,
+      reviewerId,
+      {
+        pytuid,
+        tenantUid,
+        paymentType: payment.paymentType,
+        paymentMethod:
+          payment.paymentMethod === PaymentMethod.ONLINE
+            ? PaymentMethod.BANK_TRANSFER
+            : payment.paymentMethod,
+        baseAmount: payment.baseAmount,
+        paidAt: payment.tenantProof!.paidAt,
+        receipt: payment.receipt,
+        // Saved with the settlement in one write, so the audit trail can't miss the reviewer
+        managerReview: {
+          reviewedBy: new Types.ObjectId(reviewerId),
+          reviewedAt: dayjs().toDate(),
+          ...(data?.notes ? { notes: data.notes } : {}),
+        },
+      },
+      // The manager confirmed it themselves — no second review needed
+      'pm_initiated'
+    );
+
+    this.emitterService.emit(EventTypes.PAYMENT_SUCCEEDED, {
+      cuid,
+      pytuid,
+      invoiceId: pytuid,
+      amount: payment.baseAmount,
+      currency: payment.currency,
+      paidAt: payment.tenantProof!.paidAt,
+      tenantId: payment.tenant.toString(),
+      paymentType: payment.paymentType,
+    });
+    return {
+      success: true,
+      data: result.data as IPaymentDocument,
+      message: t('payment.success.proofConfirmed'),
+    };
+  }
+
+  /** Proof is for money paid outside the app: an open tenant charge that isn't collected online. */
+  private async assertProofAllowed(payment: IPaymentDocument): Promise<void> {
+    const isOpenTenantCharge =
+      OPEN_CHARGE_STATUSES.includes(payment.status) &&
+      payment.paymentType !== PaymentRecordType.DEPOSIT_REFUND &&
+      !payment.vendorId &&
+      !payment.gatewayChargeId;
+    if (!isOpenTenantCharge) {
+      throw new BadRequestError({ message: t('payment.errors.proofNotAllowed') });
+    }
+
+    // Auto-debit leases are charged automatically; proof is for offline leases
+    if (payment.lease) {
+      const lease = await this.leaseDAO.findFirst({ _id: payment.lease, cuid: payment.cuid });
+      if (lease?.fees?.acceptedPaymentMethod === 'auto-debit') {
+        throw new BadRequestError({ message: t('payment.errors.proofNotAllowed') });
+      }
     }
   }
 
@@ -2169,6 +2403,11 @@ export class PaymentService implements ICronProvider {
         throw new BadRequestError({
           message: 'This payment has exceeded the maximum number of retry attempts',
         });
+      }
+
+      // A tenant's proof of an offline payment is waiting: paying by card too would pay twice
+      if (payment.managerReviewRequired && payment.tenantProof) {
+        throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
       }
 
       const CARD_CHECKOUT_ALLOWED_TYPES: string[] = [

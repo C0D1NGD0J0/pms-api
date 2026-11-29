@@ -159,6 +159,11 @@ export const NotificationMessages = {
       message:
         'Your bank debit of {{amount}} could not be completed, so we charged {{cardDescription}} instead.',
     },
+    proofRejectedTenant: {
+      title: 'Payment Proof Not Accepted',
+      message:
+        'Your proof of payment for {{amount}} was not accepted. Reason: {{reason}}. Please check it and send it again.',
+    },
     refundFailed: {
       title: 'Refund Failed',
       message:
@@ -167,7 +172,7 @@ export const NotificationMessages = {
     paymentNeedsReview: {
       title: 'Payment Needs Review',
       message:
-        "A card payment of {{amount}} (reference {{reference}}) was received but couldn't be matched to its charge, so it hasn't been recorded. Please review it, then record or refund it.",
+        "A payment of {{amount}} (reference {{reference}}) needs your review before it's recorded. Please check it, then record, refund or reject it.",
     },
     depositRefundFailed: {
       title: 'Deposit Refund Failed',
@@ -452,6 +457,7 @@ export type NotificationMessageKey =
   | 'payment.retriedWithCardTenant'
   | 'payment.depositRefundFailed'
   | 'payment.refundFailed'
+  | 'payment.proofRejectedTenant'
   | 'payment.paymentNeedsReview'
   | 'payment.succeeded'
   | 'payment.overdue'

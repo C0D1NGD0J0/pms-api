@@ -14,13 +14,18 @@ import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
-import { CHARGEABLE_STATUSES, MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { MaintenanceFundsAvailablePayload, EventTypes } from '@interfaces/events.interface';
 import {
   PAYSTACK_REFERENCE_PREFIX,
   PaymentGatewayService,
 } from '@services/paymentGateway/paymentGateway.service';
+import {
+  PROOF_REVIEW_GRACE_HOURS,
+  CHARGEABLE_STATUSES,
+  MAX_CHARGE_ATTEMPTS,
+  createLogger,
+} from '@utils/index';
 import {
   PaymentProcessorDAO,
   SubscriptionDAO,
@@ -665,6 +670,19 @@ export class PaymentCronService implements ICronProvider {
    * the client's local "today". For rent past the lease's grace period, adds the late fee.
    * PM-recorded (manual) entries are never touched.
    */
+  /**
+   * A charge whose tenant sent proof of payment in the last 72 hours is waiting for the landlord:
+   * no overdue marking, late fees or overdue notices until then. After that they resume.
+   */
+  private notAwaitingProofReview(): Record<string, unknown> {
+    const reviewStartedAfter = dayjs().subtract(PROOF_REVIEW_GRACE_HOURS, 'hour').toDate();
+    return {
+      $nor: [
+        { managerReviewRequired: true, 'tenantProof.submittedAt': { $gt: reviewStartedAfter } },
+      ],
+    };
+  }
+
   private async markOverduePayments(timezone?: string): Promise<void> {
     try {
       const cuidFilter = await this.buildCuidFilter(timezone);
@@ -680,7 +698,7 @@ export class PaymentCronService implements ICronProvider {
       // Statuses only move between PENDING and OVERDUE here, so the result set stays stable.
       while (hasMore) {
         const { items: batch } = await this.paymentDAO.findOverduePayments(
-          { ...cuidFilter, isManualEntry: { $ne: true } },
+          { ...cuidFilter, isManualEntry: { $ne: true }, ...this.notAwaitingProofReview() },
           { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE },
           startOfLocalToday
         );

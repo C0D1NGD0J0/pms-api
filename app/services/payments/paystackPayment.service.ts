@@ -208,9 +208,15 @@ export class PaystackPaymentService {
     const paidAt = transaction.paid_at ? dayjs(transaction.paid_at).toDate() : dayjs().toDate();
 
     // Only a still-payable charge can be marked paid, so a webhook and the return page racing
-    // each other record it once
+    // each other record it once. A charge whose tenant has sent proof of paying it offline is
+    // treated as settled: an older card checkout paid on top of it is refunded below.
     const updated = await this.paymentDAO.update(
-      { _id: payment._id, cuid: payment.cuid, status: { $in: PAYABLE_STATUSES } },
+      {
+        _id: payment._id,
+        cuid: payment.cuid,
+        status: { $in: PAYABLE_STATUSES },
+        managerReviewRequired: { $ne: true },
+      },
       {
         $set: {
           status: PaymentRecordStatus.PAID,

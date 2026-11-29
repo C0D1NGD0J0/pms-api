@@ -643,12 +643,22 @@
       "cardDeclined": "La carte enregistrée a été refusée. Veuillez payer avec une autre carte ou communiquer avec votre banque.",
       "annualPeriodRequired": "Ce bail est payé annuellement — choisissez l'année de bail (le mois anniversaire de la date de début) à facturer.",
       "needsReview": "Ce paiement a été reçu, mais votre gestionnaire immobilier doit le vérifier avant qu'il soit enregistré.",
-      "cardCheckoutTypeUnsupported": "Ce montant ne peut pas être payé par carte en ligne."
+      "cardCheckoutTypeUnsupported": "Ce montant ne peut pas être payé par carte en ligne.",
+      "proofNotAllowed": "Une preuve de paiement ne peut être envoyée que pour un montant payé en dehors de l'application.",
+      "proofAlreadySubmitted": "Une preuve de paiement pour ce montant attend déjà votre gestionnaire immobilier.",
+      "proofReceiptRequired": "Veuillez joindre votre reçu.",
+      "amountMustMatchCharge": "Le montant doit correspondre au montant total dû. Les paiements partiels ne sont pas acceptés.",
+      "noReviewNeeded": "Ce paiement n'attend pas d'examen.",
+      "onlyProofCanBeRejected": "Seule une preuve de paiement d'un locataire peut être refusée."
     },
     "success": {
       "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes.",
       "cardCharged": "Paiement reçu. Merci!",
-      "cardChargeProcessing": "Votre paiement est en cours de traitement. Il apparaîtra comme payé sous peu."
+      "cardChargeProcessing": "Votre paiement est en cours de traitement. Il apparaîtra comme payé sous peu.",
+      "proofSubmitted": "Preuve de paiement envoyée. Votre gestionnaire immobilier la confirmera.",
+      "proofConfirmed": "Paiement confirmé.",
+      "proofRejected": "Preuve de paiement refusée. Le locataire a été informé de la raison.",
+      "reviewConfirmed": "Examen du paiement confirmé."
     },
     "instantPayoutReasons": {
       "country_not_supported": "les versements instantanés ne sont pas offerts dans le pays de votre compte de versement",
@@ -1086,7 +1096,11 @@
       },
       "paymentNeedsReview": {
         "title": "Paiement à vérifier",
-        "message": "Un paiement par carte de {{amount}} (référence {{reference}}) a été reçu mais n'a pas pu être associé à sa facture; il n'a donc pas été enregistré. Veuillez l'examiner, puis l'enregistrer ou le rembourser."
+        "message": "Un paiement de {{amount}} (référence {{reference}}) doit être examiné avant d'être enregistré. Veuillez le vérifier, puis l'enregistrer, le rembourser ou le refuser."
+      },
+      "proofRejectedTenant": {
+        "title": "Preuve de paiement refusée",
+        "message": "Votre preuve de paiement de {{amount}} n'a pas été acceptée. Raison : {{reason}}. Veuillez la vérifier et l'envoyer de nouveau."
       }
     },
     "fragments": {

@@ -363,6 +363,18 @@ describe('PaystackPaymentService - settleTransaction', () => {
     );
   });
 
+  it("refunds a card payment that arrives while the tenant's proof of an offline payment is in review", async () => {
+    const { service, paymentDAO, paymentGatewayService } = makeService();
+    paymentDAO.findFirst.mockResolvedValue(makePayment({ managerReviewRequired: true }));
+    paymentDAO.update.mockResolvedValue(null); // the review flag keeps it from being marked paid
+
+    await expect(service.settleTransaction(REFERENCE)).resolves.toBe('refunded_duplicate');
+    expect(paymentDAO.update.mock.calls[0][0]).toMatchObject({
+      managerReviewRequired: { $ne: true },
+    });
+    expect(paymentGatewayService.createRefund).toHaveBeenCalled();
+  });
+
   it('treats a race with the webhook as already paid, not as a duplicate', async () => {
     const { service, paymentDAO, paymentGatewayService } = makeService();
     const payment = makePayment();

@@ -105,6 +105,7 @@ export interface IPaymentDocument extends Document {
     description: string;
     amountInCents: number;
   }[];
+  tenantProof?: ITenantPaymentProof;
   stripePaymentMethodType?: string; // e.g. 'card', 'acss_debit', 'us_bank_account'
   managerReviewRequired?: boolean; // true for staff-initiated manual entries — PM must confirm
   paymentType: PaymentRecordType;
@@ -144,6 +145,31 @@ export interface IPaymentDocument extends Document {
   cuid: string;
 }
 
+export interface IManualPaymentFormData {
+  /** Set by the service when a manager approves a tenant's proof — never taken from a request */
+  managerReview?: { reviewedBy: Types.ObjectId; reviewedAt: Date; notes?: string };
+  receipt?: {
+    url?: string;
+    filename?: string;
+    key?: string;
+  };
+  paymentType: PaymentRecordType;
+  paymentMethod: PaymentMethod;
+  status?: PaymentRecordStatus;
+  period?: IPaymentPeriod;
+  processingFee?: number; // In cents
+  description?: string;
+  propertyId?: string; // Property ID (pid) — used when no lease
+  baseAmount: number; // In cents
+  /** Tenant's User.uid — resolved to the internal id by the service */
+  tenantUid: string;
+  leaseId?: string;
+  unitId?: string; // Unit ID (puid) — used when no lease
+  pytuid?: string; // Open charge to settle; when omitted the service auto-matches one
+  mruid?: string; // Maintenance request the payment is for
+  paidAt: Date;
+}
+
 /**
  * Shape of each item returned by getPayments (list view).
  */
@@ -167,29 +193,6 @@ export interface IPaymentListItem {
   amount: number;
   dueDate: Date;
   paidAt?: Date;
-}
-
-export interface IManualPaymentFormData {
-  receipt?: {
-    url?: string;
-    filename?: string;
-    key?: string;
-  };
-  paymentType: PaymentRecordType;
-  paymentMethod: PaymentMethod;
-  status?: PaymentRecordStatus;
-  period?: IPaymentPeriod;
-  processingFee?: number; // In cents
-  description?: string;
-  propertyId?: string; // Property ID (pid) — used when no lease
-  baseAmount: number; // In cents
-  /** Tenant's User.uid — resolved to the internal id by the service */
-  tenantUid: string;
-  leaseId?: string;
-  unitId?: string; // Unit ID (puid) — used when no lease
-  pytuid?: string; // Open charge to settle; when omitted the service auto-matches one
-  mruid?: string; // Maintenance request the payment is for
-  paidAt: Date;
 }
 
 export interface IPaymentFormData {
@@ -243,6 +246,19 @@ export interface IPaymentPeriod {
 }
 
 /**
+ * Details a tenant gives when they send proof of a charge they paid outside the app (cash,
+ * cheque, bank transfer). The receipt goes in `receipt`; while the landlord checks it the charge
+ * stays owed with `managerReviewRequired` set, and the review lands in `managerReview`.
+ */
+export interface ITenantPaymentProof {
+  senderName: string;
+  submittedAt: Date;
+  reference: string; // bank transfer reference / cheque number
+  bankName: string;
+  paidAt: Date;
+}
+
+/**
  * Fully populated payment: tenant includes the populated User doc,
  * lease includes the populated Property and PropertyUnit docs.
  * Used for single-payment detail queries (getPaymentByUid).
@@ -250,6 +266,14 @@ export interface IPaymentPeriod {
 export interface IPaymentFullyPopulated extends Omit<IPaymentDocument, 'tenant' | 'lease'> {
   lease?: ILeaseDocumentPopulated;
   tenant: IProfileWithUser;
+}
+
+export interface ITenantPaymentProofInput {
+  senderName: string;
+  reference: string;
+  bankName: string;
+  amount: number; // cents
+  paidAt: Date;
 }
 
 /**

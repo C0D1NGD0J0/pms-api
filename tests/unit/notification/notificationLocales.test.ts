@@ -29,6 +29,7 @@ const PAYMENT_NOTICE_KEYS = [
   'payment.retriedWithCardTenant',
   'payment.depositRefundFailed',
   'payment.refundFailed',
+  'payment.proofRejectedTenant',
   'maintenance.chargeCreated',
   'maintenance.chargeCreatedManual',
   'maintenance.chargeSkipped',

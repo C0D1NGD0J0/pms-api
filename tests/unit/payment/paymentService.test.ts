@@ -194,6 +194,7 @@ const makeServiceWithMocks = (
   });
 
   return new PaymentService({
+    s3Service: (overrides as any).s3Service,
     maintenancePaymentService,
     paymentWebhookService,
     payoutAccountService,
@@ -737,6 +738,42 @@ describe('PaymentService - getPaymentByUid', () => {
       propertyName: 'Sunset Apartments',
       bedrooms: 2,
       bathrooms: 1,
+    });
+  });
+
+  it("signs both receipt links and shows the lease's offline payment instructions", async () => {
+    const payment = makeMockPayment({
+      receipt: { url: 'https://bucket.s3/raw-landlord.pdf', key: 'payment/landlord.pdf' },
+      tenantProof: {
+        status: 'submitted',
+        receipt: { url: 'https://bucket.s3/raw-tenant.pdf', key: 'payment/tenant.pdf' },
+      },
+    });
+    (payment.lease as any).fees = {
+      acceptedPaymentMethod: 'bank-transfer',
+      paymentInstructions: 'GTBank 0123456789, ref your unit number',
+    } as any;
+    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+    const s3Service = {
+      signFileUrls: jest.fn(async (files: { url?: string; key?: string }[]) => {
+        files.forEach((file) => (file.url = `https://signed.example/${file.key}`));
+        return files;
+      }),
+    };
+    paymentService = makeServiceWithMocks({
+      clientDAO: mockClientDAO,
+      paymentDAO: mockPaymentDAO,
+      profileDAO: mockProfileDAO,
+      s3Service,
+    } as any);
+
+    const result = await paymentService.getPaymentByUid(CUID, PYTUID);
+
+    expect(result.data.receipt.url).toBe('https://signed.example/payment/landlord.pdf');
+    expect(result.data.tenantProof.receipt.url).toBe('https://signed.example/payment/tenant.pdf');
+    expect(result.data.leaseInfo).toMatchObject({
+      acceptedPaymentMethod: 'bank-transfer',
+      paymentInstructions: 'GTBank 0123456789, ref your unit number',
     });
   });
 
@@ -3901,9 +3938,9 @@ describe('PaymentService - markOverduePayments', () => {
     // Only the cron tracking record without a Stripe invoice is flipped
     const updatedIds = (mockPaymentDAO as any).update.mock.calls.map((c: any) => c[0]._id);
     expect(updatedIds).toEqual([noGateway._id]);
-    expect(mockPaymentDAO.findOverduePayments.mock.calls[0][0]).toEqual({
-      isManualEntry: { $ne: true },
-    });
+    expect(mockPaymentDAO.findOverduePayments.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ isManualEntry: { $ne: true } })
+    );
   });
 
   it('should do nothing when there are no past-due payments', async () => {
@@ -7850,5 +7887,290 @@ describe('PaymentService - payPendingCharge (Paystack saved card)', () => {
       statusCode: 503,
       message: t('payment.errors.serviceUnavailable'),
     });
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Tenant proof of an offline payment (uses the existing review queue)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - tenant proof of payment', () => {
+  const TENANT_USER_ID = new Types.ObjectId().toString();
+  const REVIEWER_ID = new Types.ObjectId().toString();
+  const PROFILE_ID = new Types.ObjectId();
+  const RECEIPT = { url: 'https://bucket.s3/r.pdf', key: 'payment/r.pdf', filename: 'r.pdf' };
+  const PROOF = {
+    amount: 150000,
+    paidAt: new Date('2026-11-27'),
+    bankName: 'RBC',
+    senderName: 'Ada Obi',
+    reference: 'TRF-88213',
+  };
+
+  const setup = (
+    paymentOverrides: Record<string, any> = {},
+    leaseMethod = 'bank-transfer',
+    services: Record<string, any> = {}
+  ) => {
+    const payment = makePayment({
+      tenant: PROFILE_ID,
+      baseAmount: 150000,
+      currency: 'CAD',
+      lease: new Types.ObjectId(),
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+      ...paymentOverrides,
+    });
+    const paymentDAO = {
+      findFirst: jest.fn().mockResolvedValue(payment),
+      update: jest.fn().mockResolvedValue({ ...payment }),
+      updateById: jest.fn().mockResolvedValue({ ...payment }),
+    };
+    const emitterService = { emit: jest.fn(), on: jest.fn() };
+    const svc = makeServiceWithMocks({
+      paymentDAO: paymentDAO as any,
+      profileDAO: {
+        findFirst: jest.fn(async (filter: any) =>
+          filter._id ? { _id: PROFILE_ID, user: { uid: 'TENANTUID' } } : { _id: PROFILE_ID }
+        ),
+      } as any,
+      leaseDAO: {
+        findFirst: jest.fn().mockResolvedValue({ fees: { acceptedPaymentMethod: leaseMethod } }),
+      } as any,
+      emitterService: emitterService as any,
+      ...services,
+    });
+    return { svc, payment, paymentDAO, emitterService };
+  };
+
+  describe('submitPaymentProof', () => {
+    it('puts the charge in the review queue with the receipt and details, without marking it paid', async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup();
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      const [filter, update] = paymentDAO.update.mock.calls[0];
+      expect(filter).toMatchObject({
+        status: payment.status,
+        managerReviewRequired: { $ne: true },
+      });
+      expect(update.$set).toMatchObject({
+        managerReviewRequired: true,
+        receipt: { ...RECEIPT, uploadedBy: new Types.ObjectId(TENANT_USER_ID) },
+        tenantProof: { bankName: 'RBC', senderName: 'Ada Obi', reference: 'TRF-88213' },
+      });
+      expect(update.$set.status).toBeUndefined();
+      // The existing managers' "needs review" alert, with the tenant's transfer reference
+      expect(emitterService.emit).toHaveBeenCalledWith(EventTypes.PAYMENT_NEEDS_REVIEW, {
+        cuid: CUID,
+        pytuid: payment.pytuid,
+        reference: 'TRF-88213',
+        amount: 150000,
+        currency: 'CAD',
+      });
+    });
+
+    it('requires the receipt', async () => {
+      const { svc, payment, paymentDAO } = setup();
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, undefined)
+      ).rejects.toThrow(t('payment.errors.proofReceiptRequired'));
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it("hides another tenant's charge", async () => {
+      const { svc, payment } = setup({ tenant: new Types.ObjectId() });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+
+    it('requires the full amount of the charge', async () => {
+      const { svc, payment } = setup();
+
+      await expect(
+        svc.submitPaymentProof(
+          CUID,
+          payment.pytuid,
+          TENANT_USER_ID,
+          { ...PROOF, amount: 1 },
+          RECEIPT
+        )
+      ).rejects.toThrow(t('payment.errors.amountMustMatchCharge'));
+    });
+
+    it('refuses a second proof while one is in review', async () => {
+      const { svc, payment } = setup({ managerReviewRequired: true });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofAlreadySubmitted'));
+    });
+
+    it.each([
+      ['a paid charge', { status: PaymentRecordStatus.PAID }],
+      ['a charge being collected', { status: PaymentRecordStatus.PROCESSING }],
+      ['a charge paid online', { gatewayChargeId: 'ch_1' }],
+      ['a vendor record', { vendorId: new Types.ObjectId() }],
+      ['a deposit refund', { paymentType: PaymentRecordType.DEPOSIT_REFUND }],
+    ])('refuses proof for %s', async (_label, overrides) => {
+      const { svc, payment, paymentDAO } = setup(overrides);
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofNotAllowed'));
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses proof on an auto-debit lease', async () => {
+      const { svc, payment } = setup({}, 'auto-debit');
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofNotAllowed'));
+    });
+    it('closes an open card checkout first, so the charge cannot also be paid by card', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'expired' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_open' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(expireCheckoutSession).toHaveBeenCalledWith('stripe', 'cs_open');
+      expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+        $unset: { cardCheckoutSessionId: 1 },
+      });
+    });
+
+    it('refuses proof when a card checkout for the charge was already paid', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'complete' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_paid' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toBeInstanceOf(BadRequestError);
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it('removes the receipt of a rejected earlier proof when a new one is sent', async () => {
+      const deleteFile = jest.fn().mockResolvedValue({});
+      const oldReceipt = { url: 'https://bucket.s3/old.pdf', key: 'payment/old.pdf' };
+      const { svc, payment } = setup(
+        { receipt: oldReceipt, tenantProof: { ...PROOF, submittedAt: new Date() } },
+        undefined,
+        { s3Service: { deleteFile } }
+      );
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(deleteFile).toHaveBeenCalledWith('payment/old.pdf');
+    });
+  });
+
+  describe('reviewManualPayment — tenant proof', () => {
+    const inReview = (overrides: Record<string, any> = {}) => ({
+      managerReviewRequired: true,
+      receipt: RECEIPT,
+      tenantProof: { ...PROOF, submittedAt: new Date() },
+      ...overrides,
+    });
+
+    it("approving records the charge as a manual payment with the tenant's receipt", async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup(inReview());
+      const recordManualPayment = jest
+        .spyOn(svc, 'recordManualPayment')
+        .mockResolvedValue({ success: true, data: payment } as any);
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, { decision: 'approve' });
+
+      expect(recordManualPayment).toHaveBeenCalledWith(
+        CUID,
+        REVIEWER_ID,
+        REVIEWER_ID,
+        expect.objectContaining({
+          pytuid: payment.pytuid,
+          tenantUid: 'TENANTUID',
+          baseAmount: 150000,
+          paidAt: PROOF.paidAt,
+          receipt: RECEIPT,
+          paymentMethod: PaymentMethod.BANK_TRANSFER,
+          // The reviewer is saved in the same write that settles the charge
+          managerReview: expect.objectContaining({
+            reviewedBy: new Types.ObjectId(REVIEWER_ID),
+            reviewedAt: expect.any(Date),
+          }),
+        }),
+        'pm_initiated'
+      );
+      expect(paymentDAO.update).not.toHaveBeenCalled(); // no second, separate write
+      expect(emitterService.emit).toHaveBeenCalledWith(
+        EventTypes.PAYMENT_SUCCEEDED,
+        expect.objectContaining({ pytuid: payment.pytuid, tenantId: PROFILE_ID.toString() })
+      );
+    });
+
+    it('rejecting leaves the charge owed, keeps the reason and tells the tenant', async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup(inReview());
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {
+        decision: 'reject',
+        notes: 'Reference not on our statement',
+      });
+
+      const [filter, update] = paymentDAO.update.mock.calls[0];
+      expect(filter).toMatchObject({ managerReviewRequired: true, status: payment.status });
+      expect(update.$set).toMatchObject({
+        managerReviewRequired: false,
+        'managerReview.notes': 'Reference not on our statement',
+      });
+      expect(update.$set.status).toBeUndefined();
+      expect(emitterService.emit).toHaveBeenCalledWith(
+        EventTypes.PAYMENT_PROOF_REJECTED,
+        expect.objectContaining({
+          pytuid: payment.pytuid,
+          reason: 'Reference not on our statement',
+        })
+      );
+    });
+
+    it('still just confirms a staff manual entry, and refuses to reject one', async () => {
+      const { svc, payment, paymentDAO } = setup({
+        status: PaymentRecordStatus.PAID,
+        managerReviewRequired: true,
+      });
+      const recordManualPayment = jest.spyOn(svc, 'recordManualPayment');
+
+      await expect(
+        svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {
+          decision: 'reject',
+          notes: 'x',
+        })
+      ).rejects.toThrow(t('payment.errors.onlyProofCanBeRejected'));
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {});
+      expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+        $set: expect.objectContaining({ managerReviewRequired: false }),
+      });
+      expect(recordManualPayment).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses a card checkout while a proof of the same charge is in review', async () => {
+    const { svc, payment } = setup({
+      managerReviewRequired: true,
+      tenantProof: { ...PROOF, submittedAt: new Date() },
+    });
+
+    await expect(
+      svc.createCardPaymentSession(CUID, payment.pytuid, TENANT_USER_ID)
+    ).rejects.toThrow(t('payment.errors.proofAlreadySubmitted'));
   });
 });

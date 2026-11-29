@@ -423,6 +423,9 @@ export const CATEGORY_TO_VENDOR_SERVICE: Record<MaintenanceCategory, keyof Vendo
     [MaintenanceCategory.OTHER]: 'other',
   };
 
+/** How long a tenant's proof of payment pauses overdue marking and late fees while it's checked. */
+export const PROOF_REVIEW_GRACE_HOURS = 72;
+
 export const MAX_CHARGE_ATTEMPTS = 2;
 
 /** Statuses a charge can be paid or auto-charged from (card checkout, saved card, auto-charge cron). */

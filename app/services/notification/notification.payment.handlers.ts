@@ -15,6 +15,7 @@ import {
   PadPreDebitNotificationPayload,
   PaymentRetriedWithCardPayload,
   PaymentRequestCreatedPayload,
+  PaymentProofRejectedPayload,
   DepositRefundFailedPayload,
   PaymentRefundFailedPayload,
   PadMandateConfirmedPayload,
@@ -638,6 +639,46 @@ export async function handlePaymentOverdue(
   }
 }
 
+/** A card payment arrived that couldn't be recorded — managers must record or refund it. */
+/** A manager rejected the tenant's proof — the tenant is told why (in-app + email). */
+export async function handlePaymentProofRejected(
+  ctx: INotificationContext,
+  payload: PaymentProofRejectedPayload
+): Promise<void> {
+  try {
+    const { cuid, pytuid, amount, tenantId, reason } = payload;
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    const fmt = formatNoticeAmount(amount, currency);
+
+    const tenant = await resolveTenantRecipient(ctx, tenantId);
+    if (!tenant) {
+      ctx.log.warn({ tenantId, pytuid }, 'Payment proof rejected: tenant not found — not notified');
+      return;
+    }
+    const paymentUrl = buildTenantPaymentsUrl(cuid, tenant, pytuid);
+
+    await notifyTenantInApp(
+      ctx,
+      cuid,
+      tenant,
+      getFormattedNotification('payment.proofRejectedTenant', { amount: fmt, reason }),
+      { pytuid, ...(paymentUrl && { hostedInvoiceUrl: paymentUrl }) }
+    );
+
+    if (!tenant.email) return;
+    // The existing payment-failed email, with the rejection as the reason and no Pay button
+    ctx.emailQueue.addToEmailQueue('paymentFailed', {
+      to: tenant.email,
+      requestId: ctx.requestId,
+      emailType: MailType.PAYMENT_FAILED,
+      subject: '',
+      data: { tenantName: tenant.firstName, amount: fmt, failureReason: reason, reference: pytuid },
+    });
+  } catch (error) {
+    ctx.log.error({ error, payload }, 'Error sending payment proof rejected notification');
+  }
+}
+
 /** A pre-authorized (ACSS) debit has been submitted to the bank and is processing. */
 export async function handlePadDebitInitiated(
   ctx: INotificationContext,
@@ -792,7 +833,6 @@ export async function handleInvoiceOverdue(
   }
 }
 
-/** A card payment arrived that couldn't be recorded — managers must record or refund it. */
 export async function handlePaymentNeedsReview(
   ctx: INotificationContext,
   payload: PaymentNeedsReviewPayload

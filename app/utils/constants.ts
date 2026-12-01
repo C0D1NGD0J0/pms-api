@@ -73,6 +73,7 @@ export const JOB_NAME = {
   RETRY_FAILED_INVOICE_JOB: 'retryFailedInvoiceJob',
   PAYMENT_REQUEST_EMAIL_JOB: 'paymentRequestEmailJob',
   CANCEL_PAYMENT_JOB: 'cancelPaymentJob',
+  PAYSTACK_WEBHOOK_JOB: 'paystackWebhookJob',
   ACCOUNT_DISCONNECTED_JOB: 'accountDisconnectedJob',
   VENDOR_TEAM_DISCONNECT_JOB: 'vendorTeamDisconnectJob',
   GENERATE_REPORT_JOB: 'generateReportJob',

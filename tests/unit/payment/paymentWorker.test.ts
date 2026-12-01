@@ -48,7 +48,11 @@ describe('PaymentWorker', () => {
       cancelPayment: jest.fn(),
     } as unknown as jest.Mocked<PaymentService>;
 
-    worker = new PaymentWorker({ paymentService: mockPaymentService });
+    worker = new PaymentWorker({
+      paymentService: mockPaymentService,
+      paystackPaymentService: {} as any,
+      maintenancePaymentService: {} as any,
+    });
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -186,6 +190,55 @@ describe('PaymentWorker', () => {
         undefined
       );
       expect(result).toEqual(expect.objectContaining({ success: true }));
+    });
+  });
+
+  // ── handlePaystackWebhook ────────────────────────────────────────────────
+  describe('handlePaystackWebhook', () => {
+    const paystackPaymentService = { handleWebhookEvent: jest.fn() };
+    const maintenancePaymentService = { handlePaystackTransferEvent: jest.fn() };
+    const makeJob = (event: { event: string; data: Record<string, unknown> }) =>
+      ({ id: 'job-1', attemptsMade: 0, data: { event, eventKey: 'paystack:x:1' } }) as any;
+
+    beforeEach(() => {
+      paystackPaymentService.handleWebhookEvent.mockReset().mockResolvedValue(undefined);
+      maintenancePaymentService.handlePaystackTransferEvent
+        .mockReset()
+        .mockResolvedValue(undefined);
+      worker = new PaymentWorker({
+        paymentService: mockPaymentService,
+        paystackPaymentService: paystackPaymentService as any,
+        maintenancePaymentService: maintenancePaymentService as any,
+      });
+    });
+
+    it('sends card payment events to Paystack payments', async () => {
+      const event = { event: 'charge.success', data: { reference: 'psk-1' } };
+
+      await worker.handlePaystackWebhook(makeJob(event));
+
+      expect(paystackPaymentService.handleWebhookEvent).toHaveBeenCalledWith(event);
+      expect(maintenancePaymentService.handlePaystackTransferEvent).not.toHaveBeenCalled();
+    });
+
+    it('sends vendor transfer events to maintenance payouts', async () => {
+      await worker.handlePaystackWebhook(
+        makeJob({ event: 'transfer.failed', data: { reference: 'vpo_inv1_1', reason: 'Closed' } })
+      );
+
+      expect(maintenancePaymentService.handlePaystackTransferEvent).toHaveBeenCalledWith(
+        'transfer.failed',
+        { reference: 'vpo_inv1_1', reason: 'Closed' }
+      );
+      expect(paystackPaymentService.handleWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('rethrows so the queue retries the event', async () => {
+      paystackPaymentService.handleWebhookEvent.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        worker.handlePaystackWebhook(makeJob({ event: 'charge.success', data: {} }))
+      ).rejects.toThrow('db down');
     });
   });
 });

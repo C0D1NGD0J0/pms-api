@@ -9,6 +9,7 @@ import {
   RecipientTypeEnum,
 } from '@interfaces/notification.interface';
 import {
+  VendorPayoutBankAccountChangedPayload,
   PaymentMethodSetupCompletedPayload,
   SubscriptionRenewalUpcomingPayload,
   PayoutBankAccountChangedPayload,
@@ -43,6 +44,7 @@ import {
   isAutoDebitPayment,
   notifyAnnouncement,
   formatNoticeAmount,
+  notifyIndividuals,
   formatNoticeDate,
   ITenantRecipient,
   getPayeeDetails,
@@ -854,6 +856,30 @@ export async function handlePaymentNeedsReview(
     );
   } catch (error) {
     ctx.log.error({ error, payload }, 'Error sending payment needs review notification');
+  }
+}
+
+export async function handleVendorPayoutBankAccountChanged(
+  ctx: INotificationContext,
+  payload: VendorPayoutBankAccountChangedPayload
+): Promise<void> {
+  try {
+    await notifyIndividuals(
+      ctx,
+      payload.cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.vendorPayoutBankAccountChanged',
+      { bankName: payload.bankName, last4: payload.accountNumberLast4 },
+      [payload.recipientUserId],
+      { vuid: payload.vuid },
+      NotificationPriorityEnum.HIGH,
+      true // a security alert: sent even if payment notifications are muted
+    );
+  } catch (error) {
+    ctx.log.error('Error sending vendor payout bank account changed notification', {
+      error,
+      payload,
+    });
   }
 }
 

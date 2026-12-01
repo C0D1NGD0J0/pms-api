@@ -29,7 +29,11 @@ describe('PaymentWorker — requestId child logger', () => {
       createRentPayment: jest.fn().mockResolvedValue({ success: true, data: { pytuid: 'PYT-1' } }),
       cancelPayment: jest.fn().mockResolvedValue({ success: true }),
     };
-    worker = new PaymentWorker({ paymentService: mockPaymentService });
+    worker = new PaymentWorker({
+      paymentService: mockPaymentService,
+      paystackPaymentService: {} as any,
+      maintenancePaymentService: {} as any,
+    });
 
     // Spy on the worker's log.child to verify requestId propagation
     childLogSpy = jest.fn().mockReturnValue({

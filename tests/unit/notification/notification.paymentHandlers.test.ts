@@ -10,8 +10,10 @@ import { NotificationPriorityEnum, RecipientTypeEnum } from '@interfaces/notific
 import {
   handleMaintenanceChargeSkipped,
   handleMaintenanceChargeCreated,
+  handleVendorPayoutFailed,
 } from '@services/notification/notification.maintenance.handlers';
 import {
+  handleVendorPayoutBankAccountChanged,
   handlePayoutBankAccountChanged,
   handlePadPreDebitNotification,
   handlePaymentRetriedWithCard,
@@ -838,5 +840,49 @@ describe('handleMaintenanceChargeSkipped', () => {
     const [notice] = announcements(ctx);
     expect(notice.targetRoles).toEqual(expect.arrayContaining([ROLES.MANAGER]));
     expect(notice.required).toBe(true);
+  });
+});
+
+describe('handleVendorPayoutFailed', () => {
+  it('sends managers a required, high-priority alert with the amount and reason', async () => {
+    const ctx = buildCtx();
+
+    await handleVendorPayoutFailed(ctx, {
+      cuid: CUID,
+      mruid: 'MR-NG-1',
+      invuid: 'INV-NG-1',
+      amountInCents: 5_000_000,
+      reason: 'Account closed',
+    });
+
+    const [notice] = announcements(ctx);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('MR-NG-1');
+    expect(notice.message).toContain('(Account closed)');
+    expect(notice.message).toMatch(/50,000/);
+    expect(notice.metadata).toEqual({ mruid: 'MR-NG-1', invuid: 'INV-NG-1' });
+  });
+});
+
+describe('handleVendorPayoutBankAccountChanged', () => {
+  it("sends the vendor's account holder a required, high-priority alert", async () => {
+    const ctx = buildCtx();
+    const vendorUserId = new Types.ObjectId().toString();
+
+    await handleVendorPayoutBankAccountChanged(ctx, {
+      cuid: CUID,
+      vuid: 'VENDOR-1',
+      recipientUserId: vendorUserId,
+      bankName: 'Access Bank',
+      accountNumberLast4: '3210',
+    });
+
+    const [notice] = individualNotices(ctx);
+    expect(notice.recipient).toBe(vendorUserId);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('Access Bank');
+    expect(notice.message).toContain('3210');
   });
 });

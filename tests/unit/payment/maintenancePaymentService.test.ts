@@ -443,8 +443,9 @@ describe('MaintenancePaymentService - payVendor claim and refunds', () => {
       expect.anything(),
       expect.objectContaining({ idempotencyKey: `vendor-payout:${INVUID}` })
     );
-    expect(mocks.invoiceDAO.updateById).toHaveBeenCalledWith(
-      expect.any(String),
+    // Marked paid only if not already, so a repeat confirmation can't notify twice
+    expect(mocks.invoiceDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ vendorPayoutStatus: { $ne: 'paid' } }),
       expect.objectContaining({
         $set: expect.objectContaining({
           vendorPayoutStatus: 'paid',
@@ -535,5 +536,309 @@ describe('MaintenancePaymentService - payVendor claim and refunds', () => {
       expect.objectContaining({ status: PaymentRecordStatus.PAID })
     );
     expect(mocks.paymentGatewayService.createTransfer).not.toHaveBeenCalled();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// payVendor — Paystack (Nigerian) clients: bank transfer from the platform balance
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
+  let service: MaintenancePaymentService;
+  let mocks: ReturnType<typeof buildService>['mocks'];
+  let gateway: Record<string, jest.Mock>;
+  const VENDOR_USER_ID = new Types.ObjectId();
+  const NGN_INVOICE = 5_000_000; // ₦50,000 in kobo
+
+  beforeEach(() => {
+    ({ service, mocks } = buildService());
+    gateway = {
+      createTransfer: jest.fn(),
+      getPaystackNairaBalance: jest.fn().mockResolvedValue(10_000_000),
+      initiatePaystackTransfer: jest.fn().mockResolvedValue({
+        status: 'pending',
+        transfer_code: 'TRF_1',
+        reference: 'x',
+        amount: NGN_INVOICE,
+        currency: 'NGN',
+      }),
+      verifyPaystackTransfer: jest.fn(),
+    };
+    (mocks as any).paymentGatewayService = gateway;
+    service = new MaintenancePaymentService(mocks as any);
+
+    mocks.invoiceDAO.findByMaintenanceRequest.mockResolvedValue(
+      makeInvoice({ submittedBy: VENDOR_USER_ID, currency: 'NGN', amountInCents: NGN_INVOICE })
+    );
+    // The claim returns the claimed invoice; later updates succeed
+    mocks.invoiceDAO.update.mockResolvedValue({ vendorPayoutStatus: 'processing' });
+    mocks.paymentProcessorDAO.findFirst.mockResolvedValue({
+      accountId: 'ACCT_landlord',
+      chargesEnabled: true,
+      provider: 'paystack',
+    });
+    mocks.userDAO.findFirst.mockResolvedValue({
+      _id: VENDOR_USER_ID,
+      uid: 'VENDOR-UID',
+      cuids: [{ cuid: CUID, linkedVendorUid: 'VUID-1' }],
+    });
+    mocks.paymentProcessorDAO.findByVuid.mockResolvedValue({
+      accountId: 'RCP_vendor',
+      provider: 'paystack',
+      payoutsEnabled: true,
+    });
+    // A vendor's bank account serves every Paystack client: no per-client setup flag needed
+    mocks.vendorDAO.findFirst.mockResolvedValue({
+      vuid: 'VUID-1',
+      connectedClients: [{ cuid: CUID }],
+    });
+    mocks.paymentDAO.findFirst.mockResolvedValue({
+      status: PaymentRecordStatus.PAID,
+      gatewayChargeId: '4099260516',
+      baseAmount: NGN_INVOICE + 200_000,
+    });
+  });
+
+  const savedReference = () =>
+    mocks.invoiceDAO.updateById.mock.calls.find(
+      ([, op]: any[]) => op.$set?.vendorPayoutReference
+    )?.[1].$set.vendorPayoutReference;
+  const releaseCall = () =>
+    mocks.invoiceDAO.update.mock.calls.find(
+      ([, op]: any[]) => op.$set?.vendorPayoutStatus === 'pending'
+    );
+
+  it("uses the landlord's own account and the vendor's Paystack bank account", async () => {
+    await service.payVendor(CUID, MRUID);
+
+    expect(mocks.paymentProcessorDAO.findFirst).toHaveBeenCalledWith({
+      cuid: CUID,
+      ownerType: 'client',
+      deletedAt: null,
+    });
+    expect(mocks.paymentProcessorDAO.findByVuid).toHaveBeenCalledWith('VUID-1', 'paystack');
+    expect(gateway.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it('sends the transfer from the balance and waits for Paystack to confirm it', async () => {
+    const result = await service.payVendor(CUID, MRUID);
+
+    expect(gateway.initiatePaystackTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'balance',
+        amount: NGN_INVOICE,
+        currency: 'NGN',
+        recipient: 'RCP_vendor',
+        reference: savedReference(),
+      })
+    );
+    expect(savedReference()).toMatch(/^vpo_inv-maint-001_\d+$/);
+    expect(result.data).toEqual({ status: 'processing' });
+    expect(mocks.invoiceDAO.updateById).toHaveBeenCalledWith(expect.any(String), {
+      $set: { vendorPayoutTransferId: 'TRF_1' },
+    });
+    // The vendor is told once the bank confirms (webhook), not now
+    expect(mocks.emitterService.emit).not.toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_VENDOR_PAID,
+      expect.anything()
+    );
+  });
+
+  it('marks the vendor paid straight away when Paystack reports success', async () => {
+    gateway.initiatePaystackTransfer.mockResolvedValue({
+      status: 'success',
+      transfer_code: 'TRF_2',
+    });
+
+    const result = await service.payVendor(CUID, MRUID);
+
+    expect(result.data).toEqual({ status: 'paid' });
+    expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_VENDOR_PAID,
+      expect.objectContaining({ transferId: 'TRF_2', currency: 'NGN', mruid: MRUID, cuid: CUID })
+    );
+  });
+
+  it("refuses while the tenant's money is still settling, and frees the payout to retry", async () => {
+    gateway.getPaystackNairaBalance.mockResolvedValue(1_000);
+
+    await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
+    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+    expect(releaseCall()).toBeDefined();
+  });
+
+  it('keeps the reference after an outage so the retry checks it instead of paying twice', async () => {
+    const { ServiceUnavailableError } = jest.requireActual('@shared/customErrors');
+    gateway.initiatePaystackTransfer.mockRejectedValue(
+      new ServiceUnavailableError({ message: 'down' })
+    );
+
+    await expect(service.payVendor(CUID, MRUID)).rejects.toThrow('down');
+    const [, op] = releaseCall();
+    expect(op.$unset).not.toHaveProperty('vendorPayoutReference');
+  });
+
+  it('drops the reference when Paystack refuses the transfer, so the retry starts fresh', async () => {
+    gateway.initiatePaystackTransfer.mockRejectedValue(new BadRequestError({ message: 'Invalid' }));
+
+    await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
+    const [, op] = releaseCall();
+    expect(op.$unset).toHaveProperty('vendorPayoutReference', 1);
+  });
+
+  it('refuses when transfer OTP is still switched on in Paystack', async () => {
+    gateway.initiatePaystackTransfer.mockResolvedValue({ status: 'otp', transfer_code: 'TRF_3' });
+
+    await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
+    expect(releaseCall()).toBeDefined();
+  });
+
+  it('completes an earlier transfer that went through instead of sending another', async () => {
+    mocks.invoiceDAO.update.mockResolvedValueOnce({
+      vendorPayoutStatus: 'processing',
+      vendorPayoutReference: 'vpo_inv-maint-001_1',
+    });
+    gateway.verifyPaystackTransfer.mockResolvedValue({
+      status: 'success',
+      transfer_code: 'TRF_OLD',
+    });
+
+    const result = await service.payVendor(CUID, MRUID);
+
+    expect(gateway.verifyPaystackTransfer).toHaveBeenCalledWith('vpo_inv-maint-001_1');
+    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+    expect(result.data).toEqual({ status: 'paid' });
+  });
+
+  it('reuses the same reference when the earlier attempt never reached Paystack', async () => {
+    mocks.invoiceDAO.update.mockResolvedValueOnce({
+      vendorPayoutStatus: 'processing',
+      vendorPayoutReference: 'vpo_inv-maint-001_1',
+    });
+    gateway.verifyPaystackTransfer.mockRejectedValue(new BadRequestError({ message: 'Not found' }));
+
+    await service.payVendor(CUID, MRUID);
+
+    expect(gateway.initiatePaystackTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({ reference: 'vpo_inv-maint-001_1' })
+    );
+  });
+
+  it('asks for the vendor bank account when the vendor has not added one', async () => {
+    mocks.paymentProcessorDAO.findByVuid.mockResolvedValue(null);
+
+    await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
+    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+  });
+});
+
+describe('MaintenancePaymentService - Paystack transfer webhooks and checks', () => {
+  let service: MaintenancePaymentService;
+  let mocks: ReturnType<typeof buildService>['mocks'];
+  let gateway: Record<string, jest.Mock>;
+  const invoice = makeInvoice({
+    currency: 'NGN',
+    vendorPayoutStatus: 'processing',
+    vendorPayoutReference: 'vpo_inv-maint-001_1',
+    vendorPayoutTransferId: 'TRF_1',
+  });
+
+  beforeEach(() => {
+    ({ service, mocks } = buildService());
+    gateway = { verifyPaystackTransfer: jest.fn() };
+    (mocks.invoiceDAO as any).findFirst = jest.fn().mockResolvedValue(invoice);
+    (mocks.invoiceDAO as any).list = jest.fn().mockResolvedValue({ items: [invoice] });
+    mocks.invoiceDAO.update.mockResolvedValue({});
+    (mocks as any).paymentGatewayService = gateway;
+    service = new MaintenancePaymentService(mocks as any);
+  });
+
+  it('transfer.success marks the vendor paid and tells them', async () => {
+    await service.handlePaystackTransferEvent('transfer.success', {
+      reference: 'vpo_inv-maint-001_1',
+      transfer_code: 'TRF_1',
+    });
+
+    expect(mocks.invoiceDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ vendorPayoutStatus: { $ne: 'paid' } }),
+      expect.objectContaining({ $set: expect.objectContaining({ vendorPayoutStatus: 'paid' }) })
+    );
+    expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_VENDOR_PAID,
+      expect.objectContaining({ transferId: 'TRF_1', invuid: INVUID })
+    );
+  });
+
+  it('does not tell the vendor twice when the payout was already marked paid', async () => {
+    mocks.invoiceDAO.update.mockResolvedValue(null);
+
+    await service.handlePaystackTransferEvent('transfer.success', {
+      reference: 'vpo_inv-maint-001_1',
+      transfer_code: 'TRF_1',
+    });
+
+    expect(mocks.emitterService.emit).not.toHaveBeenCalled();
+  });
+
+  it.each(['transfer.failed', 'transfer.reversed'])(
+    '%s reopens the payout for a retry and alerts the managers',
+    async (event) => {
+      await service.handlePaystackTransferEvent(event, {
+        reference: 'vpo_inv-maint-001_1',
+        reason: 'Account closed',
+      });
+
+      expect(mocks.invoiceDAO.update).toHaveBeenCalledWith(
+        expect.objectContaining({ vendorPayoutReference: 'vpo_inv-maint-001_1' }),
+        expect.objectContaining({
+          $set: { vendorPayoutStatus: 'pending' },
+          $unset: expect.objectContaining({ vendorPayoutReference: 1, vendorPayoutTransferId: 1 }),
+        })
+      );
+      expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+        EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED,
+        expect.objectContaining({ mruid: MRUID, invuid: INVUID, reason: 'Account closed' })
+      );
+    }
+  );
+
+  it('ignores transfers that are not vendor payouts', async () => {
+    (mocks.invoiceDAO as any).findFirst.mockResolvedValue(null);
+
+    await service.handlePaystackTransferEvent('transfer.success', { reference: 'other' });
+
+    expect(mocks.invoiceDAO.update).not.toHaveBeenCalled();
+  });
+
+  it('the hourly check completes, reopens or leaves transfers as Paystack reports them', async () => {
+    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+      status: 'success',
+      transfer_code: 'TRF_1',
+    });
+    await service.reconcilePaystackVendorPayouts();
+    expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_VENDOR_PAID,
+      expect.anything()
+    );
+
+    mocks.emitterService.emit.mockClear();
+    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+      status: 'failed',
+      transfer_code: 'TRF_1',
+    });
+    await service.reconcilePaystackVendorPayouts();
+    expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED,
+      expect.anything()
+    );
+
+    mocks.emitterService.emit.mockClear();
+    mocks.invoiceDAO.update.mockClear();
+    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+      status: 'pending',
+      transfer_code: 'TRF_1',
+    });
+    await service.reconcilePaystackVendorPayouts();
+    expect(mocks.invoiceDAO.update).not.toHaveBeenCalled();
   });
 });

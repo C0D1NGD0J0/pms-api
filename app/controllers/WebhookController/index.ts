@@ -2,7 +2,10 @@ import Logger from 'bunyan';
 import { Response, Request } from 'express';
 import { createLogger } from '@utils/index';
 import { envVariables } from '@shared/config';
+import { QueueFactory } from '@services/queue';
+import { QUEUE_NAMES } from '@utils/constants';
 import { IdempotencyCache } from '@caching/index';
+import { PaymentQueue } from '@queues/payment.queue';
 import { LeaseService } from '@services/lease/lease.service';
 import { SMSService } from '@services/smsService/sms.service';
 import { ClientService } from '@services/client/client.service';
@@ -29,6 +32,7 @@ interface IConstructor {
   twilioService: TwilioService;
   stripeService: StripeService;
   clientService: ClientService;
+  queueFactory: QueueFactory;
   leaseService: LeaseService;
   smsService: SMSService;
 }
@@ -41,6 +45,7 @@ export class WebhookController {
   private paymentService: PaymentService;
   private paymentWebhookService: PaymentWebhookService;
   private paystackPaymentService: PaystackPaymentService;
+  private queueFactory: QueueFactory;
   private paymentGatewayService: PaymentGatewayService;
   private clientService: ClientService;
   private idempotencyCache: IdempotencyCache;
@@ -57,6 +62,7 @@ export class WebhookController {
     paymentService,
     paymentWebhookService,
     paystackPaymentService,
+    queueFactory,
     paymentGatewayService,
     twilioService,
     clientService,
@@ -71,6 +77,7 @@ export class WebhookController {
     this.paymentService = paymentService;
     this.paymentWebhookService = paymentWebhookService;
     this.paystackPaymentService = paystackPaymentService;
+    this.queueFactory = queueFactory;
     this.paymentGatewayService = paymentGatewayService;
     this.twilioService = twilioService;
     this.clientService = clientService;
@@ -160,39 +167,32 @@ export class WebhookController {
         .json({ success: false, message: verificationError.message });
     }
 
-    // Paystack events carry no event id; the event name plus the object's id is unique per event
+    // Paystack events carry no event id; the event name plus the object's id is unique per event.
+    // An event with neither is queued without a key (handlers are safe to repeat).
     const data = event.data as Record<string, any>;
     const objectId = data?.id ?? data?.reference;
-    if (!objectId) {
-      // A shared key would drop every later event of this type, so handle it without one; the
-      // handlers are safe to repeat
+    const eventKey = objectId ? `paystack:${event.event}:${objectId}` : undefined;
+    if (!eventKey) {
       this.log.warn(
         { event: event.event },
         'Paystack event has no id or reference — not deduplicated'
       );
-      try {
-        await this.paystackPaymentService.handleWebhookEvent(event);
-        return res.status(200).json({ success: true, received: true });
-      } catch (error: any) {
-        this.log.error({ error, event: event.event }, 'Error processing Paystack webhook');
-        return res.status(500).json({ success: false, message: 'Webhook processing failed' });
-      }
     }
 
-    const eventKey = `paystack:${event.event}:${objectId}`;
-    const claimed = await this.idempotencyCache.claimWebhookEvent(eventKey);
-    if (!claimed) {
+    if (eventKey && !(await this.idempotencyCache.claimWebhookEvent(eventKey))) {
       this.log.info({ eventKey }, 'Duplicate Paystack webhook — skipping');
       return res.status(200).json({ success: true, received: true });
     }
 
+    // Handled by the payment worker (with retries), so Paystack gets its answer right away
     try {
-      await this.paystackPaymentService.handleWebhookEvent(event);
-      await this.idempotencyCache.markWebhookProcessed(eventKey);
+      const paymentQueue = this.queueFactory.getQueue(QUEUE_NAMES.PAYMENT_QUEUE) as PaymentQueue;
+      await paymentQueue.addPaystackWebhookJob({ event, eventKey });
+      if (eventKey) await this.idempotencyCache.markWebhookProcessed(eventKey);
       return res.status(200).json({ success: true, received: true });
     } catch (error: any) {
-      await this.idempotencyCache.releaseWebhookClaim(eventKey);
-      this.log.error({ error, eventKey }, 'Error processing Paystack webhook');
+      if (eventKey) await this.idempotencyCache.releaseWebhookClaim(eventKey);
+      this.log.error({ error, eventKey }, 'Could not queue Paystack webhook');
       // Paystack retries non-200 responses
       return res.status(500).json({ success: false, message: 'Webhook processing failed' });
     }

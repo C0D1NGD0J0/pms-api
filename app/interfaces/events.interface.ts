@@ -13,7 +13,9 @@ import {
 } from './lease.interface';
 
 export enum EventTypes {
+  VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED = 'payout:vendor-bank-account-changed',
   MAINTENANCE_WORK_ORDER_SUBMITTED = 'maintenance:work_order:submitted',
+  MAINTENANCE_VENDOR_PAYOUT_FAILED = 'maintenance:vendor:payout-failed',
   MAINTENANCE_WORK_ORDER_APPROVED = 'maintenance:work_order:approved',
   MAINTENANCE_WORK_ORDER_REJECTED = 'maintenance:work_order:rejected',
   PAYMENT_DISPUTE_REVERSAL_FAILED = 'payment:dispute:reversal:failed',
@@ -203,11 +205,13 @@ export type EventPayloadMap = {
   [EventTypes.MAINTENANCE_CHARGE_PAID]: MaintenanceChargePaidPayload;
   [EventTypes.MAINTENANCE_AUTO_VENDOR_PAID]: MaintenanceAutoVendorPaidPayload;
   [EventTypes.MAINTENANCE_VENDOR_PAID]: MaintenanceVendorPaidPayload;
+  [EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED]: MaintenanceVendorPayoutFailedPayload;
   [EventTypes.MAINTENANCE_FUNDS_AVAILABLE]: MaintenanceFundsAvailablePayload;
   [EventTypes.INVOICE_GENERATED]: InvoiceGeneratedPayload;
   [EventTypes.PAYOUT_FAILED]: PayoutFailedPayload;
   [EventTypes.PAYOUT_PAID]: PayoutPaidPayload;
   [EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED]: PayoutBankAccountChangedPayload;
+  [EventTypes.VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED]: VendorPayoutBankAccountChangedPayload;
   [EventTypes.INVOICE_OVERDUE]: InvoiceOverduePayload;
   [EventTypes.GUEST_PASS_CREATED]: GuestPassCreatedPayload;
   [EventTypes.GUEST_PASS_VALIDATED]: GuestPassValidatedPayload;
@@ -856,6 +860,17 @@ export interface MaintenanceChargePaidPayload {
   cuid: string;
 }
 
+/** The landlord's payout bank changed: managers are alerted, since this redirects where rent goes. */
+/** A vendor's payout bank changed: the vendor's account holder is alerted, since it decides
+ * where their money goes. */
+export interface VendorPayoutBankAccountChangedPayload {
+  accountNumberLast4: string;
+  recipientUserId: string;
+  bankName: string;
+  vuid: string;
+  cuid: string;
+}
+
 export interface LeaseExpiredPayload {
   reason: 'terminated' | 'expired';
   tenantId: string;
@@ -909,6 +924,15 @@ export interface DepositRefundFailedPayload {
   cuid: string;
 }
 
+/** A vendor bank transfer failed or was returned by the bank; the payout can be retried. */
+export interface MaintenanceVendorPayoutFailedPayload {
+  amountInCents: number;
+  reason?: string;
+  invuid: string;
+  mruid: string;
+  cuid: string;
+}
+
 export interface MaintenanceRequestAcceptedPayload {
   requestId: string;
   tenantId?: string;
@@ -941,7 +965,6 @@ export interface InspectionDisputedPayload {
   cuid: string;
 }
 
-/** The landlord's payout bank changed: managers are alerted, since this redirects where rent goes. */
 export interface PayoutBankAccountChangedPayload {
   accountNumberLast4: string;
   changedByUserId: string;

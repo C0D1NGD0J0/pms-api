@@ -15,7 +15,7 @@ import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { StripeService } from '@services/external/stripe/stripe.service';
-import { IPayoutAccountDetails } from '@interfaces/paymentProcessor.interface';
+import { IPayoutAccountInfo } from '@interfaces/paymentProcessor.interface';
 import { InvoiceTemplateRenderer, InvoiceRenderData } from '@services/invoice';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
@@ -1976,6 +1976,11 @@ export class PaymentService implements ICronProvider {
       invoice?.vendorPayoutStatus === 'paid' || !!invoice?.vendorPayoutTransferId;
     if (!invoice || !vendorWasPaid) return null;
 
+    // Paystack bank transfers can't be reversed by the API: the landlord settles it outside the app
+    if (invoice.vendorPayoutReference) {
+      throw new BadRequestError({ message: t('payment.payout.errors.vendorPaidCannotReverse') });
+    }
+
     if (!reverseVendorTransfer) {
       throw new BadRequestError({
         message:
@@ -2846,7 +2851,7 @@ export class PaymentService implements ICronProvider {
     return this.payoutAccountService.createConnectAccount(cuid, data);
   }
 
-  async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountDetails | null> {
+  async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountInfo> {
     return this.payoutAccountService.getPayoutAccountDetails(cuid);
   }
 
@@ -2945,7 +2950,10 @@ export class PaymentService implements ICronProvider {
     });
   }
 
-  async payVendor(cuid: string, mruid: string): IPromiseReturnedData<null> {
+  async payVendor(
+    cuid: string,
+    mruid: string
+  ): IPromiseReturnedData<{ status: 'paid' | 'processing' }> {
     return this.maintenancePaymentService.payVendor(cuid, mruid);
   }
 

@@ -1678,6 +1678,14 @@ export class PaymentCronService implements ICronProvider {
    * method which handles all guards, Stripe transfer, and notifications.
    */
   private async autoPayoutVendors(): Promise<void> {
+    // Paystack transfers whose webhook never arrived are checked first; a failure here must not
+    // stop the payouts below
+    try {
+      await this.maintenancePaymentService.reconcilePaystackVendorPayouts();
+    } catch (error) {
+      this.log.error({ error }, '[Cron] Paystack vendor transfer check failed');
+    }
+
     const invoices = await this.invoiceDAO.findReadyForAutoPayout(100);
 
     if (invoices.length === 0) {
@@ -1702,8 +1710,10 @@ export class PaymentCronService implements ICronProvider {
       }
 
       try {
-        await this.maintenancePaymentService.payVendor(cuid, mruid);
+        const result = await this.maintenancePaymentService.payVendor(cuid, mruid);
         paid++;
+        // A Paystack transfer is confirmed later by webhook, which sends the vendor-paid notice
+        if (result?.data?.status !== 'paid') continue;
 
         // Notify finance staff — profile fetch is best-effort, payout already succeeded
         let vendorName = 'Unknown Vendor';

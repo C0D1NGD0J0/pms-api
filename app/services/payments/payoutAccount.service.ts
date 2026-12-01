@@ -11,10 +11,6 @@ import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
 import { IPromiseReturnedData, ISuccessReturnData } from '@interfaces/utils.interface';
 import {
-  PaymentProcessorAccountType,
-  IPayoutAccountDetails,
-} from '@interfaces/paymentProcessor.interface';
-import {
   PaymentGatewayService,
   PROVIDER_UNAVAILABLE,
 } from '@services/paymentGateway/paymentGateway.service';
@@ -24,6 +20,12 @@ import {
   BadRequestError,
   NotFoundError,
 } from '@shared/customErrors';
+import {
+  PaymentProcessorAccountType,
+  IPaymentProcessorDocument,
+  IPayoutAccountDetails,
+  IPayoutAccountInfo,
+} from '@interfaces/paymentProcessor.interface';
 import {
   getCountryCodeFromLocation,
   INSTANT_PAYOUT_MAX_CENTS,
@@ -310,32 +312,43 @@ export class PayoutAccountService {
   }
 
   /** The landlord's payout account for the payment settings page, or null when none is set up. */
-  async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountDetails | null> {
+  async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountInfo> {
     const processor = await this.paymentProcessorDAO.findFirst({
       cuid,
       ownerType: 'client',
       deletedAt: null,
     });
     if (!processor?.accountId) {
-      return { success: true, data: null };
+      // Nothing set up yet: the provider still tells the page which setup to offer
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      return {
+        success: true,
+        data: {
+          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          account: null,
+        },
+      };
     }
 
+    const account = this.toPayoutAccountDetails(processor);
+    return { success: true, data: { provider: account.provider, account } };
+  }
+
+  /** Only the last 4 characters of identifiers leave the API. */
+  private toPayoutAccountDetails(processor: IPaymentProcessorDocument): IPayoutAccountDetails {
     return {
-      success: true,
-      data: {
-        provider: processor.provider ?? 'stripe',
-        accountIdLast4: processor.accountId.slice(-4),
-        chargesEnabled: processor.chargesEnabled,
-        payoutsEnabled: processor.payoutsEnabled,
-        onboardedAt: processor.onboardedAt ?? null,
-        bank: processor.bankDetails
-          ? {
-              bankName: processor.bankDetails.bankName,
-              accountName: processor.bankDetails.accountName,
-              accountNumberLast4: processor.bankDetails.accountNumberLast4,
-            }
-          : null,
-      },
+      provider: processor.provider ?? 'stripe',
+      accountIdLast4: processor.accountId.slice(-4),
+      chargesEnabled: processor.chargesEnabled,
+      payoutsEnabled: processor.payoutsEnabled,
+      onboardedAt: processor.onboardedAt ?? null,
+      bank: processor.bankDetails
+        ? {
+            bankName: processor.bankDetails.bankName,
+            accountName: processor.bankDetails.accountName,
+            accountNumberLast4: processor.bankDetails.accountNumberLast4,
+          }
+        : null,
     };
   }
 
@@ -929,6 +942,139 @@ export class PayoutAccountService {
   }
 
   // ─── Vendor-scoped methods ───────────────────────────────────────────────
+
+  /**
+   * The vendor's payout setup for this client: a bank account (Paystack clients) or a Stripe
+   * account. A vendor keeps one of each, whichever clients they work for.
+   */
+  async getVendorPayoutAccount(
+    cuid: string,
+    vuid: string
+  ): IPromiseReturnedData<IPayoutAccountInfo> {
+    const clientProvider = await this.paymentGatewayService.getProviderForClient(cuid);
+    const provider = clientProvider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe';
+    const processor = await this.paymentProcessorDAO.findByVuid(vuid, provider);
+    return {
+      success: true,
+      data: {
+        provider,
+        account: processor?.accountId ? this.toPayoutAccountDetails(processor) : null,
+      },
+    };
+  }
+
+  /**
+   * Vendors of a Paystack (Nigerian) client add the bank account their payouts are sent to. The
+   * account name is checked with the bank, then saved at Paystack as a transfer recipient.
+   * Saving again replaces the account (a new recipient; old transfers are unaffected).
+   */
+  async saveVendorPaystackBankAccount(
+    cuid: string,
+    vuid: string,
+    data: { bankCode: string; accountNumber: string }
+  ): IPromiseReturnedData<{ accountNumberLast4: string; accountName: string; bankName: string }> {
+    try {
+      await this.assertPaystackClient(cuid);
+
+      const [client, vendor] = await Promise.all([
+        this.clientDAO.getClientByCuid(cuid),
+        // Only a vendor currently connected to this client can set payouts up for it
+        this.vendorDAO.findFirst({
+          vuid,
+          deletedAt: null,
+          connectedClients: { $elemMatch: { cuid, isConnected: true } },
+        } as any),
+      ]);
+      if (!client) {
+        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
+      }
+      if (!vendor) {
+        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Vendor' }) });
+      }
+      // Same rule as Stripe vendor onboarding: only clients that pay vendors through the app
+      if ((client.settings as any)?.vendorPayoutMode !== 'express') {
+        throw new BadRequestError({ message: t('common.errors.featureNotAvailable') });
+      }
+
+      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const recipient = await this.paymentGatewayService.createTransferRecipient({
+        type: 'nuban',
+        name: account.account_name,
+        account_number: data.accountNumber,
+        bank_code: data.bankCode,
+        currency: 'NGN',
+      });
+
+      const bankDetails = {
+        bankCode: bank.code,
+        bankName: bank.name,
+        accountName: account.account_name,
+        accountNumberLast4: data.accountNumber.slice(-4),
+      };
+      const existing = await this.paymentProcessorDAO.findByVuid(vuid, 'paystack');
+      await this.paymentProcessorDAO.upsertForVendor({
+        provider: 'paystack',
+        accountType: PaymentProcessorAccountType.RECIPIENT,
+        accountId: recipient.recipient_code,
+        chargesEnabled: false, // vendors only receive transfers
+        payoutsEnabled: recipient.active !== false,
+        detailsSubmitted: true,
+        onboardedAt: existing?.onboardedAt ?? new Date(),
+        bankDetails,
+        client: client._id,
+        ownerType: 'vendor',
+        vuid,
+        cuid,
+      });
+      await this.vendorDAO.updateClientPayoutAccount(vuid, cuid, {
+        isSetup: true,
+        payoutsEnabled: recipient.active !== false,
+        chargesEnabled: false,
+      });
+
+      if (existing) {
+        this.log.info(
+          {
+            cuid,
+            vuid,
+            previousLast4: existing.bankDetails?.accountNumberLast4,
+            newLast4: bankDetails.accountNumberLast4,
+          },
+          'Vendor payout bank account changed'
+        );
+        // Same protection as a landlord's bank change: the account holder hears about every one
+        const accountHolderId = vendor.connectedClients
+          ?.find((connection) => connection.cuid === cuid)
+          ?.primaryAccountHolderUserId?.toString();
+        if (accountHolderId) {
+          this.emitterService.emit(EventTypes.VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED, {
+            cuid,
+            vuid,
+            recipientUserId: accountHolderId,
+            bankName: bankDetails.bankName,
+            accountNumberLast4: bankDetails.accountNumberLast4,
+          });
+        }
+      }
+
+      return {
+        success: true,
+        data: {
+          bankName: bankDetails.bankName,
+          accountName: bankDetails.accountName,
+          accountNumberLast4: bankDetails.accountNumberLast4,
+        },
+        message: t(
+          existing
+            ? 'payment.payout.success.bankAccountUpdated'
+            : 'payment.payout.success.bankAccountAdded'
+        ),
+      };
+    } catch (error) {
+      this.log.error({ error, cuid, vuid }, 'Error saving vendor payout bank account');
+      throw error;
+    }
+  }
 
   async initiateVendorAccount(
     cuid: string,

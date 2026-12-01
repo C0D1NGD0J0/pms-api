@@ -75,6 +75,15 @@ export interface IPaystackAuthorization {
   bank?: string;
 }
 
+export interface IPaystackInitiateTransferInput {
+  recipient: string; // RCP_…
+  reference: string; // our id: lowercase letters, digits, - and _ (16+ characters)
+  source: 'balance';
+  reason?: string;
+  currency: 'NGN';
+  amount: number; // kobo
+}
+
 export interface IPaystackRefund {
   transaction?: { id: number; reference: string } | number;
   currency: string;
@@ -92,6 +101,15 @@ export interface IPaystackSubaccount {
   active?: boolean;
 }
 
+export interface IPaystackTransfer {
+  status: PaystackTransferStatus;
+  reason?: string | null;
+  transfer_code: string; // TRF_…
+  reference: string;
+  currency: string;
+  amount: number; // kobo
+}
+
 export interface IPaystackCreateRefundInput {
   merchant_note?: string;
   transaction: string; // the transaction reference (or id)
@@ -106,6 +124,18 @@ export interface IPaystackResponse<T> {
   data: T;
 }
 
+/** 'otp' means transfer OTP is still switched on in the Paystack dashboard. */
+export type PaystackTransferStatus =
+  | 'success'
+  | 'pending'
+  | 'failed'
+  | 'reversed'
+  | 'otp'
+  | 'abandoned'
+  | 'blocked'
+  | 'rejected'
+  | 'received';
+
 export type PaystackTransactionStatus =
   | 'success'
   | 'failed'
@@ -115,6 +145,17 @@ export type PaystackTransactionStatus =
   | 'processing'
   | 'queued'
   | 'reversed';
+
+/** A vendor's bank account, saved at Paystack so transfers can be sent to it. */
+export interface IPaystackCreateRecipientInput {
+  account_number: string;
+  bank_code: string;
+  currency: 'NGN';
+  type: 'nuban';
+  name: string;
+}
+
+// ── Transfers (vendor payouts from the platform balance) ─────────────────────
 
 export interface IPaystackInitializeResult {
   authorization_url: string;
@@ -128,6 +169,12 @@ export interface IPaystackUpdateSubaccountInput {
   account_number: string;
 }
 
+export interface IPaystackRecipient {
+  recipient_code: string; // RCP_…
+  active?: boolean;
+  name: string;
+}
+
 /** Webhook body: `event` is e.g. 'charge.success', 'refund.processed', 'transfer.success'. */
 export interface IPaystackWebhookEvent<T = Record<string, unknown>> {
   event: string;
@@ -137,4 +184,9 @@ export interface IPaystackWebhookEvent<T = Record<string, unknown>> {
 export interface IPaystackResolvedAccount {
   account_number: string;
   account_name: string;
+}
+
+export interface IPaystackBalance {
+  currency: string;
+  balance: number; // kobo
 }

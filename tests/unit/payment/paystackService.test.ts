@@ -121,6 +121,49 @@ describe('PaystackService', () => {
       });
     });
 
+    it('sends vendor transfers from the balance and reads the NGN balance', async () => {
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            status: true,
+            message: 'Transfer requires OTP to continue',
+            data: {
+              status: 'pending',
+              transfer_code: 'TRF_1',
+              reference: 'vpo_inv1_1',
+              amount: 500000,
+              currency: 'NGN',
+            },
+          })
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            status: true,
+            message: 'ok',
+            data: [{ currency: 'NGN', balance: 900000 }],
+          })
+        );
+
+      await service.initiateTransfer({
+        source: 'balance',
+        amount: 500000,
+        currency: 'NGN',
+        recipient: 'RCP_vendor1',
+        reference: 'vpo_inv1_1',
+      });
+      const balances = await service.fetchBalance();
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.paystack.co/transfer');
+      expect(JSON.parse(init.body)).toMatchObject({
+        source: 'balance',
+        recipient: 'RCP_vendor1',
+        reference: 'vpo_inv1_1',
+      });
+      expect(fetchMock.mock.calls[1][0]).toBe('https://api.paystack.co/balance');
+      expect(balances).toEqual([{ currency: 'NGN', balance: 900000 }]);
+    });
+
     it('resolves an account with an encoded query string and no body', async () => {
       fetchMock.mockResolvedValue(jsonResponse(200, fixtures.resolve));
 

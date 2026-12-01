@@ -77,6 +77,7 @@ import {
   handleMaintenanceChargeSkipped,
   handleMaintenanceChargeCreated,
   handleMaintenanceChargePaid,
+  handleVendorPayoutFailed,
   handleWorkOrderSubmitted,
   handleMRUpdatedByTenant,
   handleWorkOrderApproved,
@@ -96,6 +97,7 @@ import {
   handleMRCreated,
 } from './notification.maintenance.handlers';
 import {
+  handleVendorPayoutBankAccountChanged,
   handlePaymentMethodSetupCompleted,
   handleSubscriptionRenewalUpcoming,
   handlePayoutBankAccountChanged,
@@ -1565,6 +1567,9 @@ export class NotificationService {
     this.emitterService.on(EventTypes.MAINTENANCE_FUNDS_AVAILABLE, (p) =>
       handleMaintenanceFundsAvailable(ctx, p)
     );
+    this.emitterService.on(EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED, (p) =>
+      handleVendorPayoutFailed(ctx, p)
+    );
     this.emitterService.on(EventTypes.MAINTENANCE_AUTO_VENDOR_PAID, (p) =>
       handleAutoVendorPaid(ctx, p)
     );
@@ -1594,6 +1599,9 @@ export class NotificationService {
     this.emitterService.on(EventTypes.PAYOUT_PAID, (p) => handlePayoutPaid(ctx, p));
     this.emitterService.on(EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED, (p) =>
       handlePayoutBankAccountChanged(ctx, p)
+    );
+    this.emitterService.on(EventTypes.VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED, (p) =>
+      handleVendorPayoutBankAccountChanged(ctx, p)
     );
     this.emitterService.on(EventTypes.INVOICE_OVERDUE, (p) => handleInvoiceOverdue(ctx, p));
     this.emitterService.on(EventTypes.PAD_MANDATE_CONFIRMED, (p) =>

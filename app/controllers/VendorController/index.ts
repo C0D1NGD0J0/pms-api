@@ -218,6 +218,38 @@ export class VendorController {
     res.status(httpStatusCodes.OK).json(result);
   };
 
+  getPayoutAccount = async (req: AppRequest, res: Response) => {
+    const { cuid, vuid } = req.params;
+    const result = await this.vendorService.getPayoutAccount(cuid as string, vuid as string);
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
+  listPayoutBanks = async (req: AppRequest, res: Response) => {
+    const { cuid } = req.params;
+    const result = await this.vendorService.listPayoutBanks(cuid as string);
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
+  resolvePayoutBankAccount = async (req: AppRequest, res: Response) => {
+    const { cuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.vendorService.resolvePayoutBankAccount(cuid as string, {
+      bankCode,
+      accountNumber,
+    });
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
+  savePayoutBankAccount = async (req: AppRequest, res: Response) => {
+    const { cuid, vuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.vendorService.savePayoutBankAccount(cuid as string, vuid as string, {
+      bankCode,
+      accountNumber,
+    });
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
   initiatePayoutOnboarding = async (req: AppRequest, res: Response) => {
     const { cuid, vuid } = req.params;
 

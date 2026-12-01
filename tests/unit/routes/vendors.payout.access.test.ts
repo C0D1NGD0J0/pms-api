@@ -42,6 +42,10 @@ const controllerMethods = [
   'getPayoutOnboardingLink',
   'syncPayoutAccountStatus',
   'getPayoutDashboardLink',
+  'getPayoutAccount',
+  'listPayoutBanks',
+  'resolvePayoutBankAccount',
+  'savePayoutBankAccount',
 ] as const;
 
 const mockController = Object.fromEntries(
@@ -91,11 +95,23 @@ const buildApp = () => {
 
 const app = buildApp();
 
-const payoutRoutes: Array<{ method: 'get' | 'post'; action: string; handler: string }> = [
+const bankBody = { bankCode: '058', accountNumber: '0123456789' };
+const payoutRoutes: Array<{
+  method: 'get' | 'post' | 'patch';
+  action: string;
+  handler: string;
+  body?: object;
+}> = [
   { method: 'post', action: 'initiate', handler: 'initiatePayoutOnboarding' },
   { method: 'get', action: 'link', handler: 'getPayoutOnboardingLink' },
   { method: 'post', action: 'sync', handler: 'syncPayoutAccountStatus' },
   { method: 'get', action: 'dashboard', handler: 'getPayoutDashboardLink' },
+  // Bank account (vendors of Paystack / Nigerian clients)
+  { method: 'get', action: '', handler: 'getPayoutAccount' },
+  { method: 'get', action: 'banks', handler: 'listPayoutBanks' },
+  { method: 'post', action: 'banks/resolve', handler: 'resolvePayoutBankAccount', body: bankBody },
+  { method: 'post', action: 'bank', handler: 'savePayoutBankAccount', body: bankBody },
+  { method: 'patch', action: 'bank', handler: 'savePayoutBankAccount', body: bankBody },
 ];
 
 const callAs = (
@@ -104,8 +120,11 @@ const callAs = (
   { cuid = CUID, vuid = OWN_VUID }: { cuid?: string; vuid?: string } = {}
 ) =>
   request(app)
-    [route.method](`/api/v1/vendors/${cuid}/vendor/${vuid}/payout_account/${route.action}`)
-    .set('x-test-user', JSON.stringify(as));
+    [route.method](
+      `/api/v1/vendors/${cuid}/vendor/${vuid}/payout_account${route.action ? `/${route.action}` : ''}`
+    )
+    .set('x-test-user', JSON.stringify(as))
+    .send(route.body ?? {});
 
 const primaryVendorA: ITestUser = { role: ROLES.VENDOR, vuid: OWN_VUID, isPrimaryVendor: true };
 
@@ -158,5 +177,23 @@ describe('vendor payout account routes — access control', () => {
         expect(res.status).toBe(403);
       }
     );
+  });
+});
+
+describe('vendor payout bank account — input checks', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each([
+    { bankCode: '058', accountNumber: '12345' },
+    { bankCode: '058-1', accountNumber: '0123456789' },
+    { accountNumber: '0123456789' },
+  ])('rejects bank account body %o', async (body) => {
+    const res = await request(app)
+      .post(`/api/v1/vendors/${CUID}/vendor/${OWN_VUID}/payout_account/bank`)
+      .set('x-test-user', JSON.stringify(primaryVendorA))
+      .send(body);
+
+    expect(res.status).toBe(422);
+    expect(mockController.savePayoutBankAccount).not.toHaveBeenCalled();
   });
 });

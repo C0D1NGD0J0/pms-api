@@ -195,6 +195,11 @@ export const NotificationMessages = {
       title: 'Vendor Payout Completed',
       message: 'A payout of {{amount}} has been successfully deposited to the vendor bank account',
     },
+    vendorPayoutBankAccountChanged: {
+      title: 'Payout Bank Account Changed',
+      message:
+        'Your payouts from this client now go to {{bankName}} account ending {{last4}}. If you did not make this change, contact support right away.',
+    },
     payoutBankAccountChanged: {
       title: 'Payout Bank Account Changed',
       message:
@@ -337,6 +342,11 @@ export const NotificationMessages = {
       message:
         'Payment for maintenance request {{mruid}} has settled. The vendor will be paid automatically in 5 days if no action is taken.',
     },
+    vendorPayoutFailed: {
+      title: 'Vendor Payout Failed',
+      message:
+        "The bank transfer of {{amount}} to the vendor for maintenance request {{mruid}} did not go through{{reason}}. Check the vendor's bank details, then pay the vendor again.",
+    },
     autoVendorPaid: {
       title: 'Vendor Paid Automatically',
       message:
@@ -442,6 +452,7 @@ export type NotificationMessageKey =
   | 'maintenance.chargePaid'
   | 'maintenance.fundsAvailable'
   | 'maintenance.autoVendorPaid'
+  | 'maintenance.vendorPayoutFailed'
   | 'lease.pdfGenerationStarted'
   | 'lease.pdfGenerated'
   | 'lease.pdfGenerationFailed'
@@ -467,6 +478,7 @@ export type NotificationMessageKey =
   | 'payment.payoutFailed'
   | 'payment.payoutPaid'
   | 'payment.payoutBankAccountChanged'
+  | 'payment.vendorPayoutBankAccountChanged'
   | 'payment.accountPayoutPaid'
   | 'payment.accountInstantPayoutPaid'
   | 'payment.accountPayoutFailed'

@@ -3,6 +3,7 @@ import { asyncWrapper } from '@utils/index';
 import { VendorController } from '@controllers/VendorController';
 import { PermissionResource, PermissionAction, AppRequest } from '@interfaces/utils.interface';
 import {
+  PaymentValidations,
   ClientValidations,
   VendorValidations,
   UtilsValidations,
@@ -228,6 +229,82 @@ router.get(
   asyncWrapper((req, res) => {
     const vendorController = req.container.resolve<VendorController>('vendorController');
     return vendorController.getVendorReviews(req, res);
+  })
+);
+
+// ── Payout bank account (vendors of Paystack / Nigerian clients) ──────────────
+// Paid by bank transfer instead of Stripe. Restricted to the primary account holder of :vuid.
+
+// Which payout setup applies for this client, and what is set up (masked)
+router.get(
+  '/:cuid/vendor/:vuid/payout_account',
+  basicLimiter(),
+  requirePrimaryVendor({ matchParam: 'vuid' }),
+  validateRequest({
+    params: ClientValidations.clientIdParam.merge(UtilsValidations.vuid),
+  }),
+  asyncWrapper((req, res) => {
+    const vendorController = req.container.resolve<VendorController>('vendorController');
+    return vendorController.getPayoutAccount(req, res);
+  })
+);
+
+router.get(
+  '/:cuid/vendor/:vuid/payout_account/banks',
+  basicLimiter({ max: 30, windowMs: 15 * 60 * 1000 }),
+  requirePrimaryVendor({ matchParam: 'vuid' }),
+  validateRequest({
+    params: ClientValidations.clientIdParam.merge(UtilsValidations.vuid),
+  }),
+  asyncWrapper((req, res) => {
+    const vendorController = req.container.resolve<VendorController>('vendorController');
+    return vendorController.listPayoutBanks(req, res);
+  })
+);
+
+// Tight limit: each call reveals an account holder's name
+router.post(
+  '/:cuid/vendor/:vuid/payout_account/banks/resolve',
+  basicLimiter({ max: 10, windowMs: 15 * 60 * 1000 }),
+  requirePrimaryVendor({ matchParam: 'vuid' }),
+  validateRequest({
+    params: ClientValidations.clientIdParam.merge(UtilsValidations.vuid),
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const vendorController = req.container.resolve<VendorController>('vendorController');
+    return vendorController.resolvePayoutBankAccount(req, res);
+  })
+);
+
+// Add (POST) or change (PATCH) the bank account; both save it as a Paystack transfer recipient
+router.post(
+  '/:cuid/vendor/:vuid/payout_account/bank',
+  basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
+  requirePrimaryVendor({ matchParam: 'vuid' }),
+  idempotency,
+  validateRequest({
+    params: ClientValidations.clientIdParam.merge(UtilsValidations.vuid),
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const vendorController = req.container.resolve<VendorController>('vendorController');
+    return vendorController.savePayoutBankAccount(req, res);
+  })
+);
+
+router.patch(
+  '/:cuid/vendor/:vuid/payout_account/bank',
+  basicLimiter({ max: 3, windowMs: 15 * 60 * 1000 }),
+  requirePrimaryVendor({ matchParam: 'vuid' }),
+  idempotency,
+  validateRequest({
+    params: ClientValidations.clientIdParam.merge(UtilsValidations.vuid),
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const vendorController = req.container.resolve<VendorController>('vendorController');
+    return vendorController.savePayoutBankAccount(req, res);
   })
 );
 

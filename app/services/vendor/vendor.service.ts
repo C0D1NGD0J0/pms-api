@@ -1118,7 +1118,7 @@ export class VendorService {
       const provider = await this.paymentGatewayService.getProviderForClient(cuid);
       if (provider === IPaymentGatewayProvider.PAYSTACK) {
         throw new BadRequestError({
-          message: t('payment.payout.errors.vendorPayoutNotAvailable'),
+          message: t('payment.payout.errors.vendorUseBankAccount'),
         });
       }
 
@@ -1236,5 +1236,27 @@ export class VendorService {
     vuid: string
   ): Promise<ISuccessReturnData<{ url: string }>> {
     return this.payoutAccountService.getVendorDashboardLink(cuid, vuid);
+  }
+
+  // ── Payout bank account (vendors of Paystack / Nigerian clients) ─────────────
+
+  async getPayoutAccount(cuid: string, vuid: string) {
+    return this.payoutAccountService.getVendorPayoutAccount(cuid, vuid);
+  }
+
+  async listPayoutBanks(cuid: string) {
+    return this.payoutAccountService.listPayoutBanks(cuid);
+  }
+
+  async resolvePayoutBankAccount(cuid: string, data: { bankCode: string; accountNumber: string }) {
+    return this.payoutAccountService.resolvePayoutBankAccount(cuid, data);
+  }
+
+  async savePayoutBankAccount(
+    cuid: string,
+    vuid: string,
+    data: { bankCode: string; accountNumber: string }
+  ) {
+    return this.payoutAccountService.saveVendorPaystackBankAccount(cuid, vuid, data);
   }
 }

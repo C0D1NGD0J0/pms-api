@@ -22,6 +22,9 @@ Runs in this order and stops at the first failure:
 | Type check     | `npx tsc --noEmit -p tsconfig.json`                     | Includes `tests/`, which jest transpiles without type-checking                                                 |
 | Affected tests | `npx jest --changedSince=origin/main --passWithNoTests` | Only tests touched by files changed against `main`                                                             |
 
+The full test suite and build don't run on push; CI (`.github/workflows/ci.yml`)
+runs them on every pull request, whatever its base branch (e.g. `task/*` → `feat/*`).
+
 ## Dependency security
 
 | Piece               | File                         | Why                                                                                                                                                                                                                      |

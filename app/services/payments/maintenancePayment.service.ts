@@ -10,10 +10,16 @@ import { PlanName } from '@interfaces/subscription.interface';
 import { SMSService } from '@services/smsService/sms.service';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { IPromiseReturnedData } from '@interfaces/utils.interface';
+import { IPaystackTransfer } from '@interfaces/paystack.interface';
 import { IInvoiceDocument, InvoiceStatus } from '@interfaces/invoice.interface';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { IMaintenanceRequestDocument } from '@interfaces/maintenanceRequest.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import {
+  ServiceUnavailableError,
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+} from '@shared/customErrors';
 import {
   MaintenanceInvoiceApprovedPayload,
   MaintenanceChargeSkippedPayload,
@@ -50,6 +56,14 @@ const LIVE_MAINTENANCE_CHARGE_STATUSES = [
 // A payout claim older than this is assumed to belong to a crashed attempt and may be
 // re-claimed; the Stripe idempotency key makes the retried transfer safe.
 const STALE_VENDOR_PAYOUT_CLAIM_MS = 15 * 60 * 1000;
+
+// A Paystack transfer still unconfirmed after this long is checked with Paystack by the
+// payout cron, in case its webhook never arrived
+const PAYSTACK_TRANSFER_RECHECK_MS = 60 * 60 * 1000;
+
+const PAYSTACK_TRANSFER_IN_FLIGHT = ['pending', 'received', 'processing', 'queued'];
+
+export type VendorPayoutStatus = 'paid' | 'processing';
 
 interface IConstructor {
   subscriptionPlanConfig: SubscriptionPlanConfig;
@@ -424,7 +438,10 @@ export class MaintenancePaymentService {
    * payment record is needed. Payout state (status, paidAt, transferId) is persisted on
    * the Invoice document directly.
    */
-  async payVendor(cuid: string, mruid: string): IPromiseReturnedData<null> {
+  async payVendor(
+    cuid: string,
+    mruid: string
+  ): IPromiseReturnedData<{ status: VendorPayoutStatus }> {
     try {
       const invoice = await this.invoiceDAO.findByMaintenanceRequest(mruid, cuid);
       if (!invoice) {
@@ -446,7 +463,12 @@ export class MaintenancePaymentService {
         throw new BadRequestError({ message: 'A vendor payout for this invoice is in progress.' });
       }
 
-      const pmProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      // Vendor payout accounts carry their inviting client's cuid too; only the client's own counts
+      const pmProcessor = await this.paymentProcessorDAO.findFirst({
+        cuid,
+        ownerType: 'client',
+        deletedAt: null,
+      });
       if (!pmProcessor?.accountId || !pmProcessor.chargesEnabled) {
         throw new BadRequestError({
           message: 'Payment account not configured or charges not enabled.',
@@ -486,12 +508,19 @@ export class MaintenancePaymentService {
         });
       }
 
-      // Global Stripe-level check — account frozen/closed affects all clients
-      const vendorProcessor = await this.paymentProcessorDAO.findByVuid(vendorVuid);
+      // Nigerian (Paystack) clients pay vendors by bank transfer from the platform balance
+      const isPaystack = pmProcessor.provider === 'paystack';
+
+      // Global check — account frozen/closed affects all clients
+      const vendorProcessor = await this.paymentProcessorDAO.findByVuid(
+        vendorVuid,
+        isPaystack ? 'paystack' : 'stripe'
+      );
       if (!vendorProcessor?.accountId) {
         throw new BadRequestError({
-          message:
-            'Vendor has not set up their payout account. Ask them to complete Stripe Connect onboarding.',
+          message: isPaystack
+            ? t('payment.payout.errors.vendorBankAccountMissing')
+            : 'Vendor has not set up their payout account. Ask them to complete Stripe Connect onboarding.',
         });
       }
       if (vendorProcessor.payoutsBlocked || vendorProcessor.payoutsPaused) {
@@ -508,13 +537,19 @@ export class MaintenancePaymentService {
         deletedAt: null,
       });
       const clientConn = vendorRecord?.connectedClients?.find((c: any) => c.cuid === cuid);
-      if (!clientConn?.payoutAccount?.isSetup || !clientConn?.payoutAccount?.payoutsEnabled) {
+      // A vendor's bank account serves every Paystack client they work for, so for Paystack only
+      // the account itself must be ready; a per-client block still applies below
+      const isVendorReady = isPaystack
+        ? !!clientConn && vendorProcessor.payoutsEnabled
+        : clientConn?.payoutAccount?.isSetup && clientConn?.payoutAccount?.payoutsEnabled;
+      if (!isVendorReady) {
         throw new BadRequestError({
-          message:
-            'Vendor payout account is not yet verified. Ask them to complete their Stripe Connect setup.',
+          message: isPaystack
+            ? t('payment.payout.errors.vendorBankAccountMissing')
+            : 'Vendor payout account is not yet verified. Ask them to complete their Stripe Connect setup.',
         });
       }
-      if (clientConn.payoutAccount.payoutsBlocked) {
+      if (clientConn?.payoutAccount?.payoutsBlocked) {
         throw new ForbiddenError({
           message:
             clientConn.payoutAccount.payoutsBlockedReason ||
@@ -559,6 +594,25 @@ export class MaintenancePaymentService {
         });
       }
 
+      const payoutContext = { cuid, mruid, vendorUserId: vendorUser._id.toString() };
+      if (isPaystack) {
+        const status = await this.sendPaystackVendorTransfer(
+          invoice,
+          claimedInvoice.vendorPayoutReference,
+          vendorProcessor.accountId,
+          payoutContext
+        );
+        return {
+          success: true,
+          data: { status },
+          message: t(
+            status === 'paid'
+              ? 'payment.payout.success.vendorPaid'
+              : 'payment.payout.success.vendorTransferSent'
+          ),
+        };
+      }
+
       // Transfer vendor amount from platform to vendor's Connect account.
       // source_transaction links to the tenant's charge so Stripe earmarks the funds
       // and queues the transfer if the charge hasn't fully settled yet.
@@ -584,43 +638,9 @@ export class MaintenancePaymentService {
         throw new Error(transferResult.message || 'Failed to transfer funds to vendor.');
       }
 
-      // Invoice is the single source of truth for vendor payout state
-      await this.invoiceDAO.updateById(invoiceId, {
-        $set: {
-          vendorPayoutStatus: 'paid',
-          vendorPaidAt: new Date(),
-          vendorPayoutTransferId: transferResult.data.transferId,
-        },
-        $unset: { vendorPayoutClaimedAt: 1 },
-      });
+      await this.completeVendorPayout(invoice, transferResult.data.transferId, payoutContext);
 
-      this.emitterService.emit(EventTypes.MAINTENANCE_VENDOR_PAID, {
-        transferId: transferResult.data.transferId,
-        amountInCents: invoice.amountInCents,
-        vendorId: vendorUser._id.toString(),
-        invuid: invoice.invuid,
-        mruid,
-        cuid,
-      });
-
-      // SMS notification to vendor
-      this.smsService
-        .sendToUser(
-          cuid,
-          vendorUser._id.toString(),
-          `A payout has been initiated for service request #${mruid}.`,
-          SMSMessageType.SYSTEM
-        )
-        .catch((err: any) => {
-          this.log.warn({ err }, 'SMS send failed (fire-and-forget)');
-        });
-
-      this.log.info(
-        { mruid, invuid: invoice.invuid, transferId: transferResult.data.transferId, cuid },
-        '[MaintenancePaymentService] Vendor paid — transfer created'
-      );
-
-      return { success: true, data: null, message: 'Vendor paid successfully.' };
+      return { success: true, data: { status: 'paid' }, message: 'Vendor paid successfully.' };
     } catch (error: any) {
       this.log.error({ error: error.message, cuid, mruid }, 'Error paying vendor');
       throw error;
@@ -642,8 +662,17 @@ export class MaintenancePaymentService {
           { vendorPayoutStatus: 'pending' },
           { vendorPayoutStatus: { $exists: false } },
           { vendorPayoutStatus: null },
-          { vendorPayoutStatus: 'processing', vendorPayoutClaimedAt: { $lt: staleClaimCutoff } },
-          { vendorPayoutStatus: 'processing', vendorPayoutClaimedAt: null },
+          // An in-flight Paystack transfer has a transfer id and waits for its webhook instead
+          {
+            vendorPayoutStatus: 'processing',
+            vendorPayoutClaimedAt: { $lt: staleClaimCutoff },
+            vendorPayoutTransferId: { $exists: false },
+          },
+          {
+            vendorPayoutStatus: 'processing',
+            vendorPayoutClaimedAt: null,
+            vendorPayoutTransferId: { $exists: false },
+          },
         ],
       },
       { $set: { vendorPayoutStatus: 'processing', vendorPayoutClaimedAt: new Date() } }
@@ -665,10 +694,285 @@ export class MaintenancePaymentService {
   }
 
   private isStalePayoutClaim(invoice: IInvoiceDocument): boolean {
+    if (invoice.vendorPayoutTransferId) return false; // a Paystack transfer awaiting its webhook
     if (!invoice.vendorPayoutClaimedAt) return true;
     return (
       Date.now() - new Date(invoice.vendorPayoutClaimedAt).getTime() > STALE_VENDOR_PAYOUT_CLAIM_MS
     );
+  }
+
+  /**
+   * Marks the vendor paid once — the invoice is the single source of truth for payout state —
+   * then tells the vendor. Safe to call twice (e.g. Paystack's webhook and our own check).
+   */
+  private async completeVendorPayout(
+    invoice: IInvoiceDocument,
+    transferId: string,
+    context: { cuid: string; mruid: string; vendorUserId: string } = {
+      cuid: invoice.cuid as string,
+      mruid: invoice.mruid as string,
+      vendorUserId: invoice.submittedBy?.toString(),
+    }
+  ): Promise<void> {
+    const updated = await this.invoiceDAO.update(
+      { _id: (invoice as any)._id, vendorPayoutStatus: { $ne: 'paid' } },
+      {
+        $set: {
+          vendorPayoutStatus: 'paid',
+          vendorPaidAt: new Date(),
+          vendorPayoutTransferId: transferId,
+        },
+        $unset: { vendorPayoutClaimedAt: 1 },
+      }
+    );
+    if (!updated) return;
+
+    const { cuid, mruid, vendorUserId } = context;
+    this.emitterService.emit(EventTypes.MAINTENANCE_VENDOR_PAID, {
+      transferId,
+      amountInCents: invoice.amountInCents,
+      currency: invoice.currency,
+      vendorId: vendorUserId,
+      invuid: invoice.invuid,
+      mruid,
+      cuid,
+    });
+
+    this.smsService
+      .sendToUser(
+        cuid,
+        vendorUserId,
+        `A payout has been initiated for service request #${mruid}.`,
+        SMSMessageType.SYSTEM
+      )
+      .catch((err: any) => {
+        this.log.warn({ err }, 'SMS send failed (fire-and-forget)');
+      });
+
+    this.log.info(
+      { mruid, invuid: invoice.invuid, transferId, cuid },
+      '[MaintenancePaymentService] Vendor paid'
+    );
+  }
+
+  /**
+   * Paystack: sends the vendor's share from the platform balance by bank transfer. Paystack
+   * confirms by webhook, so the invoice usually stays 'processing' until then.
+   *
+   * The transfer reference is saved before sending and reused if the outcome is unknown (e.g. a
+   * timeout), so a retry can never pay twice: Paystack refuses a reference it has already seen,
+   * and an earlier attempt is checked first.
+   */
+  private async sendPaystackVendorTransfer(
+    invoice: IInvoiceDocument,
+    savedReference: string | undefined,
+    recipientCode: string,
+    context: { cuid: string; mruid: string; vendorUserId: string }
+  ): Promise<VendorPayoutStatus> {
+    const invoiceId = (invoice as any)._id.toString();
+    let reference = savedReference;
+
+    if (reference) {
+      const earlier = await this.findEarlierPaystackTransfer(reference);
+      if (earlier?.status === 'success') {
+        await this.completeVendorPayout(invoice, earlier.transfer_code, context);
+        return 'paid';
+      }
+      if (earlier && PAYSTACK_TRANSFER_IN_FLIGHT.includes(earlier.status)) {
+        await this.invoiceDAO.updateById(invoiceId, {
+          $set: { vendorPayoutTransferId: earlier.transfer_code },
+        });
+        return 'processing';
+      }
+      // Failed or never created: a failed one needs a fresh reference, an unknown one can reuse it
+      if (earlier) reference = undefined;
+    }
+
+    try {
+      // Funds from the tenant's card settle into the balance a business day later
+      const balance = await this.paymentGatewayService.getPaystackNairaBalance();
+      if (balance < invoice.amountInCents) {
+        throw new BadRequestError({ message: t('payment.payout.errors.fundsSettling') });
+      }
+
+      if (!reference) {
+        reference = `vpo_${invoice.invuid.toLowerCase()}_${Date.now()}`;
+        await this.invoiceDAO.updateById(invoiceId, { $set: { vendorPayoutReference: reference } });
+      }
+
+      const transfer = await this.paymentGatewayService.initiatePaystackTransfer({
+        source: 'balance',
+        amount: invoice.amountInCents,
+        currency: 'NGN',
+        recipient: recipientCode,
+        reference,
+        reason: `Service request ${context.mruid}`,
+      });
+
+      if (transfer.status === 'success') {
+        await this.completeVendorPayout(invoice, transfer.transfer_code, context);
+        return 'paid';
+      }
+      if (PAYSTACK_TRANSFER_IN_FLIGHT.includes(transfer.status)) {
+        await this.invoiceDAO.updateById(invoiceId, {
+          $set: { vendorPayoutTransferId: transfer.transfer_code },
+        });
+        this.log.info(
+          { invuid: invoice.invuid, reference, transferCode: transfer.transfer_code },
+          '[MaintenancePaymentService] Vendor transfer sent, awaiting Paystack confirmation'
+        );
+        return 'processing';
+      }
+      if (transfer.status === 'otp') {
+        // Transfers need OTP switched off in the Paystack dashboard to run from the API
+        this.log.error(
+          { invuid: invoice.invuid, reference },
+          '[MaintenancePaymentService] Paystack transfer needs an OTP — turn off transfer OTP in Paystack'
+        );
+        throw new BadRequestError({ message: t('payment.payout.errors.transferNotSent') });
+      }
+      throw new BadRequestError({ message: t('payment.payout.errors.transferNotSent') });
+    } catch (error) {
+      // An outage leaves the outcome unknown: keep the reference so the retry checks it first
+      const keepReference = error instanceof ServiceUnavailableError;
+      await this.invoiceDAO.update(
+        { _id: (invoice as any)._id, vendorPayoutStatus: 'processing' },
+        {
+          $set: { vendorPayoutStatus: 'pending' },
+          $unset: {
+            vendorPayoutClaimedAt: 1,
+            vendorPayoutTransferId: 1,
+            ...(keepReference ? {} : { vendorPayoutReference: 1 }),
+          },
+        }
+      );
+      throw error;
+    }
+  }
+
+  /** The earlier transfer with this reference, or null if Paystack never created one. */
+  private async findEarlierPaystackTransfer(reference: string): Promise<IPaystackTransfer | null> {
+    try {
+      return await this.paymentGatewayService.verifyPaystackTransfer(reference);
+    } catch (error) {
+      if (error instanceof BadRequestError) return null; // not found
+      throw error;
+    }
+  }
+
+  /**
+   * Paystack transfer webhooks (transfer.success / transfer.failed / transfer.reversed), matched
+   * to the invoice by our reference. Failed or reversed transfers put the payout back to
+   * pending so it can be retried, and the managers are told.
+   */
+  async handlePaystackTransferEvent(
+    event: string,
+    data: { reference?: string; transfer_code?: string; reason?: string | null }
+  ): Promise<void> {
+    if (!data?.reference) return;
+    const invoice = await this.invoiceDAO.findFirst({ vendorPayoutReference: data.reference });
+    if (!invoice) {
+      this.log.info(
+        { event, reference: data.reference },
+        'Paystack transfer is not a vendor payout'
+      );
+      return;
+    }
+
+    if (event === 'transfer.success') {
+      const transferCode = data.transfer_code ?? invoice.vendorPayoutTransferId;
+      if (!transferCode) {
+        // The hourly check verifies the transfer with Paystack and completes it from there
+        this.log.error(
+          { reference: data.reference },
+          'transfer.success has no transfer code — left for the hourly check'
+        );
+        return;
+      }
+      await this.completeVendorPayout(invoice, transferCode);
+      return;
+    }
+
+    // A late 'failed' must not undo a payout that succeeded; 'reversed' comes after a success
+    // (the bank returned the money), so it reopens even a paid payout
+    if (event === 'transfer.failed') {
+      await this.reopenFailedVendorPayout(invoice, data.reason ?? undefined);
+    }
+    if (event === 'transfer.reversed') {
+      await this.reopenFailedVendorPayout(invoice, data.reason ?? undefined, {
+        includePaid: true,
+      });
+    }
+  }
+
+  private async reopenFailedVendorPayout(
+    invoice: IInvoiceDocument,
+    reason?: string,
+    { includePaid = false }: { includePaid?: boolean } = {}
+  ): Promise<void> {
+    // Matched on the reference so a late event for an older attempt changes nothing, and only
+    // a reversal may reopen a payout already marked paid
+    const reopened = await this.invoiceDAO.update(
+      {
+        _id: (invoice as any)._id,
+        vendorPayoutReference: invoice.vendorPayoutReference,
+        ...(includePaid ? {} : { vendorPayoutStatus: { $ne: 'paid' } }),
+      },
+      {
+        $set: { vendorPayoutStatus: 'pending' },
+        $unset: {
+          vendorPayoutClaimedAt: 1,
+          vendorPayoutTransferId: 1,
+          vendorPayoutReference: 1,
+          vendorPaidAt: 1,
+        },
+      }
+    );
+    if (!reopened) return;
+
+    this.log.warn(
+      { invuid: invoice.invuid, reason },
+      '[MaintenancePaymentService] Vendor transfer failed — payout reopened'
+    );
+    this.emitterService.emit(EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED, {
+      cuid: invoice.cuid as string,
+      mruid: invoice.mruid as string,
+      invuid: invoice.invuid,
+      amountInCents: invoice.amountInCents,
+      reason,
+    });
+  }
+
+  /**
+   * Backup for lost webhooks: checks Paystack transfers still unconfirmed after an hour and
+   * applies the result. Run by the vendor payout cron.
+   */
+  async reconcilePaystackVendorPayouts(): Promise<void> {
+    const cutoff = new Date(Date.now() - PAYSTACK_TRANSFER_RECHECK_MS);
+    const { items } = await this.invoiceDAO.list(
+      {
+        vendorPayoutStatus: 'processing',
+        vendorPayoutReference: { $exists: true },
+        vendorPayoutClaimedAt: { $lt: cutoff },
+      } as any,
+      { limit: 100 }
+    );
+
+    for (const invoice of items) {
+      try {
+        const transfer = await this.findEarlierPaystackTransfer(invoice.vendorPayoutReference!);
+        if (transfer?.status === 'success') {
+          await this.completeVendorPayout(invoice, transfer.transfer_code);
+        } else if (!transfer || !PAYSTACK_TRANSFER_IN_FLIGHT.includes(transfer.status)) {
+          await this.reopenFailedVendorPayout(invoice, transfer?.reason ?? undefined);
+        }
+      } catch (error) {
+        this.log.error(
+          { error, invuid: invoice.invuid },
+          '[MaintenancePaymentService] Could not check a Paystack vendor transfer'
+        );
+      }
+    }
   }
 
   private async createMaintenanceCharge(payload: MaintenanceInvoiceApprovedPayload): Promise<void> {

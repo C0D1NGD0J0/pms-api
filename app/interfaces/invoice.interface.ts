@@ -20,6 +20,8 @@ export interface IInvoice {
   maintenanceRequestId: Types.ObjectId;
   vendorPayoutTransferId?: string;
   attachment?: IInvoiceAttachment;
+  // Paystack only: our reference for the bank transfer, kept until Paystack confirms it
+  vendorPayoutReference?: string;
   lineItems?: IInvoiceLineItem[];
   vendorPayoutClaimedAt?: Date; // when a payout attempt claimed this invoice (status → processing)
   submittedBy: Types.ObjectId;

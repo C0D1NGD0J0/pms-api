@@ -2,20 +2,58 @@ import { Job } from 'bull';
 import Logger from 'bunyan';
 import { createLogger } from '@utils/index';
 import { PaymentService } from '@services/payments/payments.service';
-import { ICreateRentInvoiceJobData, ICancelPaymentJobData } from '@queues/payment.queue';
+import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
+import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
+import {
+  ICreateRentInvoiceJobData,
+  IPaystackWebhookJobData,
+  ICancelPaymentJobData,
+} from '@queues/payment.queue';
 
 interface IConstructor {
+  maintenancePaymentService: MaintenancePaymentService;
+  paystackPaymentService: PaystackPaymentService;
   paymentService: PaymentService;
 }
 
 export class PaymentWorker {
   private log: Logger;
   private paymentService: PaymentService;
+  private paystackPaymentService: PaystackPaymentService;
+  private maintenancePaymentService: MaintenancePaymentService;
 
-  constructor({ paymentService }: IConstructor) {
+  constructor({ paymentService, paystackPaymentService, maintenancePaymentService }: IConstructor) {
     this.log = createLogger('PaymentWorker');
     this.paymentService = paymentService;
+    this.paystackPaymentService = paystackPaymentService;
+    this.maintenancePaymentService = maintenancePaymentService;
   }
+
+  /**
+   * A verified Paystack webhook event. Vendor bank transfers belong to maintenance payouts,
+   * everything else to card payments. Both handlers are safe to repeat, so a retry is fine.
+   */
+  handlePaystackWebhook = async (job: Job<IPaystackWebhookJobData>) => {
+    const { event, eventKey } = job.data;
+    const reference = (event.data as { reference?: string })?.reference;
+    const log = this.log.child({ jobId: job.id, eventKey, event: event.event, reference });
+    log.info({ attempt: job.attemptsMade + 1 }, 'PaymentWorker: processing Paystack webhook');
+
+    try {
+      if (event.event.startsWith('transfer.')) {
+        await this.maintenancePaymentService.handlePaystackTransferEvent(
+          event.event,
+          event.data as { reference?: string; transfer_code?: string; reason?: string | null }
+        );
+      } else {
+        await this.paystackPaymentService.handleWebhookEvent(event);
+      }
+      return { success: true };
+    } catch (error) {
+      log.error({ error, attempt: job.attemptsMade + 1 }, 'PaymentWorker: Paystack webhook failed');
+      throw error; // the queue retries with backoff
+    }
+  };
 
   /**
    * Handle rent invoice creation

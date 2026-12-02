@@ -693,7 +693,12 @@
         "vendorEmailRequired": "The vendor's contact email is required to set up a payout account.",
         "vendorAccountNotFound": "Payout account not found. Please start the payout setup first.",
         "vendorAccountIncomplete": "Payout account setup isn't complete yet.",
-        "vendorPayoutNotAvailable": "Vendor payout setup isn't available for this account yet."
+        "vendorPayoutNotAvailable": "Vendor payout setup isn't available for this account yet.",
+        "vendorBankAccountMissing": "The vendor hasn't added a bank account for payouts yet. Ask them to add one in their payout settings.",
+        "fundsSettling": "Funds from the tenant's payment are still settling. Please try again tomorrow.",
+        "transferNotSent": "The bank transfer to the vendor couldn't be sent. Please try again later.",
+        "vendorPaidCannotReverse": "The vendor has already been paid by bank transfer, which can't be reversed from the app. Settle this refund with the tenant outside the app.",
+        "vendorUseBankAccount": "Add a bank account to receive payouts from this client."
       },
       "success": {
         "accountCreated": "Payout account created successfully.",
@@ -704,7 +709,9 @@
         "dashboardLinkCreated": "Payout dashboard link created.",
         "scheduleUpdated": "Payout schedule updated successfully.",
         "notBlocked": "Payouts are not blocked.",
-        "unblocked": "Payouts unblocked successfully."
+        "unblocked": "Payouts unblocked successfully.",
+        "vendorPaid": "Vendor paid successfully.",
+        "vendorTransferSent": "Bank transfer sent to the vendor. It will show as paid once the bank confirms it."
       }
     }
   },
@@ -995,6 +1002,10 @@
       "autoVendorPaid": {
         "title": "Vendor Paid Automatically",
         "message": "{{vendorName}} was automatically paid {{amount}} for maintenance request {{mruid}}. The 5-day review period elapsed without manual action."
+      },
+      "vendorPayoutFailed": {
+        "title": "Vendor Payout Failed",
+        "message": "The bank transfer of {{amount}} to the vendor for maintenance request {{mruid}} did not go through{{reason}}. Check the vendor's bank details, then pay the vendor again."
       }
     },
     "lease": {
@@ -1107,6 +1118,10 @@
       "proofRejectedTenant": {
         "title": "Payment Proof Not Accepted",
         "message": "Your proof of payment for {{amount}} was not accepted. Reason: {{reason}}. Please check it and send it again."
+      },
+      "vendorPayoutBankAccountChanged": {
+        "title": "Payout Bank Account Changed",
+        "message": "Your payouts from this client now go to {{bankName}} account ending {{last4}}. If you did not make this change, contact support right away."
       }
     },
     "fragments": {

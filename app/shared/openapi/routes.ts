@@ -1363,7 +1363,8 @@ openApiRegistry.registerPath({
 openApiRegistry.registerPath({
   method: 'get',
   path: '/payments/{cuid}/payout-account',
-  summary: 'Get the payout account details (masked) for the payment settings page',
+  summary:
+    'Which payout setup the account uses (stripe | paystack) and its masked details, or account: null',
   tags: ['Payments'],
   request: { params: cuidParams },
   responses: { ...ok200, ...err401, ...err403 },
@@ -1950,6 +1951,80 @@ openApiRegistry.registerPath({
   tags: ['Vendors'],
   request: { params: z.object({ cuid: z.string(), vuid: z.string() }) },
   responses: { ...ok200, ...err401 },
+});
+
+const vendorPayoutParams = z.object({ cuid: z.string(), vuid: z.string() });
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account',
+  summary: 'Vendor payout setup for this client (stripe | paystack) and masked details',
+  tags: ['Vendors'],
+  request: { params: vendorPayoutParams },
+  responses: { ...ok200, ...err401, ...err400, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/banks',
+  summary: 'List Nigerian banks for the vendor payout bank account',
+  tags: ['Vendors'],
+  request: { params: vendorPayoutParams },
+  responses: { ...ok200, ...err401, ...err400, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/banks/resolve',
+  summary: "Check a Nigerian bank account and return the holder's name",
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/bank',
+  summary: 'Add the vendor payout bank account (Paystack clients)',
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'patch',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/bank',
+  summary: 'Change the vendor payout bank account (Paystack clients)',
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
 });
 
 // ════════════════════════════════════════════════════════════════════

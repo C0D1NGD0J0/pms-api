@@ -62,4 +62,69 @@ describe('PaymentProcessorDAO.upsertForVendor (BaseDAO.upsert)', () => {
     expect(updated?.client.toString()).toBe(firstClientId.toString());
     expect(await PaymentProcessor.countDocuments({ vuid: 'VENDOR_1' })).toBe(1);
   });
+
+  describe('one payout account per provider for each vendor', () => {
+    const addStripe = () =>
+      dao.upsertForVendor({
+        vuid: 'VENDOR_1',
+        cuid: 'CLIENT_CA',
+        client: firstClientId,
+        accountId: 'acct_vendor_1',
+        chargesEnabled: true,
+        payoutsEnabled: true,
+      } as any);
+    const addPaystack = (accountId = 'RCP_vendor_1') =>
+      dao.upsertForVendor({
+        vuid: 'VENDOR_1',
+        cuid: 'CLIENT_NG',
+        client: new Types.ObjectId(),
+        provider: 'paystack',
+        accountId,
+        payoutsEnabled: true,
+        bankDetails: {
+          bankCode: '058',
+          bankName: 'Guaranty Trust Bank',
+          accountName: 'CHIDI OKAFOR',
+          accountNumberLast4: '6789',
+        },
+      } as any);
+
+    it("keeps a vendor's Stripe and Paystack accounts side by side", async () => {
+      await addStripe();
+      const paystack = await addPaystack();
+
+      expect(paystack?.provider).toBe('paystack');
+      expect(await PaymentProcessor.countDocuments({ vuid: 'VENDOR_1' })).toBe(2);
+      expect((await dao.findByVuid('VENDOR_1'))?.accountId).toBe('acct_vendor_1');
+      expect((await dao.findByVuid('VENDOR_1', 'paystack'))?.accountId).toBe('RCP_vendor_1');
+    });
+
+    it('changing the Paystack bank updates that account only', async () => {
+      await addStripe();
+      await addPaystack();
+      await addPaystack('RCP_vendor_2');
+
+      expect(await PaymentProcessor.countDocuments({ vuid: 'VENDOR_1' })).toBe(2);
+      expect((await dao.findByVuid('VENDOR_1', 'paystack'))?.accountId).toBe('RCP_vendor_2');
+      expect((await dao.findByVuid('VENDOR_1'))?.accountId).toBe('acct_vendor_1');
+    });
+
+    it('treats an older vendor record with no provider as Stripe', async () => {
+      await PaymentProcessor.collection.insertOne({
+        vuid: 'VENDOR_OLD',
+        ownerType: 'vendor',
+        cuid: 'CLIENT_CA',
+        client: firstClientId,
+        ppuid: 'PP_OLD_VENDOR',
+        accountId: 'acct_old_vendor',
+        accountType: 'express',
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        detailsSubmitted: true,
+      });
+
+      expect((await dao.findByVuid('VENDOR_OLD'))?.accountId).toBe('acct_old_vendor');
+      expect(await dao.findByVuid('VENDOR_OLD', 'paystack')).toBeNull();
+    });
+  });
 });

@@ -4,9 +4,16 @@ import { createLogger } from '@utils/index';
 import {
   IPaymentProcessorDocument,
   IPaymentProcessorFormData,
+  PaymentProcessorProvider,
 } from '@interfaces/paymentProcessor.interface';
 
 import { BaseDAO } from './baseDAO';
+
+// Stripe records created before the provider field have none, so Stripe matches "not paystack"
+const vendorProviderFilter = (provider: PaymentProcessorProvider) =>
+  provider === 'paystack'
+    ? { provider: 'paystack' as const }
+    : { provider: { $ne: 'paystack' as const } };
 
 export class PaymentProcessorDAO extends BaseDAO<IPaymentProcessorDocument> {
   protected logger: Logger;
@@ -21,11 +28,15 @@ export class PaymentProcessorDAO extends BaseDAO<IPaymentProcessorDocument> {
   }
 
   /**
-   * Find a vendor's payout processor by vuid only.
-   * A vendor has one Stripe account regardless of how many clients they're connected to.
+   * Find a vendor's payout processor by vuid, for one provider. A vendor has one Stripe account
+   * and at most one Paystack bank account, whichever clients they work for. Older records have
+   * no provider and count as Stripe.
    */
-  async findByVuid(vuid: string): Promise<IPaymentProcessorDocument | null> {
-    return this.findFirst({ vuid, ownerType: 'vendor' });
+  async findByVuid(
+    vuid: string,
+    provider: PaymentProcessorProvider = 'stripe'
+  ): Promise<IPaymentProcessorDocument | null> {
+    return this.findFirst({ vuid, ownerType: 'vendor', ...vendorProviderFilter(provider) });
   }
 
   /**
@@ -37,13 +48,13 @@ export class PaymentProcessorDAO extends BaseDAO<IPaymentProcessorDocument> {
   async upsertForVendor(
     data: Partial<IPaymentProcessorFormData>
   ): Promise<IPaymentProcessorDocument | null> {
-    const { vuid, cuid, client, ownerType, accountId, ...statusFields } = data;
+    const { vuid, cuid, client, ownerType, accountId, provider = 'stripe', ...statusFields } = data;
     return this.upsert(
       {
         $set: { accountId, ...statusFields },
-        $setOnInsert: { cuid, client, vuid, ownerType: 'vendor' },
+        $setOnInsert: { cuid, client, vuid, ownerType: 'vendor', provider },
       } as any,
-      { vuid, ownerType: 'vendor' }
+      { vuid, ownerType: 'vendor', ...vendorProviderFilter(provider) }
     );
   }
 }

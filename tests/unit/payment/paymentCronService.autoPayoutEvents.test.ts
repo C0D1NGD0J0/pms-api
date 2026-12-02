@@ -34,7 +34,10 @@ const makeMocks = () => {
   } as any;
 
   const maintenancePaymentService = {
-    payVendor: jest.fn().mockReturnValue(Promise.resolve()),
+    payVendor: jest
+      .fn()
+      .mockReturnValue(Promise.resolve({ success: true, data: { status: 'paid' } })),
+    reconcilePaystackVendorPayouts: jest.fn().mockResolvedValue(undefined),
   } as any;
 
   const profileDAO = {
@@ -78,6 +81,43 @@ const getAutoPayoutHandler = async (service: PaymentCronService) => {
 
 describe('PaymentCronService — autoPayoutVendors event emission', () => {
   afterEach(() => jest.clearAllMocks());
+
+  it('checks unconfirmed Paystack transfers before paying anyone', async () => {
+    const { service, invoiceDAO, maintenancePaymentService } = makeMocks();
+    invoiceDAO.findReadyForAutoPayout.mockReturnValue(Promise.resolve([]));
+
+    const handler = await getAutoPayoutHandler(service);
+    await handler();
+
+    expect(maintenancePaymentService.reconcilePaystackVendorPayouts).toHaveBeenCalled();
+  });
+
+  it('still pays vendors when that check fails', async () => {
+    const { service, invoiceDAO, maintenancePaymentService } = makeMocks();
+    maintenancePaymentService.reconcilePaystackVendorPayouts.mockRejectedValue(new Error('down'));
+    invoiceDAO.findReadyForAutoPayout.mockReturnValue(Promise.resolve([makeInvoice()]));
+
+    const handler = await getAutoPayoutHandler(service);
+    await handler();
+
+    expect(maintenancePaymentService.payVendor).toHaveBeenCalled();
+  });
+
+  it('does not announce a Paystack transfer as paid until the bank confirms it', async () => {
+    const { service, invoiceDAO, maintenancePaymentService, emitterService } = makeMocks();
+    maintenancePaymentService.payVendor.mockReturnValue(
+      Promise.resolve({ success: true, data: { status: 'processing' } })
+    );
+    invoiceDAO.findReadyForAutoPayout.mockReturnValue(Promise.resolve([makeInvoice()]));
+
+    const handler = await getAutoPayoutHandler(service);
+    await handler();
+
+    expect(emitterService.emit).not.toHaveBeenCalledWith(
+      EventTypes.MAINTENANCE_AUTO_VENDOR_PAID,
+      expect.anything()
+    );
+  });
 
   it('should emit MAINTENANCE_AUTO_VENDOR_PAID after successful payout', async () => {
     const { service, invoiceDAO, emitterService } = makeMocks();

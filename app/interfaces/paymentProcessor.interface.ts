@@ -2,6 +2,7 @@ import { Document, Types } from 'mongoose';
 
 export enum PaymentProcessorAccountType {
   SUBACCOUNT = 'subaccount', // Paystack: a landlord's subaccount (ACCT_…)
+  RECIPIENT = 'recipient', // Paystack: a vendor's bank account for transfers (RCP_…)
   STANDARD = 'standard',
   EXPRESS = 'express',
 }
@@ -81,6 +82,15 @@ export interface IPaymentProcessorBankDetails {
   accountName: string;
   bankName: string;
   bankCode: string;
+}
+
+/**
+ * The payment settings page's one source: which payout setup the account uses (Stripe Connect or a
+ * bank account through Paystack) and what is already set up. `account` is null until set up.
+ */
+export interface IPayoutAccountInfo {
+  account: IPayoutAccountDetails | null;
+  provider: PaymentProcessorProvider;
 }
 
 export interface IPaymentProcessorDisputeStats {

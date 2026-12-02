@@ -1773,6 +1773,24 @@ describe('PaymentService - refundPayment', () => {
       expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
     });
 
+    it('refuses when the vendor was paid by Paystack bank transfer, even if the PM opts in', async () => {
+      // Paystack transfers can't be reversed from the app; the landlord settles it outside
+      (paymentService as any).invoiceDAO.findByMaintenanceRequest.mockResolvedValue({
+        vendorPayoutStatus: 'paid',
+        vendorPayoutTransferId: 'TRF_vendor_1',
+        vendorPayoutReference: 'vpo_inv1_1',
+        amountInCents: 120000,
+      });
+      mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
+
+      await expect(
+        paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { reverseVendorTransfer: true })
+      ).rejects.toThrow(BadRequestError);
+      expect(mockPaymentGatewayService.createTransferReversal).not.toHaveBeenCalled();
+      expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+      expect(mockPaymentDAO.update).not.toHaveBeenCalled();
+    });
+
     it('reverses the vendor transfer first when the PM opts in', async () => {
       mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
 
@@ -5408,8 +5426,9 @@ describe('MaintenancePaymentService - payVendor', () => {
         metadata: expect.objectContaining({ mruid: MRUID, cuid: CUID, invuid: INVUID }),
       })
     );
-    expect(mockInvoiceDAO.updateById).toHaveBeenCalledWith(
-      expect.any(String),
+    // Marked paid only if not already, so a repeat confirmation can't notify twice
+    expect(mockInvoiceDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ vendorPayoutStatus: { $ne: 'paid' } }),
       expect.objectContaining({
         $set: expect.objectContaining({
           vendorPayoutStatus: 'paid',
@@ -7483,23 +7502,59 @@ describe('PaymentService - Paystack payout account', () => {
     });
     expect(result.data).toEqual({
       provider: 'paystack',
-      accountIdLast4: '1234',
-      chargesEnabled: true,
-      payoutsEnabled: true,
-      onboardedAt: new Date('2026-11-20'),
-      bank: {
-        bankName: 'Guaranty Trust Bank',
-        accountName: 'ADEBAYO TOLU',
-        accountNumberLast4: '6789',
+      account: {
+        provider: 'paystack',
+        accountIdLast4: '1234',
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        onboardedAt: new Date('2026-11-20'),
+        bank: {
+          bankName: 'Guaranty Trust Bank',
+          accountName: 'ADEBAYO TOLU',
+          accountNumberLast4: '6789',
+        },
       },
     });
     expect(JSON.stringify(result.data)).not.toContain('ACCT_landlord');
+    // The account's own provider decides; no routing lookup needed
+    expect(mockPaymentGatewayService.getProviderForClient).not.toHaveBeenCalled();
   });
 
-  it('returns no details when no payout account is set up', async () => {
+  it('tells a Nigerian account with no bank yet to use the bank-account setup', async () => {
     const result = await paymentService.getPayoutAccountDetails(CUID);
 
-    expect(result).toEqual({ success: true, data: null });
+    expect(result).toEqual({ success: true, data: { provider: 'paystack', account: null } });
+  });
+
+  it('tells a Stripe account with nothing set up to use Stripe Connect', async () => {
+    mockPaymentGatewayService.getProviderForClient.mockResolvedValue(
+      IPaymentGatewayProvider.STRIPE
+    );
+
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(result).toEqual({ success: true, data: { provider: 'stripe', account: null } });
+  });
+
+  it('reports an existing Stripe account with no bank details', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({
+      accountId: 'acct_stripe5678',
+      chargesEnabled: true,
+      payoutsEnabled: false,
+    } as any);
+
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(result.data).toEqual({
+      provider: 'stripe',
+      account: expect.objectContaining({
+        provider: 'stripe',
+        accountIdLast4: '5678',
+        payoutsEnabled: false,
+        onboardedAt: null,
+        bank: null,
+      }),
+    });
   });
 
   it("returns the account holder's name for confirmation", async () => {

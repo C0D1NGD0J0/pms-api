@@ -17,14 +17,18 @@ import {
 } from '@shared/customErrors';
 import {
   IPaystackChargeAuthorizationInput,
+  IPaystackInitiateTransferInput,
   IPaystackUpdateSubaccountInput,
   IPaystackCreateSubaccountInput,
+  IPaystackCreateRecipientInput,
   IPaystackInitializeResult,
   IPaystackInitializeInput,
   IPaystackResolvedAccount,
   IPaystackWebhookEvent,
   IPaystackTransaction,
   IPaystackSubaccount,
+  IPaystackRecipient,
+  IPaystackTransfer,
   IPaystackBank,
 } from '@interfaces/paystack.interface';
 import {
@@ -1233,6 +1237,24 @@ export class PaymentGatewayService {
     input: IPaystackUpdateSubaccountInput
   ): Promise<IPaystackSubaccount> {
     return this.paystack().updateSubaccount(subaccountCode, input);
+  }
+
+  createTransferRecipient(input: IPaystackCreateRecipientInput): Promise<IPaystackRecipient> {
+    return this.paystack().createTransferRecipient(input);
+  }
+
+  initiatePaystackTransfer(input: IPaystackInitiateTransferInput): Promise<IPaystackTransfer> {
+    return this.paystack().initiateTransfer(input);
+  }
+
+  verifyPaystackTransfer(reference: string): Promise<IPaystackTransfer> {
+    return this.paystack().verifyTransfer(reference);
+  }
+
+  /** Available NGN balance in kobo (0 when Paystack reports none). */
+  async getPaystackNairaBalance(): Promise<number> {
+    const balances = await this.paystack().fetchBalance();
+    return balances.find((entry) => entry.currency === 'NGN')?.balance ?? 0;
   }
 
   initializeCardCheckout(input: IPaystackInitializeInput): Promise<IPaystackInitializeResult> {

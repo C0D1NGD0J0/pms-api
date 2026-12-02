@@ -65,6 +65,7 @@ describe('WebhookController - Stripe Webhooks', () => {
     mockIdempotencyCache.releaseWebhookClaim.mockResolvedValue(undefined);
 
     webhookController = new WebhookController({
+      queueFactory: {} as any,
       stripeService: mockStripeService,
       subscriptionService: mockSubscriptionService,
       leaseService: mockLeaseService,

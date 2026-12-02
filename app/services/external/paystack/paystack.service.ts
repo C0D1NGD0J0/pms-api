@@ -16,6 +16,8 @@ import {
   IPaystackChargeAuthorizationInput,
   IPaystackCreateSubaccountInput,
   IPaystackUpdateSubaccountInput,
+  IPaystackInitiateTransferInput,
+  IPaystackCreateRecipientInput,
   IPaystackCreateRefundInput,
   IPaystackInitializeResult,
   IPaystackInitializeInput,
@@ -23,7 +25,10 @@ import {
   IPaystackWebhookEvent,
   IPaystackTransaction,
   IPaystackSubaccount,
+  IPaystackRecipient,
+  IPaystackTransfer,
   IPaystackResponse,
+  IPaystackBalance,
   IPaystackRefund,
   IPaystackBank,
 } from '@interfaces/paystack.interface';
@@ -150,6 +155,29 @@ export class PaystackService {
 
   async createRefund(input: IPaystackCreateRefundInput): Promise<IPaystackRefund> {
     return this.request<IPaystackRefund>('POST', '/refund', input);
+  }
+
+  // ── Transfers (vendor payouts) ─────────────────────────────────────────────
+
+  async createTransferRecipient(input: IPaystackCreateRecipientInput): Promise<IPaystackRecipient> {
+    return this.request<IPaystackRecipient>('POST', '/transferrecipient', input);
+  }
+
+  /** Paystack refuses a reference it has already seen, so retrying with the same one is safe. */
+  async initiateTransfer(input: IPaystackInitiateTransferInput): Promise<IPaystackTransfer> {
+    return this.request<IPaystackTransfer>('POST', '/transfer', input);
+  }
+
+  async verifyTransfer(reference: string): Promise<IPaystackTransfer> {
+    return this.request<IPaystackTransfer>(
+      'GET',
+      `/transfer/verify/${encodeURIComponent(reference)}`
+    );
+  }
+
+  /** The platform's available balance in kobo, per currency. */
+  async fetchBalance(): Promise<IPaystackBalance[]> {
+    return this.request<IPaystackBalance[]>('GET', '/balance');
   }
 
   // ── Webhooks ───────────────────────────────────────────────────────────────

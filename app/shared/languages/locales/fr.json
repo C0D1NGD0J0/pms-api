@@ -690,7 +690,12 @@
         "vendorEmailRequired": "L'adresse courriel du fournisseur est requise pour configurer un compte de versement.",
         "vendorAccountNotFound": "Compte de versement introuvable. Veuillez d'abord commencer la configuration des versements.",
         "vendorAccountIncomplete": "La configuration du compte de versement n'est pas encore terminée.",
-        "vendorPayoutNotAvailable": "La configuration des versements aux fournisseurs n'est pas encore offerte pour ce compte."
+        "vendorPayoutNotAvailable": "La configuration des versements aux fournisseurs n'est pas encore offerte pour ce compte.",
+        "vendorBankAccountMissing": "Le fournisseur n'a pas encore ajouté de compte bancaire pour les versements. Demandez-lui d'en ajouter un dans ses paramètres de versement.",
+        "fundsSettling": "Les fonds du paiement du locataire sont encore en cours de règlement. Veuillez réessayer demain.",
+        "transferNotSent": "Le virement au fournisseur n'a pas pu être envoyé. Veuillez réessayer plus tard.",
+        "vendorPaidCannotReverse": "Le fournisseur a déjà été payé par virement, ce qui ne peut pas être annulé depuis l'application. Réglez ce remboursement avec le locataire en dehors de l'application.",
+        "vendorUseBankAccount": "Ajoutez un compte bancaire pour recevoir les versements de ce client."
       },
       "success": {
         "accountCreated": "Compte de versement créé avec succès.",
@@ -701,7 +706,9 @@
         "dashboardLinkCreated": "Lien du tableau de bord des versements créé.",
         "scheduleUpdated": "Calendrier des versements mis à jour avec succès.",
         "notBlocked": "Les versements ne sont pas bloqués.",
-        "unblocked": "Versements débloqués avec succès."
+        "unblocked": "Versements débloqués avec succès.",
+        "vendorPaid": "Fournisseur payé avec succès.",
+        "vendorTransferSent": "Virement envoyé au fournisseur. Il apparaîtra comme payé une fois confirmé par la banque."
       }
     }
   },
@@ -989,6 +996,10 @@
       "autoVendorPaid": {
         "title": "Prestataire payé automatiquement",
         "message": "{{vendorName}} a reçu automatiquement {{amount}} pour la demande de maintenance {{mruid}}. La période d'examen de 5 jours s'est écoulée sans intervention manuelle."
+      },
+      "vendorPayoutFailed": {
+        "title": "Échec du versement au fournisseur",
+        "message": "Le virement de {{amount}} au fournisseur pour la demande d'entretien {{mruid}} n'a pas abouti{{reason}}. Vérifiez les coordonnées bancaires du fournisseur, puis payez-le de nouveau."
       }
     },
     "lease": {
@@ -1101,6 +1112,10 @@
       "proofRejectedTenant": {
         "title": "Preuve de paiement refusée",
         "message": "Votre preuve de paiement de {{amount}} n'a pas été acceptée. Raison : {{reason}}. Veuillez la vérifier et l'envoyer de nouveau."
+      },
+      "vendorPayoutBankAccountChanged": {
+        "title": "Compte bancaire de versement modifié",
+        "message": "Vos versements de ce client iront désormais au compte {{bankName}} se terminant par {{last4}}. Si vous n'avez pas fait cette modification, communiquez immédiatement avec le soutien."
       }
     },
     "fragments": {

@@ -666,6 +666,7 @@
       "cannotCreateOwnLease": "Impossible de créer un bail pour vous-même en tant que locataire - conflit d'intérêts",
       "cannotUpdateOwnLease": "Impossible de mettre à jour vos propres informations de bail - conflit d'intérêts",
       "propertyUnderMaintenance": "[FR] Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "[FR] Finish payment setup before creating an auto-debit lease. You can still create leases paid by cash, cheque or e-transfer.",
       "immutableFields": "Impossible de modifier des champs immuables",
       "lifecycleManagedFields": "Le statut, l'approbation et les signatures du bail ne peuvent changer que via les actions du bail",
       "fieldNotEditable": "Le champ '{{field}}' ne peut pas être modifié par une mise à jour du bail",

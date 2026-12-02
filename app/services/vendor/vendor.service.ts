@@ -1255,8 +1255,9 @@ export class VendorService {
   async savePayoutBankAccount(
     cuid: string,
     vuid: string,
-    data: { bankCode: string; accountNumber: string }
+    data: { bankCode: string; accountNumber: string },
+    mode: 'add' | 'change'
   ) {
-    return this.payoutAccountService.saveVendorPaystackBankAccount(cuid, vuid, data);
+    return this.payoutAccountService.saveVendorPaystackBankAccount(cuid, vuid, data, mode);
   }
 }

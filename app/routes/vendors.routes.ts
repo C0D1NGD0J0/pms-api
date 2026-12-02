@@ -277,7 +277,8 @@ router.post(
   })
 );
 
-// Add (POST) or change (PATCH) the bank account; both save it as a Paystack transfer recipient
+// Add (POST) or change (PATCH) the bank account, saved at Paystack as a transfer recipient.
+// Separate actions: adding twice is refused, and only a change alerts the account holder.
 router.post(
   '/:cuid/vendor/:vuid/payout_account/bank',
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
@@ -289,7 +290,7 @@ router.post(
   }),
   asyncWrapper((req, res) => {
     const vendorController = req.container.resolve<VendorController>('vendorController');
-    return vendorController.savePayoutBankAccount(req, res);
+    return vendorController.addPayoutBankAccount(req, res);
   })
 );
 
@@ -304,7 +305,7 @@ router.patch(
   }),
   asyncWrapper((req, res) => {
     const vendorController = req.container.resolve<VendorController>('vendorController');
-    return vendorController.savePayoutBankAccount(req, res);
+    return vendorController.changePayoutBankAccount(req, res);
   })
 );
 

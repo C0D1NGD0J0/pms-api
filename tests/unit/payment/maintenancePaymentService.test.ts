@@ -780,6 +780,40 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
     expect(mocks.emitterService.emit).not.toHaveBeenCalled();
   });
 
+  it('a late transfer.failed cannot undo a payout already marked paid', async () => {
+    await service.handlePaystackTransferEvent('transfer.failed', {
+      reference: 'vpo_inv-maint-001_1',
+    });
+
+    expect(mocks.invoiceDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ vendorPayoutStatus: { $ne: 'paid' } }),
+      expect.anything()
+    );
+  });
+
+  it('transfer.reversed reopens even a paid payout, since the bank returned the money', async () => {
+    await service.handlePaystackTransferEvent('transfer.reversed', {
+      reference: 'vpo_inv-maint-001_1',
+    });
+
+    const [filter] = mocks.invoiceDAO.update.mock.calls[0];
+    expect(filter).not.toHaveProperty('vendorPayoutStatus');
+  });
+
+  it('leaves a transfer.success with no transfer code for the hourly check', async () => {
+    (mocks.invoiceDAO as any).findFirst.mockResolvedValue({
+      ...invoice,
+      vendorPayoutTransferId: undefined,
+    });
+
+    await service.handlePaystackTransferEvent('transfer.success', {
+      reference: 'vpo_inv-maint-001_1',
+    });
+
+    expect(mocks.invoiceDAO.update).not.toHaveBeenCalled();
+    expect(mocks.emitterService.emit).not.toHaveBeenCalled();
+  });
+
   it.each(['transfer.failed', 'transfer.reversed'])(
     '%s reopens the payout for a retry and alerts the managers',
     async (event) => {

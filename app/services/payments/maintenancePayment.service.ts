@@ -544,8 +544,9 @@ export class MaintenancePaymentService {
         : clientConn?.payoutAccount?.isSetup && clientConn?.payoutAccount?.payoutsEnabled;
       if (!isVendorReady) {
         throw new BadRequestError({
-          message:
-            'Vendor payout account is not yet verified. Ask them to complete their Stripe Connect setup.',
+          message: isPaystack
+            ? t('payment.payout.errors.vendorBankAccountMissing')
+            : 'Vendor payout account is not yet verified. Ask them to complete their Stripe Connect setup.',
         });
       }
       if (clientConn?.payoutAccount?.payoutsBlocked) {
@@ -879,25 +880,44 @@ export class MaintenancePaymentService {
     }
 
     if (event === 'transfer.success') {
-      await this.completeVendorPayout(
-        invoice,
-        data.transfer_code ?? invoice.vendorPayoutTransferId ?? ''
-      );
+      const transferCode = data.transfer_code ?? invoice.vendorPayoutTransferId;
+      if (!transferCode) {
+        // The hourly check verifies the transfer with Paystack and completes it from there
+        this.log.error(
+          { reference: data.reference },
+          'transfer.success has no transfer code — left for the hourly check'
+        );
+        return;
+      }
+      await this.completeVendorPayout(invoice, transferCode);
       return;
     }
 
-    if (event === 'transfer.failed' || event === 'transfer.reversed') {
+    // A late 'failed' must not undo a payout that succeeded; 'reversed' comes after a success
+    // (the bank returned the money), so it reopens even a paid payout
+    if (event === 'transfer.failed') {
       await this.reopenFailedVendorPayout(invoice, data.reason ?? undefined);
+    }
+    if (event === 'transfer.reversed') {
+      await this.reopenFailedVendorPayout(invoice, data.reason ?? undefined, {
+        includePaid: true,
+      });
     }
   }
 
   private async reopenFailedVendorPayout(
     invoice: IInvoiceDocument,
-    reason?: string
+    reason?: string,
+    { includePaid = false }: { includePaid?: boolean } = {}
   ): Promise<void> {
-    // Matched on the reference so a late event for an older attempt changes nothing
+    // Matched on the reference so a late event for an older attempt changes nothing, and only
+    // a reversal may reopen a payout already marked paid
     const reopened = await this.invoiceDAO.update(
-      { _id: (invoice as any)._id, vendorPayoutReference: invoice.vendorPayoutReference },
+      {
+        _id: (invoice as any)._id,
+        vendorPayoutReference: invoice.vendorPayoutReference,
+        ...(includePaid ? {} : { vendorPayoutStatus: { $ne: 'paid' } }),
+      },
       {
         $set: { vendorPayoutStatus: 'pending' },
         $unset: {

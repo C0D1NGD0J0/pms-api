@@ -45,7 +45,8 @@ const controllerMethods = [
   'getPayoutAccount',
   'listPayoutBanks',
   'resolvePayoutBankAccount',
-  'savePayoutBankAccount',
+  'addPayoutBankAccount',
+  'changePayoutBankAccount',
 ] as const;
 
 const mockController = Object.fromEntries(
@@ -110,8 +111,8 @@ const payoutRoutes: Array<{
   { method: 'get', action: '', handler: 'getPayoutAccount' },
   { method: 'get', action: 'banks', handler: 'listPayoutBanks' },
   { method: 'post', action: 'banks/resolve', handler: 'resolvePayoutBankAccount', body: bankBody },
-  { method: 'post', action: 'bank', handler: 'savePayoutBankAccount', body: bankBody },
-  { method: 'patch', action: 'bank', handler: 'savePayoutBankAccount', body: bankBody },
+  { method: 'post', action: 'bank', handler: 'addPayoutBankAccount', body: bankBody },
+  { method: 'patch', action: 'bank', handler: 'changePayoutBankAccount', body: bankBody },
 ];
 
 const callAs = (
@@ -194,6 +195,6 @@ describe('vendor payout bank account — input checks', () => {
       .send(body);
 
     expect(res.status).toBe(422);
-    expect(mockController.savePayoutBankAccount).not.toHaveBeenCalled();
+    expect(mockController.addPayoutBankAccount).not.toHaveBeenCalled();
   });
 });

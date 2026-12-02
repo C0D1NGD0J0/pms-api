@@ -240,13 +240,27 @@ export class VendorController {
     res.status(httpStatusCodes.OK).json(result);
   };
 
-  savePayoutBankAccount = async (req: AppRequest, res: Response) => {
+  addPayoutBankAccount = async (req: AppRequest, res: Response) => {
     const { cuid, vuid } = req.params;
     const { bankCode, accountNumber } = req.body;
-    const result = await this.vendorService.savePayoutBankAccount(cuid as string, vuid as string, {
-      bankCode,
-      accountNumber,
-    });
+    const result = await this.vendorService.savePayoutBankAccount(
+      cuid as string,
+      vuid as string,
+      { bankCode, accountNumber },
+      'add'
+    );
+    res.status(httpStatusCodes.CREATED).json(result);
+  };
+
+  changePayoutBankAccount = async (req: AppRequest, res: Response) => {
+    const { cuid, vuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.vendorService.savePayoutBankAccount(
+      cuid as string,
+      vuid as string,
+      { bankCode, accountNumber },
+      'change'
+    );
     res.status(httpStatusCodes.OK).json(result);
   };
 

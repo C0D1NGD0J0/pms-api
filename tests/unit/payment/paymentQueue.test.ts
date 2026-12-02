@@ -184,6 +184,7 @@ describe('PaymentQueue', () => {
           attempts: 6,
           backoff: { type: 'exponential', delay: 30000 },
           jobId: 'paystack:charge.success:1',
+          removeOnFail: 200,
         })
       );
     });

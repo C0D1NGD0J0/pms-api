@@ -89,6 +89,7 @@ export class PaymentQueue extends BaseQueue {
       backoff: { type: 'exponential', delay: 30000 },
       ...(data.eventKey && { jobId: data.eventKey }),
       removeOnComplete: true,
+      removeOnFail: 200, // kept for debugging, but bounded
     });
   }
 

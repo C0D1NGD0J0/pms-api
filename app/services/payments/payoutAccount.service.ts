@@ -971,7 +971,8 @@ export class PayoutAccountService {
   async saveVendorPaystackBankAccount(
     cuid: string,
     vuid: string,
-    data: { bankCode: string; accountNumber: string }
+    data: { bankCode: string; accountNumber: string },
+    mode: 'add' | 'change'
   ): IPromiseReturnedData<{ accountNumberLast4: string; accountName: string; bankName: string }> {
     try {
       await this.assertPaystackClient(cuid);
@@ -996,6 +997,16 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('common.errors.featureNotAvailable') });
       }
 
+      // Adding and changing are separate actions, so a resubmitted "add" can't silently replace
+      // the bank account, and only a change sends the account holder an alert
+      const existing = await this.paymentProcessorDAO.findByVuid(vuid, 'paystack');
+      if (mode === 'add' && existing?.accountId) {
+        throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
+      }
+      if (mode === 'change' && !existing?.accountId) {
+        throw new BadRequestError({ message: t('payment.payout.errors.notConfigured') });
+      }
+
       const { bank, account } = await this.verifyBankAccount(cuid, data);
       const recipient = await this.paymentGatewayService.createTransferRecipient({
         type: 'nuban',
@@ -1011,7 +1022,6 @@ export class PayoutAccountService {
         accountName: account.account_name,
         accountNumberLast4: data.accountNumber.slice(-4),
       };
-      const existing = await this.paymentProcessorDAO.findByVuid(vuid, 'paystack');
       await this.paymentProcessorDAO.upsertForVendor({
         provider: 'paystack',
         accountType: PaymentProcessorAccountType.RECIPIENT,

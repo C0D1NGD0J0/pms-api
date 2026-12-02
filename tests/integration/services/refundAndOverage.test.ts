@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { ProfileDAO } from '@dao/profileDAO';
 import { clearTestDatabase } from '@tests/helpers';
+import { BadRequestError } from '@shared/customErrors';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { EventTypes } from '@interfaces/events.interface';
 import { Subscription, Payment, Profile } from '@models/index';
@@ -19,7 +20,11 @@ describe('PaymentService.refundPayment — cumulative, atomic refunds (integrati
   const ADMIN_ID = new Types.ObjectId().toString();
   let tenantProfileId: Types.ObjectId;
 
-  const mockGateway = { createRefund: jest.fn(), createTransferReversal: jest.fn() };
+  const mockGateway = {
+    createRefund: jest.fn(),
+    createTransferReversal: jest.fn(),
+    providerForPayment: jest.fn(() => 'stripe'),
+  };
   const mockEmitter = { emit: jest.fn(), on: jest.fn(), off: jest.fn() };
   let paymentService: PaymentService;
 
@@ -112,7 +117,10 @@ describe('PaymentService.refundPayment — cumulative, atomic refunds (integrati
     const payment = await createPaid();
     mockGateway.createRefund.mockResolvedValueOnce({ success: false, data: null, message: 'boom' });
 
-    await expect(refund(payment.pytuid, 40000)).rejects.toThrow('boom');
+    // The provider's raw message stays in the logs; the caller gets a generic BadRequestError
+    const failure = refund(payment.pytuid, 40000);
+    await expect(failure).rejects.toThrow(BadRequestError);
+    await expect(failure).rejects.not.toThrow('boom');
     expect((await Payment.findById(payment._id).lean())!.refund?.amount).toBeUndefined();
 
     await refund(payment.pytuid, 40000);
@@ -126,7 +134,7 @@ describe('PaymentService.releaseDepositRefund — tenant is told once the refund
   const tenantUserId = new Types.ObjectId();
   let tenantProfileId: Types.ObjectId;
 
-  const mockGateway = { createRefund: jest.fn() };
+  const mockGateway = { createRefund: jest.fn(), providerForPayment: jest.fn(() => 'stripe') };
   const mockEmitter = { emit: jest.fn(), on: jest.fn(), off: jest.fn() };
   let paymentService: PaymentService;
 

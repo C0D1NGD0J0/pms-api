@@ -192,7 +192,7 @@ export class SubscriptionPlanConfig {
 
   /**
    * Max ACH application fee per payment in cents, or null when uncapped. The cap is lower when
-   * the lease passes the fee on to the tenant ($8) than when the landlord pays it ($15).
+   * the lease passes the fee on to the tenant ($12) than when the landlord pays it ($15).
    */
   public getAchFeeCapCents(payer: ProcessingFeePayer = 'landlord'): number | null {
     if (payer === 'tenant') {

@@ -192,9 +192,9 @@ describe('SubscriptionPlanConfig Unit Tests', () => {
       expect(subscriptionPlanConfig.calculateAchApplicationFee(200000)).toBe(1500); // $2,000 rent
     });
 
-    it('caps it at $8 when the lease passes the fee on to the tenant', () => {
-      expect(subscriptionPlanConfig.getAchFeeCapCents('tenant')).toBe(800);
-      expect(subscriptionPlanConfig.calculateAchApplicationFee(150000, 'tenant')).toBe(800); // $1,500 rent
+    it('caps it at $12 when the lease passes the fee on to the tenant', () => {
+      expect(subscriptionPlanConfig.getAchFeeCapCents('tenant')).toBe(1200);
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(150000, 'tenant')).toBe(1200); // $1,500 rent
       expect(subscriptionPlanConfig.calculateAchApplicationFee(40000, 'tenant')).toBe(500); // below the cap
     });
 

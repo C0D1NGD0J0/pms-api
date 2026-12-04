@@ -6,7 +6,7 @@
 
   "achPercentRate": 1.25,
   "achFeeCapCents": 1500,
-  "achTenantFeeCapCents": 800,
+  "achTenantFeeCapCents": 1200,
 
   "instantPayout": {
     "percentRate": 2.5,

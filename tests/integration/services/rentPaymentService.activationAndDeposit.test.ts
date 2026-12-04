@@ -421,7 +421,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           ...pastStart,
           'fees.processingFeePayer': 'tenant',
         });
-        const fee = subscriptionPlanConfig.calculateAchApplicationFee(RENT, 'tenant');
+        const fee = subscriptionPlanConfig.calculateAchApplicationFee(RENT);
 
         const { data } = await createRent(lease);
 
@@ -478,8 +478,8 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           'petPolicy.monthlyFee': petFee,
           'fees.processingFeePayer': 'tenant',
         });
-        const rentFee = subscriptionPlanConfig.calculateAchApplicationFee(rent, 'tenant');
-        const petSplitFee = subscriptionPlanConfig.calculateAchApplicationFee(petFee, 'tenant');
+        const rentFee = subscriptionPlanConfig.calculateAchApplicationFee(rent);
+        const petSplitFee = subscriptionPlanConfig.calculateAchApplicationFee(petFee);
 
         const { data } = await createRent(lease);
 

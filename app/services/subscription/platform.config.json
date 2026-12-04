@@ -1,12 +1,11 @@
 {
   "$schema": "./platform.config.schema.json",
   "version": "1.0.0",
-  "lastUpdated": "2026-10-11",
+  "lastUpdated": "2026-12-04",
   "description": "Platform configuration for subscription plans and payment gateway settings",
 
-  "achPercentRate": 1.25,
-  "achFeeCapCents": 1500,
-  "achTenantFeeCapCents": 1200,
+  "achPercentRate": 1.5,
+  "achFeeCapCents": 1200,
 
   "instantPayout": {
     "percentRate": 2.5,
@@ -153,7 +152,7 @@
       "isFeatured": true,
       "featuredBadge": "Most Popular",
       "displayOrder": 2,
-      "transactionFeePercent": 3.9,
+      "transactionFeePercent": 3.5,
       "isCustomPricing": false,
       "seatPricing": {
         "includedSeats": 10,

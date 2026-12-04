@@ -9,7 +9,6 @@ import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SubscriptionPlanConfig } from '@services/subscription';
-import { ProcessingFeePayer } from '@interfaces/lease.interface';
 import { IPromiseReturnedData, MailType } from '@interfaces/utils.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
@@ -621,9 +620,8 @@ export class RentPaymentService {
 
       const isAch = lease.fees?.acceptedPaymentMethod === 'auto-debit';
       let feeBreakdown;
-      const feePayer = lease.fees?.processingFeePayer ?? 'landlord';
       if (isAch) {
-        feeBreakdown = this.calculateAchFees(totalAmountInCents, feePayer);
+        feeBreakdown = this.calculateAchFees(totalAmountInCents);
       } else {
         const transactionFeePercent = this.subscriptionPlanConfig.getTransactionFeePercent(
           subscription.planName
@@ -737,8 +735,8 @@ export class RentPaymentService {
       if (needsSplit) {
         // Each invoice carries the application fee for its own amount — a fee computed on the
         // full total can exceed the smaller fees invoice, which Stripe rejects.
-        const rentSplitFees = this.calculateAchFees(rentSplitAmount, feePayer);
-        const feesSplitFees = this.calculateAchFees(feesSplitAmount, feePayer);
+        const rentSplitFees = this.calculateAchFees(rentSplitAmount);
+        const feesSplitFees = this.calculateAchFees(feesSplitAmount);
         feeBreakdown = {
           baseAmount: totalAmountInCents,
           applicationFee: rentSplitFees.applicationFee + feesSplitFees.applicationFee,
@@ -1510,17 +1508,14 @@ export class RentPaymentService {
   }
 
   /** Auto-debit (ACSS/ACH) fees for one invoice; the application fee never exceeds its amount. */
-  private calculateAchFees(
-    amountInCents: number,
-    payer: ProcessingFeePayer = 'landlord'
-  ): {
+  private calculateAchFees(amountInCents: number): {
     baseAmount: number;
     applicationFee: number;
     gatewayProcessingFee: number;
     platformNetRevenue: number;
   } {
     const applicationFee = Math.min(
-      this.subscriptionPlanConfig.calculateAchApplicationFee(amountInCents, payer),
+      this.subscriptionPlanConfig.calculateAchApplicationFee(amountInCents),
       amountInCents
     );
     const gatewayFee = this.subscriptionPlanConfig.calculatePaymentGatewayFee(

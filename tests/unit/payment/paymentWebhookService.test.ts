@@ -1094,19 +1094,19 @@ describe('PaymentWebhookService - landlord payouts', () => {
   });
 });
 
-describe('PaymentWebhookService - bank-debit fee recalculation uses the right cap', () => {
-  it.each([
-    [{ tenantFee: 800 }, 'tenant'],
-    [{ tenantFee: 0 }, 'landlord'],
-  ])('a payment with %o is recalculated with the %s cap', async (fields, payer) => {
-    const mocks = makeMocks();
-    const planConfig = (mocks.service as any).subscriptionPlanConfig;
+describe('PaymentWebhookService - bank-debit fee recalculation', () => {
+  it.each([[{ tenantFee: 1200 }], [{ tenantFee: 0 }]])(
+    'uses the single ACH fee for a payment with %o',
+    async (fields) => {
+      const mocks = makeMocks();
+      const planConfig = (mocks.service as any).subscriptionPlanConfig;
 
-    await (mocks.service as any).reconcilePaymentFees(
-      { cuid: 'C1', pytuid: 'PYT1', baseAmount: 200000, applicationFee: 100, ...fields },
-      'acss_debit'
-    );
+      await (mocks.service as any).reconcilePaymentFees(
+        { cuid: 'C1', pytuid: 'PYT1', baseAmount: 200000, applicationFee: 100, ...fields },
+        'acss_debit'
+      );
 
-    expect(planConfig.calculateAchApplicationFee).toHaveBeenCalledWith(200000, payer);
-  });
+      expect(planConfig.calculateAchApplicationFee).toHaveBeenCalledWith(200000);
+    }
+  );
 });

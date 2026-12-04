@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { FinancialCalculator } from '@utils/financial';
+import { ProcessingFeePayer } from '@interfaces/lease.interface';
 import { ISubscriptionPlansConfig, PlanName } from '@interfaces/subscription.interface';
 
 export {
@@ -189,8 +190,14 @@ export class SubscriptionPlanConfig {
     return platformConfig.achPercentRate ?? 1.75;
   }
 
-  /** Max ACH application fee per payment in cents, or null when uncapped. */
-  public getAchFeeCapCents(): number | null {
+  /**
+   * Max ACH application fee per payment in cents, or null when uncapped. The cap is lower when
+   * the lease passes the fee on to the tenant ($8) than when the landlord pays it ($15).
+   */
+  public getAchFeeCapCents(payer: ProcessingFeePayer = 'landlord'): number | null {
+    if (payer === 'tenant') {
+      return platformConfig.achTenantFeeCapCents ?? platformConfig.achFeeCapCents ?? null;
+    }
     return platformConfig.achFeeCapCents ?? null;
   }
 
@@ -209,9 +216,12 @@ export class SubscriptionPlanConfig {
     return platformConfig.annualDiscountPercent ?? 0;
   }
 
-  public calculateAchApplicationFee(amountInCents: number): number {
+  public calculateAchApplicationFee(
+    amountInCents: number,
+    payer: ProcessingFeePayer = 'landlord'
+  ): number {
     const fee = FinancialCalculator.percentOf(amountInCents, this.getAchPercentRate());
-    const cap = this.getAchFeeCapCents();
+    const cap = this.getAchFeeCapCents(payer);
     return cap != null ? Math.min(fee, cap) : fee;
   }
 

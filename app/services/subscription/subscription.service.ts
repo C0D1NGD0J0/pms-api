@@ -254,6 +254,7 @@ export class SubscriptionService {
         transactionFeePercent: config.transactionFeePercent,
         achPercentRate: subscriptionPlanConfig.getAchPercentRate(),
         achFeeCapCents: subscriptionPlanConfig.getAchFeeCapCents(),
+        achTenantFeeCapCents: subscriptionPlanConfig.getAchFeeCapCents('tenant'),
         instantPayout: subscriptionPlanConfig.getInstantPayoutPricing(),
         isCustomPricing: config.isCustomPricing,
         seatPricing: config.seatPricing,

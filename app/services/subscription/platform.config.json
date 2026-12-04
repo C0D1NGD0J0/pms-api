@@ -5,7 +5,8 @@
   "description": "Platform configuration for subscription plans and payment gateway settings",
 
   "achPercentRate": 1.25,
-  "achFeeCapCents": 800,
+  "achFeeCapCents": 1500,
+  "achTenantFeeCapCents": 800,
 
   "instantPayout": {
     "percentRate": 2.5,

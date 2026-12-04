@@ -1871,8 +1871,10 @@ export class PaymentWebhookService {
         }
       } else if (isAcss) {
         // ACSS payment — use ACH application fee rate
+        // A tenant-paid fee means the lease's lower tenant cap applied
         actualApplicationFee = this.subscriptionPlanConfig.calculateAchApplicationFee(
-          payment.baseAmount
+          payment.baseAmount,
+          payment.tenantFee ? 'tenant' : 'landlord'
         );
       }
 

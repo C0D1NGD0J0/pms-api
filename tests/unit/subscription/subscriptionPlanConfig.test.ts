@@ -186,9 +186,16 @@ describe('SubscriptionPlanConfig Unit Tests', () => {
       expect(subscriptionPlanConfig.calculateAchApplicationFee(40000)).toBe(500); // 1.25% of $400
     });
 
-    it('caps the ACH application fee at $8', () => {
-      expect(subscriptionPlanConfig.getAchFeeCapCents()).toBe(800);
-      expect(subscriptionPlanConfig.calculateAchApplicationFee(150000)).toBe(800); // $1,500 rent
+    it('caps the ACH application fee at $15 when the landlord pays it', () => {
+      expect(subscriptionPlanConfig.getAchFeeCapCents()).toBe(1500);
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(100000)).toBe(1250); // 1.25% of $1,000
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(200000)).toBe(1500); // $2,000 rent
+    });
+
+    it('caps it at $8 when the lease passes the fee on to the tenant', () => {
+      expect(subscriptionPlanConfig.getAchFeeCapCents('tenant')).toBe(800);
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(150000, 'tenant')).toBe(800); // $1,500 rent
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(40000, 'tenant')).toBe(500); // below the cap
     });
 
     it('caps the bank-debit gateway estimate at $5', () => {

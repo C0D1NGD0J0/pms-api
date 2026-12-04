@@ -1093,3 +1093,20 @@ describe('PaymentWebhookService - landlord payouts', () => {
     expect(mocks.paymentGatewayService.refundApplicationFee).not.toHaveBeenCalled();
   });
 });
+
+describe('PaymentWebhookService - bank-debit fee recalculation uses the right cap', () => {
+  it.each([
+    [{ tenantFee: 800 }, 'tenant'],
+    [{ tenantFee: 0 }, 'landlord'],
+  ])('a payment with %o is recalculated with the %s cap', async (fields, payer) => {
+    const mocks = makeMocks();
+    const planConfig = (mocks.service as any).subscriptionPlanConfig;
+
+    await (mocks.service as any).reconcilePaymentFees(
+      { cuid: 'C1', pytuid: 'PYT1', baseAmount: 200000, applicationFee: 100, ...fields },
+      'acss_debit'
+    );
+
+    expect(planConfig.calculateAchApplicationFee).toHaveBeenCalledWith(200000, payer);
+  });
+});

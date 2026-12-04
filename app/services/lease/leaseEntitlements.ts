@@ -36,7 +36,12 @@ export const assertOnlinePaymentsReady = async (
   paymentProcessorDAO: PaymentProcessorDAO,
   cuid: string
 ): Promise<void> => {
-  const processor = await paymentProcessorDAO.findFirst({ cuid });
+  // Vendor payout accounts carry their inviting client's cuid too; only the client's own counts
+  const processor = await paymentProcessorDAO.findFirst({
+    cuid,
+    ownerType: 'client',
+    deletedAt: null,
+  });
   if (!processor?.accountId || !processor.chargesEnabled || !processor.payoutsEnabled) {
     throw new BadRequestError({ message: t('lease.errors.paymentOnboardingIncomplete') });
   }

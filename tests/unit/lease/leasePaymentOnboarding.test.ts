@@ -30,6 +30,18 @@ describe('assertOnlinePaymentsReady', () => {
     );
   });
 
+  it("checks the client's own account, not a vendor's that carries the same cuid", async () => {
+    const dao = ready();
+
+    await assertOnlinePaymentsReady(dao as any, 'c1');
+
+    expect(dao.findFirst).toHaveBeenCalledWith({
+      cuid: 'c1',
+      ownerType: 'client',
+      deletedAt: null,
+    });
+  });
+
   it('fails when there is no payment account', async () => {
     await expect(assertOnlinePaymentsReady(processorDAO(null) as any, 'c1')).rejects.toBeInstanceOf(
       BadRequestError

@@ -257,6 +257,42 @@ export const getLeaseMarketAddress = async (
   return lease.property?.address as any;
 };
 
+/** The lease's property currency; looks the property up when the lease only holds its id. */
+export const getLeasePropertyCurrency = async (
+  propertyDAO: PropertyDAO,
+  lease: Pick<ILeaseDocument, 'property' | 'cuid'>
+): Promise<string | undefined> => {
+  const propertyRef = (lease.property as any)?.id;
+  if (propertyRef?.fees?.currency) return propertyRef.fees.currency;
+  const propertyId = propertyRef?._id ?? propertyRef;
+  if (!propertyId || !Types.ObjectId.isValid(String(propertyId))) return undefined;
+  const property = await propertyDAO.findFirst(
+    { _id: new Types.ObjectId(String(propertyId)), cuid: lease.cuid, deletedAt: null },
+    { select: 'fees' }
+  );
+  return (property?.fees as any)?.currency;
+};
+
+/**
+ * The currency a lease is billed in: its property's currency. A Nigerian (NGN) property may
+ * bill in USD instead, but only when rent is paid outside the app (bank transfer, cash…),
+ * because online payments there are naira only. Any other requested currency is ignored.
+ */
+export const resolveLeaseCurrency = (
+  propertyCurrency: string,
+  requestedCurrency: string | undefined,
+  acceptedPaymentMethod: string | undefined
+): string => {
+  if (propertyCurrency !== 'NGN' || requestedCurrency?.toUpperCase() !== 'USD') {
+    return propertyCurrency;
+  }
+  if (acceptedPaymentMethod && acceptedPaymentMethod !== 'auto-debit') return 'USD';
+  throw new ValidationRequestError({
+    message: t('lease.errors.validationFailed'),
+    errorInfo: { 'fees.currency': [t('lease.errors.usdRequiresOfflinePayment')] },
+  });
+};
+
 /**
  * Rent can only be switched to yearly where that's the norm (MARKET_RULES). Leases already
  * paid yearly keep working wherever they are.

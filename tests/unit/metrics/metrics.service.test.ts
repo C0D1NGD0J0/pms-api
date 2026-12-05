@@ -89,7 +89,7 @@ const mockInspectionDAO = {
 } as any;
 const mockClientDAO = {
   getActiveCuids: jest.fn().mockReturnValue(Promise.resolve(['cuid1', 'cuid2'])),
-  findFirst: jest.fn().mockReturnValue(Promise.resolve({ settings: { currency: 'USD' } })),
+  findFirst: jest.fn().mockReturnValue(Promise.resolve({ settings: { defaultCurrency: 'USD' } })),
 } as any;
 
 const mockMetricsDAO = {
@@ -208,6 +208,49 @@ describe('MetricsService', () => {
       expect(stats.inspections.byType).toEqual(mockInspectionStats.byType);
 
       expect(stats.generatedAt).toBeInstanceOf(Date);
+    });
+
+    it("keeps a naira account's headline totals in naira, leaving USD leases out", async () => {
+      mockClientDAO.findFirst.mockReturnValueOnce(
+        Promise.resolve({ settings: { defaultCurrency: 'NGN' } })
+      );
+      mockLeaseDAO.getLeaseStats.mockReturnValueOnce(
+        Promise.resolve({
+          ...mockLeaseStats,
+          monthlyRentByCurrency: [
+            { currency: 'USD', total: 666700 },
+            { currency: 'NGN', total: 250000000 },
+          ],
+        })
+      );
+      mockPaymentDAO.getPaymentStats.mockReturnValueOnce(
+        Promise.resolve({
+          ...mockPaymentStats,
+          byCurrency: [
+            { currency: 'USD', totalRevenue: 8000000, monthRevenue: 0, pendingAmount: 8000000 },
+            { currency: 'NGN', totalRevenue: 500000000, monthRevenue: 250000000, pendingAmount: 0 },
+          ],
+        })
+      );
+
+      const stats = await service.getDashboardStats('cuid123');
+
+      expect(stats.primaryCurrency).toBe('NGN');
+      expect(stats.leases.totalMonthlyRent).toBe(250000000);
+      expect(stats.payments.totalRevenue).toBe(500000000);
+      expect(stats.payments.pendingAmount).toBe(0);
+      expect(stats.payments.byCurrency).toHaveLength(2);
+    });
+
+    it('shows zero, not another currency, when the account has no payments in its own currency', async () => {
+      mockClientDAO.findFirst.mockReturnValueOnce(
+        Promise.resolve({ settings: { defaultCurrency: 'NGN' } })
+      );
+
+      const stats = await service.getDashboardStats('cuid123');
+
+      expect(stats.payments.totalRevenue).toBe(0);
+      expect(stats.leases.totalMonthlyRent).toBe(0);
     });
   });
 

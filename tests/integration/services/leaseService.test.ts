@@ -2826,6 +2826,43 @@ describe('LeaseService Integration Tests - Workflow Regressions', () => {
     expect(saved!.fees.paymentFrequency).toBe('annual');
   });
 
+  it('keeps a USD renewal of a naira property paid outside the app', async () => {
+    await Property.updateOne({ _id: property._id }, { $set: { 'fees.currency': 'NGN' } });
+    const usdFees = {
+      rentAmount: 200000,
+      securityDeposit: 0,
+      rentDueDay: 1,
+      currency: 'USD',
+      acceptedPaymentMethod: 'bank-transfer',
+    };
+    const original = await createLeaseFixture({ fees: usdFees });
+    const renewal = await createLeaseFixture({
+      previousLeaseId: original._id,
+      status: LeaseStatus.DRAFT_RENEWAL,
+      approvalStatus: 'pending',
+      duration: { startDate: daysFromNow(301), endDate: daysFromNow(666) },
+      fees: usdFees,
+      signingMethod: 'electronic',
+      signatures: [],
+      signedDate: undefined,
+      leaseDocuments: [],
+    });
+
+    await expect(
+      leaseRenewalService.approveRenewalForSignature(
+        client.cuid,
+        renewal.luid,
+        managerContext().currentuser,
+        { fees: { acceptedPaymentMethod: 'auto-debit' } } as any
+      )
+    ).rejects.toMatchObject({ errorInfo: { 'fees.currency': expect.any(Array) } });
+
+    const saved = await Lease.findById(renewal._id).lean();
+    expect(saved!.status).toBe(LeaseStatus.DRAFT_RENEWAL);
+    expect(saved!.fees.acceptedPaymentMethod).toBe('bank-transfer');
+    expect(saved!.fees.currency).toBe('USD');
+  });
+
   it('refuses to switch a renewal to yearly rent outside a market that offers it', async () => {
     // The test property is in the USA, where rent is monthly
     const original = await createLeaseFixture();

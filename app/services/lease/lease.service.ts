@@ -107,6 +107,7 @@ import {
   validateLeaseTermination,
   handleClosedStatusUpdate,
   calculateRenewalMetadata,
+  getLeasePropertyCurrency,
   applyRentFrequencyRules,
   validateAnnualLeaseTerm,
   rejectRestrictedFields,
@@ -115,6 +116,7 @@ import {
   buildManualSignatures,
   constructActivityFeed,
   filterDocumentsByRole,
+  resolveLeaseCurrency,
   handleActiveUpdate,
   buildLeaseTimeline,
   getUserPermissions,
@@ -316,6 +318,12 @@ export class LeaseService {
       startDate: data.duration?.startDate,
       endDate: data.duration?.endDate,
     });
+    // The property's currency, or USD for an offline lease on a Nigerian property
+    leaseFees.currency = resolveLeaseCurrency(
+      (property.fees as any)?.currency ?? 'USD',
+      data.fees?.currency,
+      leaseFees.acceptedPaymentMethod
+    );
 
     if (!tenantInfo || !tenantInfo.tenantId) {
       throw new BadRequestError({
@@ -324,8 +332,7 @@ export class LeaseService {
       });
     }
 
-    // Always lock currency to the property's configured value — caller-supplied currency is ignored
-    data.fees.currency = (property.fees as any)?.currency ?? 'USD';
+    data.fees.currency = leaseFees.currency;
 
     // Prevent conflict of interest: user cannot create lease for themselves as tenant
     const tenantIdStr =
@@ -929,17 +936,21 @@ export class LeaseService {
         });
       }
       if (cleanUpdateData.fees) {
-        // Enforce currency from property — same rule as createLease (line ~256)
-        // Guard: only run if the lease has a property reference (may be absent in test fixtures / legacy data)
-        if ((lease.property as any)?.id) {
-          const property = await this.propertyDAO.findFirst(
-            { _id: new Types.ObjectId((lease.property as any).id), cuid, deletedAt: null },
-            { select: 'fees' }
+        // Same currency rule as createLease; skipped when the lease has no property reference
+        // (test fixtures / legacy data)
+        const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, lease);
+        if (propertyCurrency) {
+          const fees = cleanUpdateData.fees as Partial<ILeaseFees>;
+          // An active lease keeps the currency its charges are billed in
+          const requestedCurrency =
+            lease.status === LeaseStatus.ACTIVE
+              ? lease.fees?.currency
+              : (fees.currency ?? lease.fees?.currency);
+          fees.currency = resolveLeaseCurrency(
+            propertyCurrency,
+            requestedCurrency,
+            fees.acceptedPaymentMethod ?? lease.fees?.acceptedPaymentMethod
           );
-          if (property) {
-            // Always lock currency to the property's configured value — caller-supplied currency is ignored
-            cleanUpdateData.fees!.currency = (property.fees as any)?.currency ?? 'USD';
-          }
         }
       }
 

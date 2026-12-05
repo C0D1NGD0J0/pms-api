@@ -211,6 +211,8 @@ export interface IPaymentFormData {
 
 export interface IVendorEarningsResponse {
   stats: {
+    // Totals cover the account's own currency only, so naira and dollars are never added together
+    currency: string;
     totalPaidInCents: number;
     pendingPayoutInCents: number;
     completedJobs: number;
@@ -231,6 +233,7 @@ export interface IVendorEarningItem {
   status: PaymentRecordStatus;
   pytuid?: string | null;
   amountInCents: number;
+  currency: string;
   createdAt: Date;
   invuid: string;
   mruid: string;

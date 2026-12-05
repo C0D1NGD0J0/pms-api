@@ -20,6 +20,20 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       fullname: 'Jane Doe',
       updatedAt: 'July 10, 2026 at 3:45 PM',
     },
+    EMAIL_CHANGE_VERIFICATION: {
+      fullname: 'Jane Doe',
+      newEmail: 'jane.new@example.com',
+      requestedByName: 'Alex Manager',
+      confirmUrl: 'http://localhost:3000/email_change/confirm?t=sample-token-abc123',
+      expiresInHours: 24,
+    },
+    EMAIL_CHANGE_NOTICE: {
+      fullname: 'Jane Doe',
+      newEmail: 'jane.new@example.com',
+      requestedByName: 'Alex Manager',
+      stage: 'requested',
+      changedAt: 'July 10, 2026 at 3:45 PM',
+    },
     ACCOUNT_DISCONNECTED: {
       fullname: 'Jane Doe',
       companyName: 'Maple Ridge Properties',
@@ -36,6 +50,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       email: 'jane.doe@example.com',
       temporaryPassword: 'TempPass!2026',
       loginUrl: 'http://localhost:3000/login',
+      expectedStartDate: '2026-08-01',
     },
     FORGOT_PASSWORD: {
       fullname: 'Jane Doe',
@@ -92,6 +107,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
 
     // ── Lease ────────────────────────────────────────────────────
     LEASE_ACTIVATED: {
+      isUSProperty: true,
       tenantName: 'John Smith',
       propertyAddress: '456 Oak Avenue, Toronto, ON M5V 2T6',
       leaseNumber: 'LS-2026-0042',
@@ -113,6 +129,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       leaseUrl: 'http://localhost:3000/leases/LS-2026-0042',
     },
     LEASE_ENDING_SOON: {
+      isUSProperty: true,
       notificationStage: '60-day',
       daysRemaining: 60,
       tenantName: 'John Smith',
@@ -135,6 +152,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       officeHours: 'Mon-Fri 9AM-5PM',
     },
     LEASE_TERMINATED: {
+      isUSProperty: true,
       tenantName: 'John Smith',
       propertyAddress: '456 Oak Avenue, Toronto, ON M5V 2T6',
       leaseNumber: 'LS-2026-0042',
@@ -148,6 +166,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       propertyManagerPhone: '(416) 555-0123',
     },
     LEASE_EXPIRED: {
+      isUSProperty: true,
       tenantName: 'Sarah Johnson',
       propertyAddress: '38 Bourdillon Rd, Ikoyi, Lagos 106104, Lagos, Nigeria',
       leaseNumber: 'L2026-XYNU6',
@@ -184,6 +203,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       amountDue: '$2,100.00',
       dueDate: 'August 1, 2026',
       description: 'Monthly rent payment for August 2026',
+      paymentInstructions: 'Bank transfer to: Maple Properties Ltd\nAccount 0123456789',
       paymentUrl: 'http://localhost:3000/payments/pay',
     },
     PAYMENT_RECEIPT: {
@@ -202,18 +222,76 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
     PAD_MANDATE_CONFIRMATION: {
       tenantName: 'John Smith',
       payeeName: 'Maple Ridge Properties Inc.',
-      amount: '$2,100.00',
-      frequency: 'Monthly',
-      debitDay: '1st',
-      startDate: 'August 1, 2026',
+      payeeAddress: '456 Oak Avenue, Toronto, ON M5V 2T6',
+      payeePhone: '(416) 555-0123',
+      payeeEmail: 'billing@mapleridge.example',
+      amount: 'Your rent as set out in your lease',
+      variableAmounts:
+        'Maintenance charges and late fees are variable amounts. Each one is debited only after we send you notice of its amount and debit date.',
+      frequency: 'Monthly (rent); as they arise (maintenance charges and late fees)',
+      debitDay: null,
+      startDate: 'Aug 1, 2026',
+      noticeDays: 10,
+      mandateReference: 'mandate_1PqRsT',
+      accountLast4: '6789',
+      institutionName: 'TD Canada Trust',
+      paymentsUrl: 'http://localhost:3000/tenants/CUID/UID/payments',
       cancellationRights:
-        'You may cancel this authorization at any time by contacting your property manager.',
+        'You may cancel this authorization at any time by contacting Maple Ridge Properties Inc. or by removing the bank account from your payment settings. Cancelling the authorization does not cancel amounts you owe under your lease.',
     },
     PAD_PRE_DEBIT_NOTIFICATION: {
       tenantName: 'John Smith',
-      amount: '$2,100.00',
+      amount: 'CA$2,100.00',
       currency: 'CAD',
+      debitDate: 'Aug 1, 2026',
+      paymentType: 'Rent',
+      reference: 'PYT-ABC123',
+      accountLast4: '6789',
+      mandateReference: 'mandate_1PqRsT',
+      noticeDays: 10,
       payeeName: 'Maple Ridge Properties Inc.',
+      payeeAddress: '456 Oak Avenue, Toronto, ON M5V 2T6',
+      payeePhone: '(416) 555-0123',
+      payeeEmail: 'billing@mapleridge.example',
+      paymentsUrl: 'http://localhost:3000/tenants/CUID/UID/payments/PYT-ABC123',
+    },
+    PAD_DEBIT_INITIATED: {
+      tenantName: 'John Smith',
+      amount: 'CA$2,100.00',
+      currency: 'CAD',
+      initiatedOn: 'Aug 1, 2026',
+      reference: 'PYT-ABC123',
+      payeeName: 'Maple Ridge Properties Inc.',
+      payeePhone: '(416) 555-0123',
+      payeeEmail: 'billing@mapleridge.example',
+      paymentsUrl: 'http://localhost:3000/tenants/CUID/UID/payments/PYT-ABC123',
+    },
+    PAYMENT_RETRIED_WITH_CARD: {
+      tenantName: 'John Smith',
+      payeeName: 'Maple Ridge Properties Inc.',
+      amount: 'CA$2,100.00',
+      cardLast4: '4242',
+      failureReason: 'Insufficient funds',
+      reference: 'PYT-ABC123',
+      paymentsUrl: 'http://localhost:3000/tenants/CUID/UID/payments/PYT-ABC123',
+    },
+    PAYMENT_REFUNDED: {
+      tenantName: 'John Smith',
+      amount: 'CA$500.00',
+      currency: 'CAD',
+      isPartial: true,
+      totalRefunded: 'CA$500.00',
+      reason: 'Overpayment',
+      refundedOn: 'Aug 3, 2026',
+      reference: 'PYT-ABC123',
+      paymentsUrl: 'http://localhost:3000/tenants/CUID/UID/payments/PYT-ABC123',
+    },
+    DEPOSIT_REFUND_FAILED: {
+      amount: 'CA$1,500.00',
+      currency: 'CAD',
+      reason: 'Bank account closed',
+      reference: 'PYT-DEP456',
+      paymentUrl: 'http://localhost:3000/payments/CUID/PYT-DEP456',
     },
 
     // ── Maintenance ──────────────────────────────────────────────
@@ -225,7 +303,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
         category: 'Plumbing',
         priority: 'high',
         preferredDate: 'July 15, 2026',
-        availabilityWindows: 'Weekdays 9AM-5PM',
+        availabilityWindows: ['weekdays_only', 'morning'],
       },
     },
     MAINTENANCE_REQUEST_ASSIGNED: {
@@ -239,9 +317,9 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
         priority: 'high',
         permissionToEnter: true,
         scheduledDate: 'July 18, 2026',
-        estimatedCost: '$250.00',
+        estimatedCost: 25000,
         preferredDate: 'July 15, 2026',
-        availabilityWindows: 'Weekdays 9AM-5PM',
+        availabilityWindows: ['weekdays_only', 'morning'],
       },
     },
     MAINTENANCE_REQUEST_ACCEPTED: {
@@ -270,7 +348,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
         title: 'Leaking kitchen faucet',
         category: 'Plumbing',
         completedAt: 'July 18, 2026',
-        completionNotes: 'Replaced faulty washer and tested for leaks. All clear.',
+        completionNotes: [{ note: 'Replaced faulty washer and tested for leaks. All clear.' }],
       },
     },
     MAINTENANCE_CHARGE_CREATED: {
@@ -391,6 +469,9 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
     COMPANY_CLOSURE_OWNER: {
       companyName: 'Maple Ridge Properties',
       effectiveDate: 'October 1, 2026',
+      leasesTerminated: 12,
+      staffDisconnected: 4,
+      vendorsDisconnected: 3,
     },
     COMPANY_CLOSURE_STAFF: {
       companyName: 'Maple Ridge Properties',
@@ -422,6 +503,7 @@ export function getMockTemplateData(templateType: string): Record<string, any> {
       hasRefund: true,
       refundAmount: 90000,
       depositAmount: 90000,
+      currency: 'CAD',
       iuid: 'INSP-2026-0012',
     },
     INSPECTION_REJECTED: {

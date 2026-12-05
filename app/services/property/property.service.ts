@@ -6,13 +6,18 @@ import { PropertyCache } from '@caching/index';
 import { QueueFactory } from '@services/queue';
 import { type QueryFilter, Types } from 'mongoose';
 import { GeoCoderService } from '@services/external';
+import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { NotificationService } from '@services/notification';
+import { normalizeStateToCode } from '@utils/jurisdiction.utils';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { isWithinLimit, isUnlimited } from '@utils/planLimits.utils';
+import { PermissionService } from '@services/permission/permission.service';
 import { PropertyTypeManager } from '@services/property/PropertyTypeManager';
 import { PaymentRecordStatus, LeaseStatus, EventTypes } from '@interfaces/index';
 import ROLES, { ROLE_GROUPS, IUserRole } from '@shared/constants/roles.constants';
+import { jurisdictionRulesConfig, IPropertyCompliance } from '@services/jurisdiction';
 import { getImportFieldsResponse, isKnownImportField } from '@services/csv/propertyImportFields';
 import {
   PropertyCsvProcessor,
@@ -25,6 +30,12 @@ import {
   NotificationTypeEnum,
   RecipientTypeEnum,
 } from '@interfaces/notification.interface';
+import {
+  shouldAutoVerifyOnCreate,
+  getPropertyLeasingBlock,
+  PropertyLeasingBlock,
+  AUTO_VERIFIED_NOTE,
+} from '@utils/propertyLeasing';
 import {
   ValidationRequestError,
   InvalidRequestError,
@@ -39,6 +50,7 @@ import {
   IRequestContext,
   ResourceContext,
   IPaginateResult,
+  UploadResult,
 } from '@interfaces/utils.interface';
 import {
   MaintenanceRequestDAO,
@@ -59,6 +71,7 @@ import {
   IPropertyWithUnitInfo,
   IPropertyFilterQuery,
   IPropertyDocument,
+  IPendingChanges,
   IAssignableUser,
   NewPropertyType,
   OwnershipType,
@@ -68,10 +81,11 @@ import {
   PROPERTY_APPROVAL_ROLES,
   createSafeMongoUpdate,
   convertUserRoleToEnum,
-  getCurrencyForCountry,
   PROPERTY_STAFF_ROLES,
+  MAX_ASSIGNED_STAFF,
   getRequestDuration,
   calcOccupancyRate,
+  generateShortUID,
   calcTotalPages,
   createLogger,
   escapeRegExp,
@@ -86,13 +100,30 @@ import { PropertyValidationService } from './propertyValidation.service';
 import { PropertyVerificationService } from './propertyVerification.service';
 import { subscriptionPlanConfig } from '../subscription/subscription_plans.config';
 import {
+  resolveNewPropertyAddress,
+  assertAddressAvailable,
+  mergeUpdateOperations,
+  buildAddressUpdate,
+  isAddressMove,
+} from './propertyAddress';
+import {
   validatePropertyLeaseImmutableFields,
   generatePendingChangesPreview,
   validateOccupancyStatusChange,
+  getAccessiblePropertyFilter,
+  cleanUpRemovedPropertyMedia,
   filterPropertyByDepartment,
+  splitStaffPropertyChanges,
+  mergePendingFieldChanges,
+  resolveConnectedUserIds,
+  resolveConnectedUserId,
+  withoutPendingUploads,
   isFinancialRestricted,
   canViewInspections,
   canViewMaintenance,
+  pendingMediaItems,
+  getUidsByUserId,
+  getUserIdsByUid,
 } from './propertyHelpers';
 
 interface IConstructor {
@@ -103,6 +134,7 @@ interface IConstructor {
   propertyStatsService: PropertyStatsService;
   notificationService: NotificationService;
   mediaUploadService: MediaUploadService;
+  permissionService: PermissionService;
   emitterService: EventEmitterService;
   geoCoderService: GeoCoderService;
   propertyUnitDAO: PropertyUnitDAO;
@@ -139,6 +171,7 @@ export class PropertyService implements ICronProvider {
   private readonly inspectionDAO: InspectionDAO;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly notificationService: NotificationService;
+  private readonly permissionService: PermissionService;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentDAO: PaymentDAO;
   private readonly s3Service: S3Service;
@@ -162,6 +195,7 @@ export class PropertyService implements ICronProvider {
     inspectionDAO,
     maintenanceRequestDAO,
     notificationService,
+    permissionService,
     subscriptionDAO,
     paymentDAO,
     s3Service,
@@ -185,11 +219,10 @@ export class PropertyService implements ICronProvider {
     this.inspectionDAO = inspectionDAO;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.notificationService = notificationService;
+    this.permissionService = permissionService;
     this.subscriptionDAO = subscriptionDAO;
     this.paymentDAO = paymentDAO;
     this.s3Service = s3Service;
-
-    this.setupEventListeners();
   }
 
   private readonly onUnitChanged = this.handleUnitChanged.bind(this);
@@ -198,7 +231,7 @@ export class PropertyService implements ICronProvider {
   private readonly onLeaseTerminated = this.handleLeaseTerminated.bind(this);
   private readonly onInspectionChanged = this.handleInspectionChanged.bind(this);
 
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.UNIT_CREATED, this.onUnitChanged);
     this.emitterService.on(EventTypes.UNIT_UPDATED, this.onUnitChanged);
     this.emitterService.on(EventTypes.UNIT_ARCHIVED, this.onUnitChanged);
@@ -359,7 +392,8 @@ export class PropertyService implements ICronProvider {
 
   async addProperty(
     cxt: IRequestContext,
-    propertyData: { scannedFiles?: ExtractedMediaFile[] } & NewPropertyType
+    propertyData: NewPropertyType,
+    newFiles?: ExtractedMediaFile[]
   ): Promise<ISuccessReturnData> {
     const {
       params: { cuid },
@@ -407,9 +441,19 @@ export class PropertyService implements ICronProvider {
       }
     }
 
-    if (cleanPropertyData.fees) {
-      cleanPropertyData.fees = MoneyUtils.parseMoneyInput(cleanPropertyData.fees);
+    if (cleanPropertyData.documents) {
+      cleanPropertyData.documents = withoutPendingUploads(cleanPropertyData.documents);
     }
+    if (cleanPropertyData.images) {
+      cleanPropertyData.images = withoutPendingUploads(cleanPropertyData.images);
+    }
+
+    // Every property is priced in the account's currency (set from the signup country). Set
+    // before validation, whose money limits are scaled to the currency.
+    cleanPropertyData.fees = {
+      ...(cleanPropertyData.fees ?? {}),
+      currency: (client.settings?.defaultCurrency || 'USD') as any,
+    } as any;
 
     const validationResult = PropertyValidationService.validateProperty(cleanPropertyData);
     if (!validationResult.valid) {
@@ -442,15 +486,24 @@ export class PropertyService implements ICronProvider {
 
     const fullAddress = cleanPropertyData.address.fullAddress;
     if (fullAddress) {
-      const existingProperty = await this.propertyDAO.findPropertyByAddress(fullAddress, cuid);
-      if (existingProperty) {
-        throw new InvalidRequestError({
-          message: t('property.errors.duplicateAddress'),
-        });
-      }
+      await assertAddressAvailable(this.propertyDAO, fullAddress, cuid);
+
+      // Fills in parts the form left out and places the property for nearby/vendor lookups
+      const { address, computedLocation } = await resolveNewPropertyAddress(
+        this.geoCoderService,
+        cleanPropertyData.address as any,
+        this.log
+      );
+      cleanPropertyData.address = address;
+      if (computedLocation) cleanPropertyData.computedLocation = computedLocation as any;
     }
 
     this.propertyTypeValidation(cleanPropertyData);
+
+    // Fee limits above are in major units (dollars), so convert to cents only after validating
+    if (cleanPropertyData.fees) {
+      cleanPropertyData.fees = MoneyUtils.parseMoneyInput(cleanPropertyData.fees);
+    }
 
     let approvalStatus: PropertyApprovalStatusEnum;
     let approvalDetails: any[];
@@ -507,18 +560,29 @@ export class PropertyService implements ICronProvider {
 
     cleanPropertyData.createdBy = new Types.ObjectId(currentuser.sub);
 
+    // managedBy and assignedStaff arrive as user uids; they are stored as User ObjectIds
     if (cleanPropertyData.managedBy) {
-      cleanPropertyData.managedBy = new Types.ObjectId(cleanPropertyData.managedBy);
+      cleanPropertyData.managedBy = await this.resolvePropertyManagerId(
+        cuid,
+        String(cleanPropertyData.managedBy)
+      );
     } else if (PROPERTY_APPROVAL_ROLES.includes(userRoleEnum)) {
       // admin/manager can manage their own properties
       cleanPropertyData.managedBy = new Types.ObjectId(currentuser.sub);
     } else {
       // fallback to client's accountAdmin
-      const client = await this.clientDAO.findFirst({ cuid });
       const accountAdminId = client?.accountAdmin?.toString();
       cleanPropertyData.managedBy = accountAdminId
         ? new Types.ObjectId(accountAdminId)
         : new Types.ObjectId(currentuser.sub); // last resort fallback
+    }
+
+    if (cleanPropertyData.assignedStaff?.length) {
+      cleanPropertyData.assignedStaff = await this.resolveInitialAssignedStaff(
+        cuid,
+        cleanPropertyData.assignedStaff.map(String),
+        cleanPropertyData.managedBy.toString()
+      );
     }
 
     // Get subscription and check limits
@@ -532,54 +596,90 @@ export class PropertyService implements ICronProvider {
     const config = subscriptionPlanConfig.getConfig(subscription.planName);
     const maxProperties = config.limits.maxProperties;
 
-    const session = await this.propertyDAO.startSession();
-    const result = await this.propertyDAO.withTransaction(session, async (txSession) => {
-      const result = await this.subscriptionDAO.updateResourceCount(
-        'property',
-        subscription.client,
-        1,
-        maxProperties,
-        txSession
-      );
+    // Uploaded after every check, so a rejected create uploads nothing, and saved with the
+    // property in the same write. The pid is chosen here so the S3 keys carry it.
+    const pid = generateShortUID();
+    const uploads = newFiles?.length
+      ? await this.mediaUploadService.uploadRequestFiles(
+          { scannedFiles: newFiles },
+          {
+            resourceName: 'property',
+            resourceId: pid,
+            fieldName: 'media',
+            actorId: currentuser.sub,
+          }
+        )
+      : [];
+    const newMedia = this.propertyDAO.buildMediaItems(
+      { documents: cleanPropertyData.documents as IPropertyDocument['documents'] },
+      uploads,
+      currentuser.sub
+    );
 
-      if (!result) {
-        throw new BadRequestError({
-          message: `Property limit reached. Your ${subscription.planName} plan allows ${maxProperties} properties (including archived).`,
-        });
-      }
+    let result: IPropertyDocument;
+    try {
+      const session = await this.propertyDAO.startSession();
+      result = await this.propertyDAO.withTransaction(session, async (txSession) => {
+        const result = await this.subscriptionDAO.updateResourceCount(
+          'property',
+          subscription.client,
+          1,
+          maxProperties,
+          txSession
+        );
 
-      if (cleanPropertyData.address?.country) {
-        cleanPropertyData.fees = cleanPropertyData.fees ?? {};
-        cleanPropertyData.fees.currency = getCurrencyForCountry(
-          cleanPropertyData.address.country
-        ) as any;
-      }
+        if (!result) {
+          throw new BadRequestError({
+            message: `Property limit reached. Your ${subscription.planName} plan allows ${maxProperties} properties (including archived).`,
+          });
+        }
 
-      // Every new property starts unverified, regardless of ownership type or uploaded
-      // documents — only an admin review (PropertyVerificationService) can verify it.
-      const verificationStatus = VerificationStatusEnum.UNVERIFIED;
+        // New properties wait for an ownership review (PropertyVerificationService), except
+        // company-owned ones added by someone who could verify them anyway.
+        const autoVerified = shouldAutoVerifyOnCreate(cleanPropertyData.owner?.type, userRoleEnum);
+        const verificationStatus = autoVerified
+          ? VerificationStatusEnum.VERIFIED
+          : VerificationStatusEnum.UNVERIFIED;
 
-      const property = await this.propertyDAO.createProperty(
-        {
+        const newPropertyData = {
           ...cleanPropertyData,
+          images: [...(cleanPropertyData.images ?? []), ...newMedia.images],
+          documents: [...(cleanPropertyData.documents ?? []), ...newMedia.documents],
+          pid,
           cuid,
           approvalStatus,
           approvalDetails,
           verificationStatus,
-        },
-        txSession
-      );
+          ...(autoVerified && {
+            verificationDetails: [
+              {
+                action: 'verified',
+                actor: new Types.ObjectId(currentuser.sub),
+                timestamp: new Date(),
+                notes: AUTO_VERIFIED_NOTE,
+              },
+            ],
+          }),
+        } as Partial<IPropertyDocument>;
+        const property = await this.propertyDAO.createProperty(newPropertyData, txSession);
 
-      if (!property) {
-        throw new BadRequestError({
-          message: t('common.errors.operationFailed', { action: 'create property' }),
-        });
-      }
+        if (!property) {
+          throw new BadRequestError({
+            message: t('common.errors.operationFailed', { action: 'create property' }),
+          });
+        }
 
-      return property;
-    });
+        return property;
+      });
+    } catch (error) {
+      await this.removeUploadsAfterFailedWrite(uploads, pid);
+      throw error;
+    }
+
+    this.emitUploadCompleted(uploads, pid, currentuser.sub);
 
     await this.propertyCache.cacheProperty(cuid, result.id, result);
+    await this.propertyCache.invalidatePropertyLists(cuid);
     await this.propertyCache.invalidateLeaseableProperties(cuid);
 
     if (approvalStatus === PropertyApprovalStatusEnum.PENDING) {
@@ -608,7 +708,78 @@ export class PropertyService implements ICronProvider {
       }
     }
 
-    return { success: true, data: result, message };
+    return { success: true, data: await this.withSignedMediaUrls(result), message };
+  }
+
+  /** AssetService turns UPLOAD_COMPLETED into document-library asset records. */
+  private emitUploadCompleted(uploads: UploadResult[], pid: string, actorId: string): void {
+    if (!uploads.length) return;
+    this.emitterService.emit(EventTypes.UPLOAD_COMPLETED, {
+      results: uploads,
+      actorId,
+      resourceType: 'document',
+      resourceName: 'property',
+      resourceId: pid,
+      fieldName: 'media',
+    });
+  }
+
+  /** The write that would have referenced these files failed, so nothing points at them. */
+  private async removeUploadsAfterFailedWrite(uploads: UploadResult[], pid: string) {
+    try {
+      await this.mediaUploadService.removeUploadedFiles(uploads);
+    } catch (error) {
+      this.log.error('Failed to remove files uploaded for a failed property write', { pid, error });
+    }
+  }
+
+  /**
+   * Media URLs are signed on every read, so the write response signs them too — the client
+   * can show the new files straight away. The stored URLs are left untouched.
+   */
+  private async withSignedMediaUrls(property: IPropertyDocument) {
+    const plain = (property.toObject ? property.toObject() : property) as IPropertyDocument;
+    if (plain.images?.length) await this.s3Service.signFileUrls(plain.images);
+    if (plain.documents?.length) await this.s3Service.signFileUrls(plain.documents);
+    return plain;
+  }
+
+  /**
+   * Applies the assign-staff endpoint's rules to staff picked at creation: every
+   * user must be connected to this client, the primary manager is not repeated,
+   * and at most MAX_ASSIGNED_STAFF staff are assigned.
+   */
+  private async resolveInitialAssignedStaff(
+    cuid: string,
+    requestedUids: string[],
+    managedById: string
+  ): Promise<Types.ObjectId[]> {
+    const idsByUid = await resolveConnectedUserIds(
+      this.userDAO,
+      cuid,
+      requestedUids,
+      t('common.errors.notFound', { resource: 'User' })
+    );
+    const userIds = [...new Set([...idsByUid.values()].map(String))].filter(
+      (id) => id !== managedById
+    );
+    if (userIds.length > MAX_ASSIGNED_STAFF) {
+      throw new BadRequestError({
+        message: `Cannot assign more than ${MAX_ASSIGNED_STAFF} staff members to a property`,
+      });
+    }
+    return userIds.map((id) => new Types.ObjectId(id));
+  }
+
+  /** A property's manager is given by uid and must be an employee connected to this client. */
+  private resolvePropertyManagerId(cuid: string, managerUid: string): Promise<Types.ObjectId> {
+    return resolveConnectedUserId(
+      this.userDAO,
+      cuid,
+      managerUid,
+      'Property manager must be an active employee of this account',
+      ROLE_GROUPS.EMPLOYEE_ROLES
+    );
   }
 
   private propertyTypeValidation(propertyData: NewPropertyType): void {
@@ -677,7 +848,8 @@ export class PropertyService implements ICronProvider {
     cuid: string,
     csvFilePath: string,
     actorId: string,
-    columnMapping?: Record<string, string>
+    columnMapping?: Record<string, string>,
+    actorRole?: string
   ): Promise<ISuccessReturnData> {
     if (!csvFilePath || !cuid) {
       throw new BadRequestError({ message: t('property.errors.noCsvFile') });
@@ -695,9 +867,9 @@ export class PropertyService implements ICronProvider {
     if (subscription) {
       const config = subscriptionPlanConfig.getConfig(subscription.planName);
       const maxProperties = config.limits.maxProperties;
-      if (maxProperties !== -1) {
+      if (!isUnlimited(maxProperties)) {
         const currentCount = await this.propertyDAO.countDocuments({ cuid, deletedAt: null });
-        if (currentCount >= maxProperties) {
+        if (!isWithinLimit(currentCount, maxProperties)) {
           this.emitterService.emit(EventTypes.DELETE_LOCAL_ASSET, [csvFilePath]);
           throw new BadRequestError({
             message: `Property limit reached. Your ${subscription.planName} plan allows ${maxProperties} properties. Upgrade to add more.`,
@@ -706,11 +878,14 @@ export class PropertyService implements ICronProvider {
       }
     }
 
+    // Same rule as single creation: admins and managers don't need anyone to approve their own
     const jobData = {
       csvFilePath,
       userId: actorId,
       clientInfo: { cuid, clientDisplayName: client.displayName, id: client.id },
       columnMapping: this.sanitizeColumnMapping(columnMapping),
+      autoApprove:
+        !!actorRole && PROPERTY_APPROVAL_ROLES.includes(convertUserRoleToEnum(actorRole)),
     };
 
     const propertyQueue = this.queueFactory.getQueue('propertyQueue') as PropertyQueue;
@@ -808,34 +983,21 @@ export class PropertyService implements ICronProvider {
       operationalStatus: { $ne: 'inactive' },
     };
 
+    const scopeClauses: QueryFilter<IPropertyDocument>[] = [];
+
     const userRole = currentuser.client.role;
     const userRoleEnum = userRole.toUpperCase() as keyof typeof IUserRole;
     if (!PROPERTY_APPROVAL_ROLES.includes(IUserRole[userRoleEnum])) {
-      filter.$or = [
-        { approvalStatus: PropertyApprovalStatusEnum.APPROVED },
-        {
-          approvalStatus: PropertyApprovalStatusEnum.PENDING,
-        },
-      ];
-    }
-
-    // Security staff only see properties they're assigned to or manage
-    const userDepartment = currentuser.employeeInfo?.department as EmployeeDepartment | undefined;
-    if (userDepartment === EmployeeDepartment.SECURITY) {
-      const securityScope = {
+      scopeClauses.push({
         $or: [
-          { assignedStaff: new Types.ObjectId(currentuser.sub) },
-          { managedBy: new Types.ObjectId(currentuser.sub) },
+          { approvalStatus: PropertyApprovalStatusEnum.APPROVED },
+          { approvalStatus: PropertyApprovalStatusEnum.PENDING },
         ],
-      };
-
-      if (filter.$or) {
-        filter.$and = [{ $or: filter.$or }, securityScope];
-        delete filter.$or;
-      } else {
-        Object.assign(filter, securityScope);
-      }
+      });
     }
+
+    const accessFilter = await getAccessiblePropertyFilter(this.permissionService, currentuser);
+    if (accessFilter) scopeClauses.push(accessFilter);
 
     if (filters) {
       if (filters.propertyType) {
@@ -920,18 +1082,18 @@ export class PropertyService implements ICronProvider {
           { 'address.fullAddress': { $regex: escapeRegExp(filters.searchTerm), $options: 'i' } },
         ];
 
-        if (filter.$or) {
-          const approvalOr = filter.$or;
-          delete filter.$or;
-          filter.$and = [{ $or: approvalOr }, { $or: searchOr }];
-        } else {
-          filter.$or = searchOr;
-        }
+        scopeClauses.push({ $or: searchOr });
       }
 
+      // managedBy is the manager's public uid; an unknown or other-client uid matches nothing
       if (filters.managedBy) {
-        filter.managedBy = new Types.ObjectId(filters.managedBy as string);
+        const managerIds = await getUserIdsByUid(this.userDAO, cuid, [String(filters.managedBy)]);
+        filter.managedBy = managerIds.get(String(filters.managedBy)) ?? new Types.ObjectId();
       }
+    }
+
+    if (scopeClauses.length) {
+      filter.$and = scopeClauses;
     }
 
     const opts: IPaginationQuery = {
@@ -994,7 +1156,7 @@ export class PropertyService implements ICronProvider {
     include?: string[]
   ): Promise<ISuccessReturnData<IPropertyWithUnitInfo>> {
     if (!cuid || !pid) {
-      throw new BadRequestError({ message: t('property.errors.clientAndPropertyIdRequired') });
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
     }
 
     const client = await this.clientDAO.getClientByCuid(cuid);
@@ -1005,24 +1167,18 @@ export class PropertyService implements ICronProvider {
       });
     }
 
+    const accessFilter =
+      currentUser.client.role === ROLES.STAFF
+        ? await getAccessiblePropertyFilter(this.permissionService, currentUser)
+        : null;
     const property = await this.propertyDAO.findPropertyWithActiveMedia({
       pid,
       cuid,
       deletedAt: null,
+      ...accessFilter,
     });
     if (!property) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
-    }
-
-    // Security staff can only view properties they're assigned to
-    const detailDept = currentUser.employeeInfo?.department as EmployeeDepartment | undefined;
-    if (detailDept === EmployeeDepartment.SECURITY) {
-      const isAssigned =
-        property.managedBy?.toString() === currentUser.sub ||
-        property.assignedStaff?.some((id: any) => id.toString() === currentUser.sub);
-      if (!isAssigned) {
-        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
-      }
     }
 
     if (currentUser?.client?.role === ROLES.TENANT) {
@@ -1056,12 +1212,14 @@ export class PropertyService implements ICronProvider {
 
     // Fetch property manager details
     let propertyManager = null;
+    // Public uid of the manager, so edit forms can preselect them without the internal _id
+    let managedByUid: string | null = null;
     if (property.managedBy) {
       const managerProfile = await this.profileDAO.findFirst(
         { user: property.managedBy, deletedAt: null },
         {
           select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-          populate: { path: 'user', select: 'email' },
+          populate: { path: 'user', select: 'email uid' },
         }
       );
 
@@ -1073,6 +1231,12 @@ export class PropertyService implements ICronProvider {
           phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
         };
       }
+      managedByUid =
+        (managerProfile as any)?.user?.uid ??
+        (await getUidsByUserId(this.userDAO, [property.managedBy])).get(
+          property.managedBy.toString()
+        ) ??
+        null;
     }
 
     // Fetch assigned staff details
@@ -1089,9 +1253,12 @@ export class PropertyService implements ICronProvider {
       assignedStaffList = staffProfiles.items.map((profile: any) => ({
         uid: profile.user?.uid,
         email: profile.user?.email,
+        // Real name first — displayName can be a business name used for emails
         fullName:
+          `${profile.personalInfo?.firstName || ''} ${profile.personalInfo?.lastName || ''}`.trim() ||
           profile.personalInfo?.displayName ||
-          `${profile.personalInfo?.firstName || ''} ${profile.personalInfo?.lastName || ''}`.trim(),
+          profile.user?.email,
+        displayName: profile.personalInfo?.displayName,
         department: profile.employeeInfo?.department,
       }));
     }
@@ -1169,6 +1336,8 @@ export class PropertyService implements ICronProvider {
           {
             sort: { createdAt: -1 },
             limit: 20,
+            // The technician is identified publicly by uid; the internal user ref stays server-side
+            projection: { 'assignedTechnician.userId': 0 },
             populate: [
               { path: 'propertyId', select: 'pid name address' },
               {
@@ -1258,6 +1427,7 @@ export class PropertyService implements ICronProvider {
       ...(pendingChangesPreview && { pendingChangesPreview }),
       fees: MoneyUtils.formatMoneyDisplay(propertyObj.fees),
       manager: propertyManager,
+      managedByUid,
       assignedStaff: assignedStaffList,
     };
 
@@ -1267,6 +1437,7 @@ export class PropertyService implements ICronProvider {
       department
     );
     const hideFinancials = isFinancialRestricted(department);
+    const compliance = this.buildPropertyCompliance(propertyObj);
 
     return {
       success: true,
@@ -1275,6 +1446,7 @@ export class PropertyService implements ICronProvider {
         authorizationStatus,
         hasLeaseHistory,
         unitInfo,
+        compliance,
         metrics: hideFinancials ? undefined : metrics,
         ...(!hideFinancials && paymentHistory !== undefined && { paymentHistory }),
         ...(canViewMaintenance(department) &&
@@ -1283,6 +1455,104 @@ export class PropertyService implements ICronProvider {
         ...(canViewInspections(department) &&
           inspectionHistory !== undefined && { inspectionHistory }),
       },
+    };
+  }
+
+  /**
+   * Return jurisdiction compliance reference data for a single property, for
+   * lightweight consumers (lease create/edit forms) that only need the
+   * jurisdiction guideline + notice rules + forms, not the full property detail.
+   */
+  async getPropertyCompliance(
+    cuid: string,
+    pid: string
+  ): Promise<ISuccessReturnData<{ compliance: IPropertyCompliance }>> {
+    if (!cuid || !pid) {
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
+    }
+
+    const property = await this.propertyDAO.findFirst({ pid, cuid, deletedAt: null });
+    if (!property) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
+    }
+
+    return {
+      success: true,
+      data: { compliance: this.buildPropertyCompliance(property) },
+    };
+  }
+
+  /**
+   * Return jurisdiction compliance reference for a free-text state/province
+   * (no saved property needed). Used by the property create/edit form, which
+   * reacts to the province field as the user fills it in.
+   */
+  async getComplianceByState(
+    cuid: string,
+    state: string
+  ): Promise<ISuccessReturnData<{ compliance: IPropertyCompliance }>> {
+    if (!cuid) {
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
+    }
+
+    return {
+      success: true,
+      data: { compliance: this.buildComplianceForState(state) },
+    };
+  }
+
+  /**
+   * Build jurisdiction compliance reference data from a property document (reads
+   * `address.state`). See `buildComplianceForState` for the core logic.
+   */
+  private buildPropertyCompliance(property: any): IPropertyCompliance {
+    return this.buildComplianceForState(property?.address?.state);
+  }
+
+  /**
+   * Build jurisdiction compliance reference data for a free-text state/province.
+   * Scoped to jurisdiction + current-year guideline + notice rules + government
+   * forms — no rent math. Returns `isSupported: false` for unknown jurisdictions.
+   */
+  private buildComplianceForState(state?: string | null): IPropertyCompliance {
+    const unsupported: IPropertyCompliance = {
+      jurisdiction: null,
+      rentGuideline: null,
+      rentIncreaseRules: null,
+      forms: [],
+      isSupported: false,
+    };
+
+    const code = normalizeStateToCode(state);
+    if (!code) return unsupported;
+
+    const jurisdiction = jurisdictionRulesConfig.getJurisdiction(code);
+    if (!jurisdiction) return unsupported;
+
+    const currentYear = new Date().getFullYear();
+    const guideline = jurisdictionRulesConfig.getRentGuideline(code, currentYear);
+
+    return {
+      jurisdiction: {
+        code: jurisdiction.code,
+        name: jurisdiction.name,
+        legislation: jurisdiction.legislation,
+      },
+      rentGuideline: guideline
+        ? {
+            year: guideline.year,
+            guidelinePercentage: guideline.percentage,
+            source: guideline.source,
+          }
+        : null,
+      rentIncreaseRules: {
+        noticePeriodDays: jurisdiction.rentIncreaseRules.noticePeriodDays,
+        noticeForm: jurisdiction.rentIncreaseRules.noticeForm,
+        minMonthsBetweenIncreases: jurisdiction.rentIncreaseRules.minMonthsBetweenIncreases,
+        exemptionNote: jurisdiction.rentIncreaseRules.notes,
+      },
+      forms: jurisdictionRulesConfig.getForms(code),
+      isSupported: true,
     };
   }
 
@@ -1337,6 +1607,8 @@ export class PropertyService implements ICronProvider {
       pid: string;
       currentuser: ICurrentUser;
       hardDelete?: boolean;
+      // Staff edits upload these with the change set and hold them for approval
+      newFiles?: ExtractedMediaFile[];
     },
     updateData: Partial<IPropertyDocument>
   ): Promise<ISuccessReturnData> {
@@ -1344,11 +1616,11 @@ export class PropertyService implements ICronProvider {
 
     // Validate input and permissions
     if (!cuid || !pid) {
-      throw new BadRequestError({ message: t('property.errors.clientAndPropertyIdRequired') });
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
     }
 
-    // Select +owner when owner update is included to preserve ownership history
-    const selectOpts = updateData.owner ? { select: '+owner' } : {};
+    // owner is select: false — needed for ownership history and to re-verify a moved address
+    const selectOpts = updateData.owner || updateData.address ? { select: '+owner' } : {};
     const property = await this.propertyDAO.findFirst({ pid, cuid, deletedAt: null }, selectOpts);
     if (!property) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
@@ -1368,38 +1640,23 @@ export class PropertyService implements ICronProvider {
     const { images, documents, ...restUpdateData } = updateData;
     const cleanUpdateData: Partial<IPropertyDocument> = { ...restUpdateData };
 
+    // The new manager arrives as a user uid; staff edits hold the resolved ObjectId for approval
+    if (cleanUpdateData.managedBy) {
+      cleanUpdateData.managedBy = await this.resolvePropertyManagerId(
+        cuid,
+        String(cleanUpdateData.managedBy)
+      );
+    }
+
     // Parse money fields
     if (cleanUpdateData.fees) {
       cleanUpdateData.fees = MoneyUtils.parseMoneyInput(cleanUpdateData.fees);
     }
 
-    // Keep currency in sync with country when address changes — but block if active leases exist
-    if (cleanUpdateData.address?.country) {
-      const newCurrency = getCurrencyForCountry(cleanUpdateData.address.country);
-      const existingCurrency = (property.fees as any)?.currency;
-
-      if (newCurrency !== existingCurrency) {
-        const activeLeaseCount = await this.leaseDAO.countDocuments({
-          'property.id': property._id,
-          cuid,
-          deletedAt: null,
-          status: {
-            $in: [
-              LeaseStatus.ACTIVE,
-              LeaseStatus.PENDING_SIGNATURE,
-              LeaseStatus.READY_FOR_SIGNATURE,
-            ],
-          },
-        });
-        if (activeLeaseCount > 0) {
-          throw new BadRequestError({
-            message: 'Cannot change property currency while active leases exist.',
-          });
-        }
-      }
-
-      cleanUpdateData.fees = cleanUpdateData.fees ?? ({} as any);
-      cleanUpdateData.fees!.currency = newCurrency as any;
+    // Currency is the account's, set at creation. Edits keep it: the schema fills in USD
+    // for any fees payload without one, which would otherwise overwrite it.
+    if (cleanUpdateData.fees && property.fees?.currency) {
+      cleanUpdateData.fees.currency = property.fees.currency;
     }
 
     // Sanitize HTML content
@@ -1410,27 +1667,19 @@ export class PropertyService implements ICronProvider {
       };
     }
 
-    // Handle media deletion
-    if (images?.length || documents?.length) {
-      const deletionTasks = [];
-      if (images?.length) {
-        deletionTasks.push(
-          this.mediaUploadService.handleMediaDeletion([], images, ctx.currentuser.sub, hardDelete)
-        );
-        cleanUpdateData.images = images;
-      }
-      if (documents?.length) {
-        deletionTasks.push(
-          this.mediaUploadService.handleMediaDeletion(
-            [],
-            documents,
-            ctx.currentuser.sub,
-            hardDelete
-          )
-        );
-        cleanUpdateData.documents = documents;
-      }
-      await Promise.all(deletionTasks);
+    // A media array present in the payload — even an empty one, meaning "all
+    // removed" — replaces the stored list. Items flagged as deleted are dropped.
+    // Asset cleanup runs only once the change is actually applied (below for
+    // direct updates, on approval for staff edits).
+    if (images !== undefined) {
+      cleanUpdateData.images = withoutPendingUploads(
+        images.filter((item) => item.status !== 'deleted')
+      );
+    }
+    if (documents !== undefined) {
+      cleanUpdateData.documents = withoutPendingUploads(
+        documents.filter((item) => item.status !== 'deleted')
+      );
     }
 
     // Validate occupancy status change
@@ -1441,181 +1690,274 @@ export class PropertyService implements ICronProvider {
     // Enforce lease-history immutability (applies to all roles — no admin bypass)
     await validatePropertyLeaseImmutableFields(property, cuid, cleanUpdateData, this.leaseDAO);
 
-    // Smart Approval Workflow Logic
-    const hasPendingChanges = !!property.pendingChanges;
-    let pendingChangesInfo: any = null;
+    const isApprover = PROPERTY_APPROVAL_ROLES.includes(userRoleEnum);
+    const existingPending = property.pendingChanges as IPendingChanges | null | undefined;
+    const pendingChangesInfo = existingPending
+      ? {
+          updatedBy: existingPending.updatedBy?.toString(),
+          displayName: existingPending.displayName || 'Unknown User',
+          updatedAt: existingPending.updatedAt,
+        }
+      : null;
 
-    if (hasPendingChanges) {
-      const pendingChanges = property.pendingChanges as any;
-      pendingChangesInfo = {
-        updatedBy: pendingChanges.updatedBy?.toString(),
-        displayName: pendingChanges.displayName || 'Unknown User',
-        updatedAt: pendingChanges.updatedAt,
-      };
+    // Staff save operational fields straight away; the rest wait for a manager
+    const { direct, held } = isApprover
+      ? { direct: cleanUpdateData, held: {} as Partial<IPropertyDocument> }
+      : splitStaffPropertyChanges(property, cleanUpdateData);
+    const heldFields = Object.keys(held);
+
+    // Only one person's changes can wait at a time
+    if (
+      heldFields.length &&
+      pendingChangesInfo?.updatedBy &&
+      pendingChangesInfo.updatedBy !== ctx.currentuser.sub
+    ) {
+      const lockedAt = pendingChangesInfo.updatedAt
+        ? new Date(pendingChangesInfo.updatedAt).toLocaleString()
+        : 'recently';
+      throw new BadRequestError({
+        message: `Cannot edit property - ${pendingChangesInfo.displayName} has pending changes since ${lockedAt}. Changes must be approved or rejected before further edits can be made.`,
+      });
     }
 
-    // STAFF LOGIC: Block if another user has pending changes
-    if (PROPERTY_STAFF_ROLES.includes(userRoleEnum)) {
-      if (hasPendingChanges) {
-        const lockedByUserId = pendingChangesInfo.updatedBy;
-
-        // Block if another user has pending changes
-        if (lockedByUserId && lockedByUserId !== ctx.currentuser.sub) {
-          const lockedAt = pendingChangesInfo.updatedAt
-            ? new Date(pendingChangesInfo.updatedAt).toLocaleString()
-            : 'recently';
-
-          throw new BadRequestError({
-            message: `Cannot edit property - ${pendingChangesInfo.displayName} has pending changes since ${lockedAt}. Changes must be approved or rejected before further edits can be made.`,
-          });
-        }
-      }
-
-      // staff update - store in pendingChanges
-      const result = await this.propertyDAO.update(
-        { cuid, pid, deletedAt: null },
-        {
-          $set: {
-            pendingChanges: {
-              ...cleanUpdateData,
-              updatedBy: new Types.ObjectId(ctx.currentuser.sub),
-              updatedAt: new Date(),
-              displayName: ctx.currentuser.fullname,
-            },
-            approvalStatus: PropertyApprovalStatusEnum.PENDING,
-            lastModifiedBy: new Types.ObjectId(ctx.currentuser.sub),
-          },
-        }
-      );
-
-      if (!result) {
-        throw new BadRequestError({
-          message: t('common.errors.operationFailed', { action: 'update property' }),
-        });
-      }
-
-      // Send notification to approvers
-      await this.handleUpdateNotifications(ctx, result, cleanUpdateData, false);
-
-      return {
-        success: true,
-        data: result,
-        message: 'Property changes submitted for approval',
-      };
+    // A duplicate address fails now, not when a manager approves it
+    if (held.address && isAddressMove(property, held.address)) {
+      await assertAddressAvailable(this.propertyDAO, String(held.address.fullAddress), cuid, pid);
     }
 
-    // ADMIN/MANAGER LOGIC: direct update with override handling
-    if (PROPERTY_APPROVAL_ROLES.includes(userRoleEnum)) {
-      let overrideMessage = '';
-      let notifyStaffOfOverride = false;
-      let originalRequesterId: string | undefined;
+    const actorId = new Types.ObjectId(ctx.currentuser.sub);
+    const { address: directAddress, ...directFields } = direct;
+    const updateOperation: Record<string, any> = {
+      $set: { ...createSafeMongoUpdate(directFields), lastModifiedBy: actorId },
+      $push: {},
+    };
 
-      // are we overriding pending changes
-      if (hasPendingChanges) {
-        originalRequesterId = pendingChangesInfo.updatedBy;
+    let overrideMessage = '';
+    if (isApprover) {
+      if (pendingChangesInfo) {
         overrideMessage = ` (overriding pending changes from ${pendingChangesInfo.displayName})`;
-        notifyStaffOfOverride = true;
-
         this.log.info('Admin overriding pending changes', {
           propertyId: property.id,
           adminId: ctx.currentuser.sub,
-          adminName: ctx.currentuser.displayName,
-          originalRequesterId,
-          originalRequesterName: pendingChangesInfo.displayName,
+          originalRequesterId: pendingChangesInfo.updatedBy,
         });
       }
 
-      // apply admin changes directly and clear pending changes
-      const safeUpdateData = createSafeMongoUpdate(cleanUpdateData);
-
-      // Preserve ownership history when owner changes
-      const pushOperations: Record<string, any> = {
-        approvalDetails: {
-          timestamp: new Date(),
-          action: hasPendingChanges ? 'overridden' : 'updated',
-          actor: new Types.ObjectId(ctx.currentuser.sub),
-          ...(overrideMessage && { notes: `Direct update${overrideMessage}` }),
-        },
+      updateOperation.$set.approvalStatus = PropertyApprovalStatusEnum.APPROVED;
+      updateOperation.$set.pendingChanges = null;
+      updateOperation.$push.approvalDetails = {
+        timestamp: new Date(),
+        action: pendingChangesInfo ? 'overridden' : 'updated',
+        actor: actorId,
+        ...(overrideMessage && { notes: `Direct update${overrideMessage}` }),
       };
 
+      // Preserve ownership history when owner changes
       if (cleanUpdateData.owner && property.owner) {
-        pushOperations.ownershipHistory = {
+        updateOperation.$push.ownershipHistory = {
           owner: property.owner,
           effectiveFrom: property.createdAt || new Date(),
           effectiveTo: new Date(),
           transferNote: 'Ownership updated',
-          recordedBy: new Types.ObjectId(ctx.currentuser.sub),
+          recordedBy: actorId,
           recordedAt: new Date(),
         };
       }
-
-      const updateOperation: any = {
-        $set: {
-          ...safeUpdateData,
-          approvalStatus: PropertyApprovalStatusEnum.APPROVED,
-          lastModifiedBy: new Types.ObjectId(ctx.currentuser.sub),
-          pendingChanges: null, // Clear any pending changes
-        },
-        $push: pushOperations,
-      };
-
-      const result = await this.propertyDAO.update({ cuid, pid, deletedAt: null }, updateOperation);
-
-      if (!result) {
-        throw new BadRequestError({
-          message: t('common.errors.operationFailed', { action: 'update property' }),
-        });
+    } else if (heldFields.length) {
+      updateOperation.$set.pendingChanges = this.buildStaffPendingChanges(
+        ctx.currentuser,
+        existingPending,
+        held
+      );
+      // A live property stays approved — and leasable — while the edit waits; a new or
+      // rejected one goes back into review
+      if (
+        property.approvalStatus &&
+        property.approvalStatus !== PropertyApprovalStatusEnum.APPROVED
+      ) {
+        updateOperation.$set.approvalStatus = PropertyApprovalStatusEnum.PENDING;
       }
-
-      // If managedBy changed, remove new manager from assignedStaff (can't be both)
-      if (cleanUpdateData.managedBy && result.assignedStaff?.length) {
-        const newManagerId = cleanUpdateData.managedBy.toString();
-        if (result.assignedStaff.some((id: any) => id.toString() === newManagerId)) {
-          await this.propertyDAO.update(
-            { _id: result._id },
-            { $pull: { assignedStaff: new Types.ObjectId(newManagerId) } }
-          );
-        }
-      }
-
-      await this.propertyCache.invalidateProperty(ctx.cuid, result.id);
-      await this.propertyCache.invalidatePropertyDetail(ctx.cuid, result.pid);
-      await this.propertyCache.invalidateLeaseableProperties(ctx.cuid);
-      await this.handleUpdateNotifications(ctx, result, cleanUpdateData, true);
-
-      // notify staff if their pending changes were overridden
-      if (notifyStaffOfOverride && originalRequesterId) {
-        try {
-          await this.notificationService.notifyPendingChangesOverridden(
-            property.pid,
-            property.name || 'Unknown Property',
-            ctx.currentuser.sub,
-            ctx.currentuser.displayName,
-            originalRequesterId,
-            cuid,
-            {
-              address: property.address?.fullAddress,
-              overriddenAt: new Date(),
-              overrideReason: 'Direct admin update with higher priority',
-            }
-          );
-        } catch (notificationError) {
-          this.log.error('Failed to send override notification to staff', {
-            error: notificationError instanceof Error ? notificationError.message : 'Unknown error',
-            propertyId: property.pid,
-            adminId: ctx.currentuser.sub,
-            originalRequesterId,
-          });
-        }
-      }
-
-      const baseMessage = t('common.success.updated', { resource: 'Property' });
-      const message = hasPendingChanges ? `${baseMessage}${overrideMessage}` : baseMessage;
-
-      return { success: true, data: result, message };
     }
 
-    throw new ForbiddenError({ message: 'Unable to determine update strategy for user role.' });
+    if (directAddress) {
+      mergeUpdateOperations(
+        updateOperation,
+        await buildAddressUpdate(
+          { propertyDAO: this.propertyDAO, geoCoderService: this.geoCoderService, log: this.log },
+          {
+            cuid,
+            property,
+            incoming: directAddress as any,
+            ownerType: direct.owner?.type,
+            actorRole: userRoleEnum,
+            actorId: ctx.currentuser.sub,
+          }
+        )
+      );
+    }
+
+    // New files are saved in this same write. An edited list in the payload replaces the
+    // stored one, so the uploads go after it — Mongo rejects $set and $push on one path.
+    const uploads = ctx.newFiles?.length
+      ? await this.mediaUploadService.uploadRequestFiles(
+          { scannedFiles: ctx.newFiles },
+          {
+            resourceName: 'property',
+            resourceId: pid,
+            fieldName: 'media',
+            actorId: ctx.currentuser.sub,
+          }
+        )
+      : [];
+    const newMedia = this.propertyDAO.buildMediaItems(property, uploads, ctx.currentuser.sub);
+    for (const field of ['images', 'documents'] as const) {
+      const uploaded = newMedia[field] as any[];
+      if (!uploaded.length) continue;
+
+      if (direct[field] !== undefined) {
+        updateOperation.$set[field] = [...(direct[field] as any[]), ...uploaded];
+      } else {
+        updateOperation.$push[field] = { $each: uploaded };
+      }
+    }
+    if (!Object.keys(updateOperation.$push).length) delete updateOperation.$push;
+
+    const filter: Record<string, unknown> = {
+      cuid,
+      pid,
+      deletedAt: null,
+      // A submission that lands between the read above and this write must not be overwritten
+      ...(heldFields.length &&
+        (pendingChangesInfo
+          ? { 'pendingChanges.updatedAt': pendingChangesInfo.updatedAt }
+          : { pendingChanges: null })),
+    };
+
+    let result: IPropertyDocument | null = null;
+    try {
+      result = await this.propertyDAO.update(filter, updateOperation);
+    } finally {
+      if (!result) await this.removeUploadsAfterFailedWrite(uploads, pid);
+    }
+
+    if (!result) {
+      throw new BadRequestError({
+        message: t('common.errors.operationFailed', { action: 'update property' }),
+      });
+    }
+
+    this.emitUploadCompleted(uploads, pid, ctx.currentuser.sub);
+
+    if (isApprover) {
+      const discardedMedia = pendingMediaItems(existingPending?.pendingMedia);
+      if (discardedMedia.length) {
+        try {
+          await this.mediaUploadService.removeUploadedFiles(discardedMedia, { deleteAssets: true });
+        } catch (error) {
+          this.log.error('Failed to delete files from overridden pending changes', { pid, error });
+        }
+      }
+    }
+
+    // The update is already applied — a cleanup failure is logged, not thrown.
+    try {
+      await cleanUpRemovedPropertyMedia(
+        this.mediaUploadService,
+        property,
+        { images: direct.images, documents: direct.documents },
+        ctx.currentuser.sub,
+        hardDelete
+      );
+    } catch (error) {
+      this.log.error('Failed to clean up removed property media', { pid, error });
+    }
+
+    // If managedBy changed, remove new manager from assignedStaff (can't be both)
+    if (direct.managedBy && result.assignedStaff?.length) {
+      const newManagerId = direct.managedBy.toString();
+      if (result.assignedStaff.some((id: any) => id.toString() === newManagerId)) {
+        await this.propertyDAO.update(
+          { _id: result._id },
+          { $pull: { assignedStaff: new Types.ObjectId(newManagerId) } }
+        );
+      }
+    }
+
+    await this.propertyCache.invalidateProperty(ctx.cuid, result.id);
+    await this.propertyCache.invalidatePropertyDetail(ctx.cuid, result.pid);
+    await this.propertyCache.invalidatePropertyLists(ctx.cuid);
+    await this.propertyCache.invalidateLeaseableProperties(ctx.cuid);
+
+    if (isApprover) {
+      await this.handleUpdateNotifications(ctx, result, cleanUpdateData, true);
+      if (pendingChangesInfo?.updatedBy) {
+        await this.notifyStaffOfOverride(ctx, property, pendingChangesInfo.updatedBy);
+      }
+    } else if (heldFields.length) {
+      await this.handleUpdateNotifications(ctx, result, held, false);
+    }
+
+    const savedDirectly = Object.keys(direct).length > 0 || uploads.length > 0;
+    let message = `${t('common.success.updated', { resource: 'Property' })}${overrideMessage}`;
+    if (heldFields.length) {
+      message = savedDirectly
+        ? t('property.success.savedWithChangesForApproval')
+        : t('property.success.changesSubmittedForApproval');
+    }
+
+    return {
+      success: true,
+      // heldForApproval: the fields of this edit that wait for a manager
+      data: { ...(await this.withSignedMediaUrls(result)), heldForApproval: heldFields },
+      message,
+    };
+  }
+
+  private async notifyStaffOfOverride(
+    ctx: { cuid: string; currentuser: ICurrentUser },
+    property: IPropertyDocument,
+    originalRequesterId: string
+  ): Promise<void> {
+    try {
+      await this.notificationService.notifyPendingChangesOverridden(
+        property.pid,
+        property.name || 'Unknown Property',
+        ctx.currentuser.sub,
+        ctx.currentuser.displayName,
+        originalRequesterId,
+        ctx.cuid,
+        {
+          address: property.address?.fullAddress,
+          overriddenAt: new Date(),
+          overrideReason: 'Direct admin update with higher priority',
+        }
+      );
+    } catch (notificationError) {
+      this.log.error('Failed to send override notification to staff', {
+        error: notificationError instanceof Error ? notificationError.message : 'Unknown error',
+        propertyId: property.pid,
+        adminId: ctx.currentuser.sub,
+        originalRequesterId,
+      });
+    }
+  }
+
+  /** A re-edit adds to the earlier submission and keeps any files it already holds. */
+  private buildStaffPendingChanges(
+    currentuser: ICurrentUser,
+    existingPendingChanges: IPendingChanges | null | undefined,
+    held: Partial<IPropertyDocument>
+  ): Record<string, unknown> {
+    // Staff uploads are saved directly now; this only carries files an older submission held
+    const pendingMedia = existingPendingChanges?.pendingMedia;
+
+    return {
+      ...mergePendingFieldChanges(existingPendingChanges, held),
+      updatedBy: new Types.ObjectId(currentuser.sub),
+      updatedAt: new Date(),
+      displayName: currentuser.fullname,
+      ...(pendingMediaItems(pendingMedia).length > 0 && { pendingMedia }),
+    };
   }
 
   /**
@@ -1785,7 +2127,7 @@ export class PropertyService implements ICronProvider {
   ): Promise<ISuccessReturnData> {
     if (!cuid || !pid) {
       this.log.error('Client ID and Property ID are required');
-      throw new BadRequestError({ message: t('property.errors.clientAndPropertyIdRequired') });
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
     }
 
     const client = await this.clientDAO.getClientByCuid(cuid);
@@ -1994,7 +2336,7 @@ export class PropertyService implements ICronProvider {
   async unarchiveClientProperty(cuid: string, pid: string): Promise<ISuccessReturnData> {
     if (!cuid || !pid) {
       this.log.error('Client ID and Property ID are required');
-      throw new BadRequestError({ message: t('property.errors.clientAndPropertyIdRequired') });
+      throw new BadRequestError({ message: t('property.errors.clientIdAndPropertyIdRequired') });
     }
 
     const client = await this.clientDAO.getClientByCuid(cuid);
@@ -2036,7 +2378,7 @@ export class PropertyService implements ICronProvider {
     });
 
     // Since cumulative counter includes this archived property, we just check active count
-    if (activePropertiesCount >= maxProperties) {
+    if (!isWithinLimit(activePropertiesCount, maxProperties)) {
       throw new BadRequestError({
         message: `Cannot unarchive property. Your ${subscription.planName} plan allows ${maxProperties} active properties. You currently have ${activePropertiesCount} active. Please archive another property or upgrade your plan.`,
       });
@@ -2197,7 +2539,7 @@ export class PropertyService implements ICronProvider {
         {
           'property.id': new Types.ObjectId(propertyId),
           cuid,
-          status: { $in: [LeaseStatus.ACTIVE, LeaseStatus.RENEWED] },
+          status: LeaseStatus.ACTIVE,
           deletedAt: null,
         },
         {},
@@ -2327,9 +2669,23 @@ export class PropertyService implements ICronProvider {
       // Add projection to shape the response
       pipeline.push({
         $project: {
+          // uid is what assignment forms send back (managedBy, assignedStaff)
+          uid: 1,
           puid: '$profile.puid',
           email: 1,
           displayName: '$profile.personalInfo.displayName',
+          // Personal name for assignment pickers; displayName can be a business name
+          fullName: {
+            $trim: {
+              input: {
+                $concat: [
+                  { $ifNull: ['$profile.personalInfo.firstName', ''] },
+                  ' ',
+                  { $ifNull: ['$profile.personalInfo.lastName', ''] },
+                ],
+              },
+            },
+          },
           role: {
             $arrayElemAt: [
               {
@@ -2357,8 +2713,9 @@ export class PropertyService implements ICronProvider {
         },
       });
 
-      // Sort for deterministic pagination
-      pipeline.push({ $sort: { 'profile.personalInfo.displayName': 1, email: 1 } });
+      // Sort for deterministic pagination. Runs after $project, so it must use
+      // projected fields — `profile` no longer exists at this stage.
+      pipeline.push({ $sort: { fullName: 1, email: 1 } });
 
       // Execute aggregation with pagination
       const page = filters.page || 1;
@@ -2427,17 +2784,19 @@ export class PropertyService implements ICronProvider {
   ): Promise<
     ISuccessReturnData<{
       items: Array<{
-        id: string;
+        pid: string;
         name: string;
         address: string;
         propertyType: string;
+        leasingBlockedReason: PropertyLeasingBlock | null;
+        annualRentAllowed: boolean;
         financialInfo?: {
           rentAmount?: number;
           securityDeposit?: number;
           currency?: string;
         };
         units?: Array<{
-          id: string;
+          puid: string;
           unitNumber: string;
           status: string;
           financialInfo?: {
@@ -2451,7 +2810,7 @@ export class PropertyService implements ICronProvider {
         totalProperties: number;
         filteredCount: number;
         filteredProperties?: Array<{
-          id: string;
+          pid: string;
           name: string;
           propertyType: string;
           reason: string;
@@ -2503,7 +2862,10 @@ export class PropertyService implements ICronProvider {
       const properties = await this.propertyDAO.list(filter, {
         limit: 1000,
         sort: { name: 1 },
-        projection: '_id name address propertyType fees',
+        // owner/authorization/verificationGracePeriod are select: false — they feed the
+        // leasing check below
+        projection:
+          '_id pid name address propertyType fees approvalStatus verificationStatus owner authorization verificationGracePeriod',
       });
 
       if (!properties.items.length) {
@@ -2517,7 +2879,7 @@ export class PropertyService implements ICronProvider {
       // Map properties to simplified format and filter multi-unit properties without units
       const leaseableProperties: any[] = [];
       const filteredProperties: Array<{
-        id: string;
+        pid: string;
         name: string;
         propertyType: string;
         reason: string;
@@ -2536,7 +2898,7 @@ export class PropertyService implements ICronProvider {
           // Filter out multi-unit properties with no units
           if (!unitsResult.items || unitsResult.items.length === 0) {
             filteredProperties.push({
-              id: propertyObj._id.toString(),
+              pid: propertyObj.pid,
               name: propertyObj.name,
               propertyType: propertyObj.propertyType,
               reason: 'requires_units',
@@ -2548,12 +2910,16 @@ export class PropertyService implements ICronProvider {
           }
         }
 
-        // Build leaseable property object
+        // Build leaseable property object — public ids only; the lease form sends them back
         const result: any = {
-          id: propertyObj._id.toString(),
+          pid: propertyObj.pid,
           name: propertyObj.name,
           address: propertyObj.address?.fullAddress || '',
           propertyType: propertyObj.propertyType,
+          // Listed but not selectable in the lease form until resolved (e.g. imported, unverified)
+          leasingBlockedReason: getPropertyLeasingBlock(propertyObj),
+          // Whether the lease form offers rent paid yearly here (MARKET_RULES)
+          annualRentAllowed: allowsAnnualRent(propertyObj.address),
         };
 
         // Add financial info if available
@@ -2575,7 +2941,7 @@ export class PropertyService implements ICronProvider {
             result.units = unitsResult.items.map((unit) => {
               const unitObj = unit.toObject ? unit.toObject() : unit;
               const unitData: any = {
-                id: unitObj._id.toString(),
+                puid: unitObj.puid,
                 unitNumber: unitObj.unitNumber,
                 status: unitObj.status,
               };
@@ -2646,7 +3012,7 @@ export class PropertyService implements ICronProvider {
 
   async assignStaff(
     ctx: { cuid: string; pid: string; currentuser: ICurrentUser },
-    userId: string
+    staffUid: string
   ): Promise<ISuccessReturnData> {
     const { cuid, pid } = ctx;
 
@@ -2658,7 +3024,8 @@ export class PropertyService implements ICronProvider {
     }
 
     const user = await this.userDAO.findFirst({
-      _id: new Types.ObjectId(userId),
+      uid: staffUid,
+      deletedAt: null,
       cuids: { $elemMatch: { cuid, isConnected: true } },
     });
     if (!user) {
@@ -2666,6 +3033,7 @@ export class PropertyService implements ICronProvider {
         message: t('common.errors.notFound', { resource: 'User' }),
       });
     }
+    const userId = user._id.toString();
 
     if (property.managedBy?.toString() === userId) {
       throw new BadRequestError({
@@ -2679,9 +3047,9 @@ export class PropertyService implements ICronProvider {
       });
     }
 
-    if ((property.assignedStaff?.length || 0) >= 10) {
+    if ((property.assignedStaff?.length || 0) >= MAX_ASSIGNED_STAFF) {
       throw new BadRequestError({
-        message: 'Cannot assign more than 10 staff members to a property',
+        message: `Cannot assign more than ${MAX_ASSIGNED_STAFF} staff members to a property`,
       });
     }
 
@@ -2699,7 +3067,7 @@ export class PropertyService implements ICronProvider {
 
   async unassignStaff(
     ctx: { cuid: string; pid: string; currentuser: ICurrentUser },
-    userId: string
+    staffUid: string
   ): Promise<ISuccessReturnData> {
     const { cuid, pid } = ctx;
 
@@ -2710,9 +3078,20 @@ export class PropertyService implements ICronProvider {
       });
     }
 
+    // Not scoped to connected users: staff who left the account must still be removable
+    const user = await this.userDAO.findFirst(
+      { uid: staffUid, 'cuids.cuid': cuid },
+      { projection: '_id' }
+    );
+    if (!user) {
+      throw new NotFoundError({
+        message: t('common.errors.notFound', { resource: 'User' }),
+      });
+    }
+
     const updated = await this.propertyDAO.update(
       { _id: property._id },
-      { $pull: { assignedStaff: new Types.ObjectId(userId) } }
+      { $pull: { assignedStaff: user._id } }
     );
 
     return {
@@ -2828,6 +3207,7 @@ export class PropertyService implements ICronProvider {
             cuid: property.cuid,
             type: NotificationTypeEnum.PROPERTY,
             recipientType: RecipientTypeEnum.ANNOUNCEMENT,
+            required: true,
             targetRoles: [ROLES.SUPER_ADMIN],
             priority: NotificationPriorityEnum.HIGH,
             title: `Authorization Expired — ${property.name}`,
@@ -2849,6 +3229,7 @@ export class PropertyService implements ICronProvider {
             cuid: property.cuid,
             type: NotificationTypeEnum.PROPERTY,
             recipientType: RecipientTypeEnum.ANNOUNCEMENT,
+            required: true,
             targetRoles: [ROLES.SUPER_ADMIN],
             priority: NotificationPriorityEnum.MEDIUM,
             title: `Authorization Expiring — ${property.name}`,

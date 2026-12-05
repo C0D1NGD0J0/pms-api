@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { EmployeeDepartment } from '@interfaces/index';
+import { NOTIFICATION_CATEGORIES } from '@interfaces/notification.interface';
+
+import { shortUidString } from '../UtilsValidation';
 
 // User model fields that can be updated
 const userInfoSchema = z
@@ -13,7 +16,7 @@ const userInfoSchema = z
   });
 
 // profile model fields that can be updated
-const personalInfoSchema = z.object({
+export const personalInfoSchema = z.object({
   firstName: z.string().min(2).max(25).optional(),
   lastName: z.string().min(2).max(25).optional(),
   displayName: z.string().min(2).max(45).optional(),
@@ -31,26 +34,25 @@ const personalInfoSchema = z.object({
   headline: z.string().min(2).max(50).optional(),
 });
 
+// Channels + categories. Unknown keys (e.g. the retired system/messages/comments/
+// emailFrequency) are stripped. Role filtering and the "email or in-app must stay on"
+// rule are enforced in ProfileService against the saved values (updates are partial).
+const notificationSettingsSchema = z.object({
+  emailNotifications: z.boolean().optional(),
+  inAppNotifications: z.boolean().optional(),
+  smsNotifications: z.boolean().optional(),
+  pushNotifications: z.boolean().optional(),
+  ...Object.fromEntries(
+    NOTIFICATION_CATEGORIES.map((category) => [category, z.boolean().optional()])
+  ),
+} as Record<string, z.ZodOptional<z.ZodBoolean>>);
+
 const settingsSchema = z.object({
   lang: z.string().min(2).max(5).optional(), // e.g., 'en', 'fr'
   timeZone: z.string().optional(),
   theme: z.enum(['light', 'dark']).optional(),
-  loginType: z.enum(['otp', 'password']).optional(),
-  notifications: z
-    .object({
-      messages: z.boolean().optional(),
-      comments: z.boolean().optional(),
-      announcements: z.boolean().optional(),
-      maintenance: z.boolean().optional(),
-      payments: z.boolean().optional(),
-      system: z.boolean().optional(),
-      propertyUpdates: z.boolean().optional(),
-      emailNotifications: z.boolean().optional(),
-      inAppNotifications: z.boolean().optional(),
-      pushNotifications: z.boolean().optional(),
-      emailFrequency: z.enum(['immediate', 'daily']).optional(),
-    })
-    .optional(),
+  loginType: z.enum(['otp', 'password', 'passkey']).optional(),
+  notifications: notificationSettingsSchema.optional(),
   gdprSettings: z
     .object({
       dataRetentionPolicy: z.enum(['standard', 'extended', 'minimal']).optional(),
@@ -67,7 +69,8 @@ const profileMetaSchema = z.object({
 const employeeInfoSchema = z.object({
   jobTitle: z.string().min(2).max(100).optional(),
   department: z.nativeEnum(EmployeeDepartment).optional(),
-  reportsTo: z.string().min(2).max(100).optional(),
+  // The supervisor's user uid — resolved to the user server-side
+  reportsTo: shortUidString.optional(),
   employeeId: z.string().min(3).max(20).optional(),
   startDate: z.coerce.date().optional(),
   permissions: z.array(z.string()).optional(),
@@ -79,50 +82,9 @@ const vendorInfoSchema = z.object({
     .length(24, 'Vendor ID must be a valid MongoDB ObjectId')
     .regex(/^[0-9a-fA-F]{24}$/, 'Vendor ID must contain only hexadecimal characters')
     .optional(),
-  linkedVendorUid: z
-    .string()
-    .length(24, 'Linked vendor ID must be a valid MongoDB ObjectId')
-    .regex(/^[0-9a-fA-F]{24}$/, 'Linked vendor ID must contain only hexadecimal characters')
-    .optional(),
+  // vuid of the vendor organisation (team members only)
+  linkedVendorUid: shortUidString.optional(),
   isLinkedAccount: z.boolean().default(false),
-});
-
-const documentSchema = z.object({
-  id: z.string().optional(),
-  name: z.string().min(1, 'Document name is required'),
-  type: z.enum([
-    'passport',
-    'utility_bill',
-    'certification',
-    'drivers_license',
-    'employment_verification',
-    'other',
-  ]),
-  file: z
-    .custom<Express.Multer.File>(
-      (val) => {
-        if (!val) return true; // Optional field
-        return (
-          typeof val === 'object' &&
-          'fieldname' in val &&
-          'originalname' in val &&
-          'mimetype' in val &&
-          'size' in val
-        );
-      },
-      { message: 'Invalid file object' }
-    )
-    .optional(),
-  filename: z.string().optional(),
-  url: z.string().optional(),
-  key: z.string().optional(),
-  uploadedAt: z.coerce.date().optional(),
-  expiryDate: z.coerce.date().optional(),
-  status: z.enum(['valid', 'expiring', 'expired', 'uploaded']).default('uploaded'),
-});
-
-const documentsSchema = z.object({
-  items: z.array(documentSchema).default([]).optional(),
 });
 
 const tenantInfoSchema = z.object({
@@ -231,10 +193,7 @@ const tenantInfoSchema = z.object({
     })
     .optional(),
 
-  backgroundCheckStatus: z
-    .enum(['pending', 'approved', 'failed', 'not_required'])
-    .default('not_required')
-    .optional(),
+  backgroundCheckStatus: z.enum(['pending', 'approved', 'failed', 'not_required']).optional(),
 });
 
 const policiesSchema = z.object({
@@ -250,41 +209,6 @@ const policiesSchema = z.object({
     .optional(),
 });
 
-const notificationPreferencesSchema = z
-  .object({
-    messages: z.boolean().optional(),
-    comments: z.boolean().optional(),
-    announcements: z.boolean().optional(),
-    maintenance: z.boolean().optional(),
-    payments: z.boolean().optional(),
-    system: z.boolean().optional(),
-    propertyUpdates: z.boolean().optional(),
-    emailNotifications: z.boolean().optional(),
-    inAppNotifications: z.boolean().optional(),
-    emailFrequency: z.enum(['immediate', 'daily']).optional(),
-  })
-  .refine((data) => data.maintenance !== false, {
-    message: 'Maintenance notifications cannot be disabled',
-    path: ['maintenance'],
-  })
-  .refine((data) => data.payments !== false, {
-    message: 'Payment notifications cannot be disabled',
-    path: ['payments'],
-  })
-  .refine(
-    (data) => {
-      // If both channels are explicitly set, at least one must be true
-      if (data.emailNotifications === false && data.inAppNotifications === false) {
-        return false;
-      }
-      return true;
-    },
-    {
-      message: 'At least one notification channel (email or in-app) must be enabled',
-      path: ['inAppNotifications'],
-    }
-  );
-
 export const ProfileValidations = {
   updateUserInfo: userInfoSchema,
   updatePersonalInfo: personalInfoSchema,
@@ -294,14 +218,12 @@ export const ProfileValidations = {
   updateVendorInfo: vendorInfoSchema,
   updateTenantInfo: tenantInfoSchema,
   tenantInfo: tenantInfoSchema,
-  updateNotificationPreferences: notificationPreferencesSchema,
   profileUpdate: z
     .object({
       userInfo: userInfoSchema.optional(),
       personalInfo: personalInfoSchema.optional(),
       settings: settingsSchema.optional(),
       profileMeta: profileMetaSchema.optional(),
-      documents: documentsSchema.optional(),
       employeeInfo: employeeInfoSchema.optional(),
       vendorInfo: vendorInfoSchema.optional(),
       tenantInfo: tenantInfoSchema.optional(),

@@ -1,3 +1,4 @@
+import os from 'os';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
@@ -35,19 +36,18 @@ export const connectTestDatabase = async (): Promise<void> => {
     maxPoolSize: 10,
     minPoolSize: 2,
     directConnection: !USE_LOCAL_MONGO,
-  });
+    // The driver (7.x) loads `os` with a dynamic import(), which Jest's CommonJS sandbox
+    // rejects. The driver then sends empty client metadata and the server refuses every
+    // connection ("Missing required sub-document 'driver'"). Hand it `os` directly.
+    runtimeAdapters: { os },
+  } as mongoose.ConnectOptions);
 
-  // Flush all buffered syncIndexes() calls that fired at model-import time.
-  // Without this, those operations remain pending when tests start, clogging
-  // Mongoose's buffer and causing countDocuments() (unique-validator) to timeout.
+  // Build every model's indexes now that the connection is open, so unique-index validators
+  // (countDocuments) don't time out mid-test. Shares the app's single implementation, imported
+  // lazily so no-DB test runs never pull the model graph into their setup.
   try {
-    await Promise.all(
-      Object.values(mongoose.connection.models).map((model) =>
-        model.syncIndexes().catch((err: Error) => {
-          console.warn(`[testDatabase] syncIndexes failed for ${model.modelName}:`, err.message);
-        })
-      )
-    );
+    const { syncAllIndexes } = await import('@database/syncIndexes');
+    await syncAllIndexes();
   } catch {
     // Non-fatal — tests can still run even if a secondary index sync fails
   }

@@ -19,6 +19,7 @@ import { ServiceAreaService } from '@services/serviceArea/serviceArea.service';
 import { EmailTemplateController } from '@controllers/EmailTemplateController';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { OffboardingService } from '@services/offboarding/offboarding.service';
+import { EmailTemplateService } from '@services/emailTemplate/emailTemplate.service';
 import { UnitNumberingService } from '@services/unitNumbering/unitNumbering.service';
 import {
   EventsRegistryCache,
@@ -32,7 +33,6 @@ import {
   UserCache,
 } from '@caching/index';
 import {
-  PropertyMediaWorker,
   PropertyUnitWorker,
   InvitationWorker,
   ESignatureWorker,
@@ -47,7 +47,6 @@ import {
   PdfWorker,
 } from '@workers/index';
 import {
-  PropertyMediaQueue,
   PropertyUnitQueue,
   InvitationQueue,
   ESignatureQueue,
@@ -121,6 +120,7 @@ import {
   PaymentController,
   ExpenseController,
   ReportController,
+  SearchController,
   ClientController,
   VendorController,
   LeaseController,
@@ -182,6 +182,7 @@ import {
   VendorService,
   AICostService,
   ReportService,
+  SearchService,
   LeaseService,
   UserService,
   DSARService,
@@ -207,6 +208,7 @@ const ControllerResources = {
   inspectionController: asClass(InspectionController).scoped(),
   reportController: asClass(ReportController).scoped(),
   metricsController: asClass(MetricsController).scoped(),
+  searchController: asClass(SearchController).scoped(),
   propertyController: asClass(PropertyController).scoped(),
   guestPassController: asClass(GuestPassController).scoped(),
   invitationController: asClass(InvitationController).scoped(),
@@ -261,6 +263,7 @@ const ServiceResources = {
   clientService: asClass(ClientService).singleton(),
   vendorService: asClass(VendorService).singleton(),
   metricsService: asClass(MetricsService).singleton(),
+  searchService: asClass(SearchService).singleton(),
   expenseService: asClass(ExpenseService).singleton(),
   paymentService: asClass(PaymentService).singleton(),
   profileService: asClass(ProfileService).singleton(),
@@ -312,6 +315,7 @@ const ServiceResources = {
   maintenanceInvoiceService: asClass(MaintenanceInvoiceService).singleton(),
   subscriptionWebhookService: asClass(SubscriptionWebhookService).singleton(),
   offboardingService: asClass(OffboardingService).singleton(),
+  emailTemplateService: asClass(EmailTemplateService).singleton(),
 };
 
 const DAOResources = {
@@ -361,7 +365,6 @@ const WorkerResources = {
   eSignatureWorker: asClass(ESignatureWorker).singleton(),
   invitationWorker: asClass(InvitationWorker).singleton(),
   propertyUnitWorker: asClass(PropertyUnitWorker).singleton(),
-  propertyMediaWorker: asClass(PropertyMediaWorker).singleton(),
   reportWorker: asClass(ReportWorker).singleton(),
   paymentWorker: asClass(PaymentWorker).singleton(),
   userWorker: asClass(UserWorker).singleton(),
@@ -378,7 +381,6 @@ const QueuesResources = {
   eSignatureQueue: asClass(ESignatureQueue).singleton(),
   invitationQueue: asClass(InvitationQueue).singleton(),
   propertyUnitQueue: asClass(PropertyUnitQueue).singleton(),
-  propertyMediaQueue: asClass(PropertyMediaQueue).singleton(),
   reportQueue: asClass(ReportQueue).singleton(),
   paymentQueue: asClass(PaymentQueue).singleton(),
   userQueue: asClass(UserQueue).singleton(),

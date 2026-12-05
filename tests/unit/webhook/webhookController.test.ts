@@ -11,6 +11,7 @@ describe('WebhookController - Stripe Webhooks', () => {
   let mockStripeService: jest.Mocked<StripeService>;
   let mockSubscriptionService: jest.Mocked<SubscriptionService>;
   let mockPaymentService: any;
+  let mockPaymentWebhookService: any;
   let mockLeaseService: jest.Mocked<LeaseService>;
   let mockBoldSignService: jest.Mocked<BoldSignService>;
   let mockIdempotencyCache: jest.Mocked<IdempotencyCache>;
@@ -37,6 +38,16 @@ describe('WebhookController - Stripe Webhooks', () => {
       handleInvoiceUpcoming: jest.fn().mockResolvedValue(undefined),
       handlePayoutPaid: jest.fn().mockResolvedValue(undefined),
       handlePayoutFailed: jest.fn().mockResolvedValue(undefined),
+      handleChargeRefunded: jest.fn().mockResolvedValue(undefined),
+      handleDisputeWon: jest.fn().mockResolvedValue(undefined),
+      handleDisputeLost: jest.fn().mockResolvedValue(undefined),
+      handlePaymentIntentSucceeded: jest.fn().mockResolvedValue(undefined),
+      handlePaymentIntentFailed: jest.fn().mockResolvedValue(undefined),
+    };
+
+    mockPaymentWebhookService = {
+      handleDisputeUpdated: jest.fn().mockResolvedValue(undefined),
+      handleDisputeWarningClosed: jest.fn().mockResolvedValue(undefined),
     };
 
     mockLeaseService = {} as any;
@@ -59,6 +70,7 @@ describe('WebhookController - Stripe Webhooks', () => {
       leaseService: mockLeaseService,
       boldSignService: mockBoldSignService,
       paymentService: mockPaymentService,
+      paymentWebhookService: mockPaymentWebhookService,
       clientService: {} as any,
       idempotencyCache: mockIdempotencyCache,
       maintenanceInvoiceService: {} as any,
@@ -75,6 +87,96 @@ describe('WebhookController - Stripe Webhooks', () => {
       status: jest.fn().mockReturnThis(),
       json: jest.fn().mockReturnThis(),
     };
+  });
+
+  describe('handleStripeWebhook — dispute and refund routing', () => {
+    const sendEvent = async (event: Record<string, any>) => {
+      mockRequest.headers = { 'stripe-signature': 'test_signature' };
+      mockStripeService.verifyWebhookSignature.mockResolvedValue(event as any);
+      await webhookController.handleStripeWebhook(mockRequest as Request, mockResponse as Response);
+    };
+
+    it('routes charge.dispute.updated to handleDisputeUpdated', async () => {
+      const dispute = { id: 'dp_1', status: 'needs_response', charge: 'ch_1' };
+      await sendEvent({ id: 'evt_1', type: 'charge.dispute.updated', data: { object: dispute } });
+
+      expect(mockPaymentWebhookService.handleDisputeUpdated).toHaveBeenCalledWith('dp_1', dispute);
+      expect(mockResponse.status).toHaveBeenCalledWith(200);
+    });
+
+    it('routes a warning_closed dispute to handleDisputeWarningClosed', async () => {
+      const dispute = { id: 'dp_2', status: 'warning_closed', charge: 'ch_2' };
+      await sendEvent({ id: 'evt_2', type: 'charge.dispute.closed', data: { object: dispute } });
+
+      expect(mockPaymentWebhookService.handleDisputeWarningClosed).toHaveBeenCalledWith(
+        'dp_2',
+        dispute
+      );
+      expect(mockPaymentService.handleDisputeWon).not.toHaveBeenCalled();
+      expect(mockPaymentService.handleDisputeLost).not.toHaveBeenCalled();
+    });
+
+    it('passes previous_attributes to handleChargeRefunded', async () => {
+      const charge = { id: 'ch_3', amount_refunded: 700 };
+      await sendEvent({
+        id: 'evt_3',
+        type: 'charge.refunded',
+        data: { object: charge, previous_attributes: { amount_refunded: 500 } },
+      });
+
+      expect(mockPaymentService.handleChargeRefunded).toHaveBeenCalledWith('ch_3', {
+        ...charge,
+        previous_attributes: { amount_refunded: 500 },
+      });
+    });
+  });
+
+  describe('handleStripeWebhook — tenant PaymentIntent routing', () => {
+    const sendEvent = async (event: Record<string, any>) => {
+      mockRequest.headers = { 'stripe-signature': 'test_signature' };
+      mockStripeService.verifyWebhookSignature.mockResolvedValue(event as any);
+      await webhookController.handleStripeWebhook(mockRequest as Request, mockResponse as Response);
+    };
+
+    it('routes a succeeded tenant charge to handlePaymentIntentSucceeded', async () => {
+      const paymentIntent = { id: 'pi_1', metadata: { cuid: 'C1' } };
+      await sendEvent({
+        id: 'evt_pi_1',
+        type: 'payment_intent.succeeded',
+        data: { object: paymentIntent },
+      });
+
+      expect(mockPaymentService.handlePaymentIntentSucceeded).toHaveBeenCalledWith(paymentIntent);
+      expect(mockResponse.status).toHaveBeenCalledWith(200);
+    });
+
+    it('routes a failed tenant charge to handlePaymentIntentFailed', async () => {
+      const paymentIntent = { id: 'pi_2', metadata: { cuid: 'C1' } };
+      await sendEvent({
+        id: 'evt_pi_2',
+        type: 'payment_intent.payment_failed',
+        data: { object: paymentIntent },
+      });
+
+      expect(mockPaymentService.handlePaymentIntentFailed).toHaveBeenCalledWith(paymentIntent);
+    });
+
+    it.each([
+      ['a subscription PaymentIntent (no cuid)', {}],
+      [
+        'a card-checkout PaymentIntent (settled by checkout.session.completed)',
+        { cuid: 'C1', pytuid: 'P1' },
+      ],
+    ])('ignores %s', async (_label, metadata) => {
+      await sendEvent({
+        id: 'evt_pi_3',
+        type: 'payment_intent.succeeded',
+        data: { object: { id: 'pi_3', metadata } },
+      });
+
+      expect(mockPaymentService.handlePaymentIntentSucceeded).not.toHaveBeenCalled();
+      expect(mockResponse.status).toHaveBeenCalledWith(200);
+    });
   });
 
   describe('handleStripeWebhook', () => {
@@ -153,6 +255,41 @@ describe('WebhookController - Stripe Webhooks', () => {
         items: mockItems,
       });
       expect(mockResponse.status).toHaveBeenCalledWith(200);
+    });
+
+    it('reads the period from the subscription items (newer Stripe API versions)', async () => {
+      const mockItems = [
+        {
+          id: 'si_base',
+          price: { lookup_key: 'growth_monthly_price' },
+          quantity: 1,
+          current_period_start: 1700000000,
+          current_period_end: 1702592000,
+        },
+      ];
+      mockRequest.headers = { 'stripe-signature': 'test_signature' };
+      mockStripeService.verifyWebhookSignature.mockResolvedValue({
+        id: 'evt_items',
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_test123',
+            customer: 'cus_test123',
+            status: 'active',
+            items: { data: mockItems },
+          },
+        },
+      });
+      mockSubscriptionService.handleSubscriptionUpdated.mockResolvedValue({
+        success: true,
+        data: {} as any,
+      });
+
+      await webhookController.handleStripeWebhook(mockRequest as Request, mockResponse as Response);
+
+      expect(mockSubscriptionService.handleSubscriptionUpdated).toHaveBeenCalledWith(
+        expect.objectContaining({ currentPeriodStart: 1700000000, currentPeriodEnd: 1702592000 })
+      );
     });
 
     it('should handle customer.subscription.deleted event', async () => {
@@ -324,6 +461,70 @@ describe('WebhookController - Stripe Webhooks', () => {
         success: false,
         message: 'Invalid signature',
       });
+    });
+
+    it('does not claim or process an event whose signature fails', async () => {
+      mockRequest.headers = { 'stripe-signature': 't=1,v1=bad' };
+      (mockRequest as any).rawBody = Buffer.from(
+        JSON.stringify({ id: 'evt_1', type: 'invoice.paid' })
+      );
+      mockStripeService.verifyWebhookSignature.mockRejectedValue(new Error('No signatures found'));
+
+      await webhookController.handleStripeWebhook(mockRequest as Request, mockResponse as Response);
+
+      expect(mockResponse.status).toHaveBeenCalledWith(400);
+      expect(mockIdempotencyCache.claimWebhookEvent).not.toHaveBeenCalled();
+      expect(mockSubscriptionService.handleInvoicePaid).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('signature failures vs processing failures', () => {
+    beforeEach(() => {
+      mockRequest.headers = { 'stripe-signature': 't=1,v1=sig' };
+    });
+
+    it('returns 500 and releases the claim when processing a verified event throws', async () => {
+      mockStripeService.verifyWebhookSignature.mockResolvedValue({
+        id: 'evt_fail',
+        type: 'invoice.paid',
+        data: { object: { id: 'in_1' } },
+      } as any);
+      mockSubscriptionService.handleInvoicePaid.mockRejectedValue(new Error('db down'));
+
+      await webhookController.handleStripeWebhook(mockRequest as Request, mockResponse as Response);
+
+      expect(mockResponse.status).toHaveBeenCalledWith(500);
+      expect(mockIdempotencyCache.releaseWebhookClaim).toHaveBeenCalledWith('evt_fail');
+    });
+
+    it('returns 400 without claiming when a Connect signature fails', async () => {
+      mockStripeService.verifyWebhookSignature.mockRejectedValue(new Error('No signatures found'));
+
+      await webhookController.handleStripeConnectWebhook(
+        mockRequest as Request,
+        mockResponse as Response
+      );
+
+      expect(mockResponse.status).toHaveBeenCalledWith(400);
+      expect(mockIdempotencyCache.claimWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('returns 500 when processing a verified Connect event throws', async () => {
+      mockPaymentService.handleAccountUpdated = jest.fn().mockRejectedValue(new Error('db down'));
+      mockStripeService.verifyWebhookSignature.mockResolvedValue({
+        id: 'evt_acct',
+        type: 'account.updated',
+        account: 'acct_1',
+        data: { object: { id: 'acct_1' } },
+      } as any);
+
+      await webhookController.handleStripeConnectWebhook(
+        mockRequest as Request,
+        mockResponse as Response
+      );
+
+      expect(mockResponse.status).toHaveBeenCalledWith(500);
+      expect(mockIdempotencyCache.releaseWebhookClaim).toHaveBeenCalledWith('evt_acct');
     });
   });
 

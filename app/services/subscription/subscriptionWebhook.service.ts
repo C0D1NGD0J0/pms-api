@@ -3,9 +3,8 @@ import { Types } from 'mongoose';
 import { UserDAO } from '@dao/userDAO';
 import { ClientDAO } from '@dao/clientDAO';
 import { createLogger } from '@utils/index';
-import { MoneyUtils } from '@utils/money.utils';
 import { EmailQueue } from '@queues/email.queue';
-import { calcSeatCost } from '@utils/financial.utils';
+import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { BadRequestError } from '@shared/customErrors';
@@ -21,7 +20,11 @@ import {
   MailType,
 } from '@interfaces/index';
 
-import { subscriptionPlanConfig, SubscriptionPlanConfig } from './subscription_plans.config';
+import {
+  subscriptionPlanConfig,
+  SubscriptionPlanConfig,
+  overageFor,
+} from './subscription_plans.config';
 
 interface IConstructor {
   subscriptionPlanConfig: SubscriptionPlanConfig;
@@ -209,21 +212,32 @@ export class SubscriptionWebhookService {
 
     const updateData: Record<string, any> = {};
 
-    // Advance endDate when Stripe provides it (renewal cycle primary source; also present on first invoice)
-    if (rawInvoice.period_end) {
-      const newEndDate = new Date(rawInvoice.period_end * 1000);
-      // Only overwrite if newer than what we have, to avoid racing customer.subscription.updated
-      if (!subscription.endDate || subscription.endDate < newEndDate) {
-        updateData.endDate = newEndDate;
-      }
+    // The end of the period this invoice paid for. Not invoice.period_end: on a renewal invoice
+    // that's the end of the *previous* period (about when the invoice was created), so saving it
+    // left the subscription "ending" right away and the expiry cron switched it off again.
+    const paidPeriodEnd = this.getPaidPeriodEnd(rawInvoice);
+    // Only overwrite if newer than what we have, to avoid racing customer.subscription.updated
+    if (paidPeriodEnd && (!subscription.endDate || subscription.endDate < paidPeriodEnd)) {
+      updateData.endDate = paidPeriodEnd;
     }
+    const effectiveEndDate: Date | undefined = updateData.endDate ?? subscription.endDate;
 
     // Resilience: a successful payment is proof Stripe considers the subscription active.
     // Activate locally if customer.subscription.updated was missed (e.g. Railway sandbox sleep).
+    // Only while that paid period is still running — a replayed old invoice proves nothing about
+    // the current period (and would be expired again by the next cron run).
+    const paidPeriodIsCurrent = !effectiveEndDate || effectiveEndDate > new Date();
     if (subscription.status !== ISubscriptionStatus.ACTIVE) {
-      updateData.status = ISubscriptionStatus.ACTIVE;
-      if (!subscription.billing?.subscriberId) {
-        updateData['billing.subscriberId'] = stripeSubscriptionId;
+      if (paidPeriodIsCurrent) {
+        updateData.status = ISubscriptionStatus.ACTIVE;
+        if (!subscription.billing?.subscriberId) {
+          updateData['billing.subscriberId'] = stripeSubscriptionId;
+        }
+      } else {
+        this.log.warn(
+          { stripeSubscriptionId, invoiceId: rawInvoice.id, endDate: effectiveEndDate },
+          'invoice.paid: paid period already over — not reactivating'
+        );
       }
     }
 
@@ -312,7 +326,10 @@ export class SubscriptionWebhookService {
               const adminName =
                 adminUser.profile?.personalInfo?.firstName || adminUser.fullname || adminUser.email;
               const amount = rawInvoice.amount_paid
-                ? MoneyUtils.formatCurrency(rawInvoice.amount_paid, rawInvoice.currency || 'usd')
+                ? FinancialCalculator.formatCurrency(
+                    rawInvoice.amount_paid,
+                    rawInvoice.currency || 'usd'
+                  )
                 : undefined;
               const nextBillingDate = updateData.endDate
                 ? new Date(updateData.endDate).toLocaleDateString('en-US', {
@@ -359,6 +376,65 @@ export class SubscriptionWebhookService {
       invoiceId: rawInvoice.id,
       attemptCount: rawInvoice.attempt_count,
     });
+  }
+
+  /**
+   * Bills manual payment records over the plan quota for the period that just ended, then
+   * starts counting the new period. Runs only when Stripe's billing period actually advanced:
+   * customer.subscription.updated also fires for plan, seat and status changes, and those must
+   * not reset the counter. The reset is an atomic claim on the stored periodStart, so a
+   * retried or concurrent webhook can't bill or reset the same period twice.
+   */
+  private async closeManualRecordPeriod(
+    subscription: ISubscriptionDocument,
+    newPeriodStart: Date
+  ): Promise<void> {
+    const previousPeriod = await this.subscriptionDAO.update(
+      {
+        _id: subscription._id,
+        $or: [
+          { 'manualRecords.periodStart': null },
+          { 'manualRecords.periodStart': { $lt: newPeriodStart } },
+        ],
+      },
+      {
+        $set: {
+          'manualRecords.countThisPeriod': 0,
+          'manualRecords.periodStart': newPeriodStart,
+        },
+      },
+      { returnDocument: 'before' }
+    );
+    if (!previousPeriod) return; // same period — nothing to close
+
+    const quota = subscriptionPlanConfig.getManualRecordQuota(previousPeriod.planName);
+    const previousCount = previousPeriod.manualRecords?.countThisPeriod ?? 0;
+    const overageCount = overageFor(previousCount, quota);
+    if (overageCount === 0 || !previousPeriod.billing?.customerId) return;
+
+    const feeCents = subscriptionPlanConfig.getManualRecordOverageFeeCents();
+    const totalCents = overageCount * feeCents;
+
+    const result = await this.paymentGatewayService.createInvoiceItem(
+      IPaymentGatewayProvider.STRIPE,
+      {
+        customerId: previousPeriod.billing.customerId,
+        amountInCents: totalCents,
+        currency: 'usd',
+        description: `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ ${FinancialCalculator.formatCurrency(feeCents, 'USD')} each`,
+      }
+    );
+    if (!result.success) {
+      this.log.error(
+        { cuid: previousPeriod.cuid, overageCount, totalCents, message: result.message },
+        'Failed to create manual record overage invoice item'
+      );
+      return;
+    }
+    this.log.info(
+      { cuid: previousPeriod.cuid, overageCount, totalCents },
+      'Manual record overage invoice item created'
+    );
   }
 
   async handleSubscriptionUpdated(data: {
@@ -423,37 +499,7 @@ export class SubscriptionWebhookService {
       if (currentPeriodStart) {
         updateData.startDate = new Date(currentPeriodStart * 1000);
 
-        // Charge overage for manual payment records from the previous period
-        const quota = subscriptionPlanConfig.getManualRecordQuota(subscription.planName);
-        const previousCount = subscription.manualRecords?.countThisPeriod ?? 0;
-
-        if (previousCount > quota && subscription.billing?.customerId) {
-          const overageCount = previousCount - quota;
-          const feeCents = subscriptionPlanConfig.getManualRecordOverageFeeCents();
-          const totalCents = overageCount * feeCents;
-
-          try {
-            await this.paymentGatewayService.createInvoiceItem(IPaymentGatewayProvider.STRIPE, {
-              customerId: subscription.billing.customerId,
-              amountInCents: totalCents,
-              currency: 'usd',
-              description: `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ $${(feeCents / 100).toFixed(2)} each`,
-            });
-            this.log.info(
-              { cuid: subscription.cuid, overageCount, totalCents },
-              'Manual record overage invoice item created'
-            );
-          } catch (err) {
-            this.log.error(
-              { err, cuid: subscription.cuid },
-              'Failed to create manual record overage invoice item'
-            );
-          }
-        }
-
-        // Reset counter for new billing period
-        updateData['manualRecords.countThisPeriod'] = 0;
-        updateData['manualRecords.periodStart'] = new Date(currentPeriodStart * 1000);
+        await this.closeManualRecordPeriod(subscription, new Date(currentPeriodStart * 1000));
       }
 
       // Only advance endDate — never allow a stale webhook retry to roll it back
@@ -511,7 +557,7 @@ export class SubscriptionWebhookService {
         if (seatItem) {
           const newSeatQuantity = seatItem.quantity || 0;
           // Always recalculate with the ACTIVE plan's per-seat price
-          const newAdditionalCost = calcSeatCost(
+          const newAdditionalCost = FinancialCalculator.seatCost(
             newSeatQuantity,
             activeConfig.seatPricing.additionalSeatPriceCents
           );
@@ -636,7 +682,7 @@ export class SubscriptionWebhookService {
   async handleSubscriptionCanceled(data: {
     stripeSubscriptionId: string;
     canceledAt: number;
-  }): IPromiseReturnedData<ISubscriptionDocument> {
+  }): IPromiseReturnedData<ISubscriptionDocument | null> {
     const session = await this.subscriptionDAO.startSession();
 
     try {
@@ -650,10 +696,9 @@ export class SubscriptionWebhookService {
           cxtsession
         );
 
-        if (!subscription) {
-          this.log.error({ stripeSubscriptionId }, 'Subscription not found for cancellation');
-          throw new BadRequestError({ message: 'Subscription not found' });
-        }
+        // No local record (client removed, or the record now tracks a different Stripe
+        // subscription): there is nothing to cancel, and a retry can never succeed.
+        if (!subscription) return null;
 
         const updatedSubscription = await this.subscriptionDAO.update(
           { _id: subscription._id },
@@ -682,6 +727,14 @@ export class SubscriptionWebhookService {
 
         return updatedSubscription;
       });
+
+      if (!result) {
+        this.log.warn(
+          { stripeSubscriptionId: data.stripeSubscriptionId },
+          'No local subscription for canceled Stripe subscription — acknowledging without changes'
+        );
+        return { data: null, success: true, message: 'No local subscription to cancel' };
+      }
 
       await this.notifyAccountAdminViaSSE(result.cuid, {
         type: 'subscription_canceled',
@@ -804,24 +857,17 @@ export class SubscriptionWebhookService {
         timestamp: new Date().toISOString(),
       };
 
-      const sent = await this.sseService.sendToUser(
+      await this.sseService.sendToUser(
         accountAdminId,
         cuid,
         { ...notificationPayload, resource: 'subscription' },
         'resource-event'
       );
 
-      if (sent) {
-        this.log.info(
-          { cuid, accountAdminId, eventType: eventData.type },
-          'SSE notification sent to account admin'
-        );
-      } else {
-        this.log.debug(
-          { cuid, accountAdminId },
-          'Account admin not connected to SSE, cache invalidated'
-        );
-      }
+      this.log.info(
+        { cuid, accountAdminId, eventType: eventData.type },
+        'SSE notification published to account admin'
+      );
     } catch (error) {
       this.log.error({ error, cuid }, 'Error sending SSE notification to account admin');
       // Don't throw - notification failure shouldn't break webhook processing
@@ -833,7 +879,11 @@ export class SubscriptionWebhookService {
    */
   private async syncPayoutSchedule(cuid: string, newStatus: ISubscriptionStatus): Promise<void> {
     try {
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      // The client's own processor — vendor processors also carry the inviting client's cuid
+      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
+        cuid,
+        ownerType: 'client',
+      });
       if (!paymentProcessor?.accountId) return;
 
       if (
@@ -848,7 +898,7 @@ export class SubscriptionWebhookService {
           'manual'
         );
         await this.paymentProcessorDAO.update(
-          { cuid },
+          { _id: paymentProcessor._id },
           {
             $set: {
               payoutsPaused: true,
@@ -863,10 +913,10 @@ export class SubscriptionWebhookService {
           IPaymentGatewayProvider.STRIPE,
           paymentProcessor.accountId,
           'weekly',
-          'monday'
+          paymentProcessor.payoutWeeklyAnchor || 'monday'
         );
         await this.paymentProcessorDAO.update(
-          { cuid },
+          { _id: paymentProcessor._id },
           {
             $set: { payoutsPaused: false },
             $unset: { payoutsPausedReason: '', payoutsPausedAt: '' },
@@ -899,5 +949,18 @@ export class SubscriptionWebhookService {
     const rawSub = rawInvoice.subscription ?? rawInvoice.parent?.subscription_details?.subscription;
     if (!rawSub) return undefined;
     return typeof rawSub === 'string' ? rawSub : rawSub?.id;
+  }
+
+  /**
+   * End of the service period an invoice paid for: the latest `period.end` on its line items
+   * (e.g. Nov 23 → Dec 23 for a monthly renewal). Falls back to `period_end` only when the
+   * payload carries no lines.
+   */
+  private getPaidPeriodEnd(rawInvoice: any): Date | undefined {
+    const lineEnds: number[] = (rawInvoice.lines?.data ?? [])
+      .map((line: any) => line?.period?.end)
+      .filter((end: unknown): end is number => typeof end === 'number');
+    const end = lineEnds.length ? Math.max(...lineEnds) : rawInvoice.period_end;
+    return end ? new Date(end * 1000) : undefined;
   }
 }

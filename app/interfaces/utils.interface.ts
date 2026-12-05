@@ -24,12 +24,15 @@ export enum MailType {
   MAINTENANCE_REQUEST_CREATED = 'MAINTENANCE_REQUEST_CREATED',
   MAINTENANCE_CHARGE_CREATED = 'MAINTENANCE_CHARGE_CREATED',
   PAD_PRE_DEBIT_NOTIFICATION = 'PAD_PRE_DEBIT_NOTIFICATION',
+  PAYMENT_RETRIED_WITH_CARD = 'PAYMENT_RETRIED_WITH_CARD',
+  EMAIL_CHANGE_VERIFICATION = 'EMAIL_CHANGE_VERIFICATION',
   PAD_MANDATE_CONFIRMATION = 'PAD_MANDATE_CONFIRMATION',
   MAINTENANCE_VENDOR_PAID = 'MAINTENANCE_VENDOR_PAID',
   PAYMENT_REQUEST_CREATED = 'PAYMENT_REQUEST_CREATED',
   LEASE_PAYMENT_REMINDER = 'LEASE_PAYMENT_REMINDER',
   COMPANY_CLOSURE_VENDOR = 'COMPANY_CLOSURE_VENDOR',
   COMPANY_CLOSURE_TENANT = 'COMPANY_CLOSURE_TENANT',
+  DEPOSIT_REFUND_FAILED = 'DEPOSIT_REFUND_FAILED',
   COMPANY_CLOSURE_STAFF = 'COMPANY_CLOSURE_STAFF',
   COMPANY_CLOSURE_OWNER = 'COMPANY_CLOSURE_OWNER',
   SUBSCRIPTION_CANCELED = 'SUBSCRIPTION_CANCELED',
@@ -38,12 +41,15 @@ export enum MailType {
   INSPECTION_SUBMITTED = 'INSPECTION_SUBMITTED',
   INSPECTION_CANCELLED = 'INSPECTION_CANCELLED',
   SUBSCRIPTION_UPDATED = 'SUBSCRIPTION_UPDATED',
+  PAD_DEBIT_INITIATED = 'PAD_DEBIT_INITIATED',
   INVITATION_REMINDER = 'INVITATION_REMINDER',
   LEASE_ADMIN_UPDATED = 'LEASE_ADMIN_UPDATED',
   INSPECTION_APPROVED = 'INSPECTION_APPROVED',
   INSPECTION_REJECTED = 'INSPECTION_REJECTED',
+  EMAIL_CHANGE_NOTICE = 'EMAIL_CHANGE_NOTICE',
   ACCOUNT_ACTIVATION = 'ACCOUNT_ACTIVATION',
   LEASE_ENDING_SOON = 'LEASE_ENDING_SOON',
+  PAYMENT_REFUNDED = 'PAYMENT_REFUNDED',
   LEASE_TERMINATED = 'LEASE_TERMINATED',
   PAYMENT_RECEIPT = 'PAYMENT_RECEIPT',
   LEASE_ACTIVATED = 'LEASE_ACTIVATED',
@@ -64,7 +70,7 @@ export enum PermissionResource {
   NOTIFICATION = 'notification',
   MAINTENANCE = 'maintenance',
   INSPECTION = 'inspection',
-  GUEST_PASS = 'guest-pass',
+  GUEST_PASS = 'guest_pass', // must match the resource key in permissions.json
   INVITATION = 'invitation',
   PROPERTY = 'property',
   EXPENSE = 'expense',
@@ -219,7 +225,10 @@ export interface ResourceInfo {
     | 'maintenance'
     | 'payment-invoice'
     | 'guest-pass'
-    | 'inspection'; //name of the resource
+    | 'inspection'
+    | 'expense'
+    | 'payment'
+    | 'property-unit'; //name of the resource
   resourceType: 'image' | 'video' | 'document' | 'unknown'; //type of the file
   resourceId: string; //id of the resource
   roomIndex?: number; // room index for inspection room-targeted media
@@ -311,6 +320,16 @@ export interface IPermissionConfig {
   roles: Record<string, IRoleConfig>;
 }
 
+export type ISuccessReturnData<T = any> = {
+  errors?: [{ path: string; message: string }];
+  warnings?: Array<{ type: string; message: string; [key: string]: any }>;
+  routeToCard?: boolean;
+  success: boolean;
+  message?: string;
+  error?: string;
+  data: T;
+};
+
 export interface IRoleConfig {
   [resource: string]: string[] | Record<string, Record<string, string[]>> | undefined;
   departments?: Record<string, Record<string, string[]>>;
@@ -326,15 +345,6 @@ export interface IPaginateResult {
   perPage: number;
   total: number;
 }
-
-export type ISuccessReturnData<T = any> = {
-  errors?: [{ path: string; message: string }];
-  routeToCard?: boolean;
-  success: boolean;
-  message?: string;
-  error?: string;
-  data: T;
-};
 
 export interface UploadedFile {
   originalFileName?: string;
@@ -411,9 +421,13 @@ export interface IUploadFileInterface {
   url: string;
 }
 
+/**
+ * Upload jobs carry S3 results only. Files are uploaded by the process that received them
+ * (MediaUploadService.uploadFilesToS3) because the API and worker don't share a disk.
+ */
 export type UploadJobData = {
   resource: ResourceInfo;
-  files: ExtractedMediaFile[];
+  results: UploadResult[];
 };
 
 export type IPromiseReturnedData<T = object> = Promise<ISuccessReturnData<T>>;

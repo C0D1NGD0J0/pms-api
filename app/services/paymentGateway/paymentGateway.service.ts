@@ -6,20 +6,23 @@ import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import {
   IIdentityVerificationReport,
   ICreateIdentitySessionInput,
+  ICreateTenantChargeResponse,
   ICreateConnectAccountInput,
-  IFinalizeInvoiceResponse,
+  ICreateInstantPayoutInput,
   IIdentitySessionResponse,
+  ICreateTenantChargeInput,
   IConnectAccountResponse,
   IOnboardingLinkResponse,
   StripePaymentMethodType,
-  ICreateInvoiceResponse,
+  IInstantPayoutResponse,
   ICreateCustomerInput,
   ICreateCheckoutInput,
-  ICreateInvoiceInput,
+  ITenantChargeDetails,
   IPaymentProvider,
   IPaymentCustomer,
   ICheckoutSession,
   IPayoutSchedule,
+  IRefundParams,
 } from '@interfaces/paymentGateway.interface';
 
 interface IConstructor {
@@ -572,24 +575,47 @@ export class PaymentGatewayService {
     }
   }
 
-  async createInvoice(
+  async createInstantPayout(
     provider: IPaymentGatewayProvider,
-    input: ICreateInvoiceInput
-  ): IPromiseReturnedData<ICreateInvoiceResponse | null> {
+    accountId: string,
+    input: ICreateInstantPayoutInput
+  ): IPromiseReturnedData<IInstantPayoutResponse | null> {
     try {
       const providerInstance = this.getProvider(provider);
-      if (!('createInvoice' in providerInstance)) {
-        throw new Error(`Provider ${provider} does not support invoices`);
-      }
-
-      const result = await providerInstance.createInvoice(input);
-      return { success: true, data: result };
+      const payout = await providerInstance.createInstantPayout(accountId, input);
+      return { success: true, data: payout };
     } catch (error) {
-      this.log.error({ error, provider }, 'Error creating invoice');
+      this.log.error({ error, provider, accountId }, 'Error creating instant payout');
+      // Provider errors (e.g. card not eligible, daily limit reached) are shown to the landlord
       return {
         success: false,
         data: null,
-        message: error instanceof Error ? error.message : 'Failed to create invoice',
+        message:
+          error instanceof CustomError
+            ? error.message
+            : (error as Error)?.message || 'Failed to create instant payout',
+      };
+    }
+  }
+
+  async refundApplicationFee(
+    provider: IPaymentGatewayProvider,
+    applicationFeeId: string,
+    idempotencyKey: string
+  ): IPromiseReturnedData<null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      await providerInstance.refundApplicationFee(applicationFeeId, idempotencyKey);
+      return { success: true, data: null };
+    } catch (error) {
+      this.log.error({ error, provider, applicationFeeId }, 'Error refunding application fee');
+      return {
+        success: false,
+        data: null,
+        message:
+          error instanceof CustomError
+            ? error.message
+            : (error as Error)?.message || 'Failed to refund application fee',
       };
     }
   }
@@ -616,28 +642,6 @@ export class PaymentGatewayService {
     }
   }
 
-  async payInvoice(
-    provider: IPaymentGatewayProvider,
-    invoiceId: string,
-    opts?: { paymentMethod?: string; mandate?: string }
-  ): IPromiseReturnedData<null> {
-    try {
-      const providerInstance = this.getProvider(provider);
-      if (!('payInvoice' in providerInstance)) {
-        throw new Error(`Provider ${provider} does not support payInvoice`);
-      }
-      await providerInstance.payInvoice(invoiceId, opts);
-      return { success: true, data: null };
-    } catch (error) {
-      this.log.error({ error, provider }, 'Error paying invoice');
-      return {
-        success: false,
-        data: null,
-        message: error instanceof Error ? error.message : 'Failed to pay invoice',
-      };
-    }
-  }
-
   async updateCustomerDefaultPaymentMethod(
     provider: IPaymentGatewayProvider,
     customerId: string,
@@ -660,7 +664,7 @@ export class PaymentGatewayService {
   async updatePayoutSchedule(
     provider: IPaymentGatewayProvider,
     accountId: string,
-    interval: 'manual' | 'daily' | 'weekly' | 'monthly',
+    interval: 'manual' | 'weekly',
     weeklyAnchor?: string
   ): IPromiseReturnedData<null> {
     try {
@@ -695,55 +699,13 @@ export class PaymentGatewayService {
     }
   }
 
-  async finalizeInvoice(
-    provider: IPaymentGatewayProvider,
-    invoiceId: string
-  ): IPromiseReturnedData<IFinalizeInvoiceResponse | null> {
-    try {
-      const providerInstance = this.getProvider(provider);
-      if (!('finalizeInvoice' in providerInstance)) {
-        throw new Error(`Provider ${provider} does not support invoice finalization`);
-      }
-
-      const result = await providerInstance.finalizeInvoice!(invoiceId);
-      return { success: true, data: result };
-    } catch (error) {
-      this.log.error({ error, provider }, 'Error finalizing invoice');
-      return {
-        success: false,
-        data: null,
-        message: error instanceof Error ? error.message : 'Failed to finalize invoice',
-      };
-    }
-  }
-
-  async voidInvoice(
-    provider: IPaymentGatewayProvider,
-    invoiceId: string
-  ): IPromiseReturnedData<null> {
-    try {
-      const providerInstance = this.getProvider(provider);
-      if (!('voidInvoice' in providerInstance)) {
-        throw new Error(`Provider ${provider} does not support voidInvoice`);
-      }
-      await providerInstance.voidInvoice(invoiceId);
-      return { success: true, data: null };
-    } catch (error) {
-      this.log.error({ error, provider, invoiceId }, 'Error voiding invoice');
-      return {
-        success: false,
-        data: null,
-        message: error instanceof Error ? error.message : 'Failed to void invoice',
-      };
-    }
-  }
-
   async getInvoicePaymentDetails(
     provider: IPaymentGatewayProvider,
     invoiceId: string
   ): IPromiseReturnedData<
     | {
         chargeId?: string;
+        receiptUrl?: string;
         paymentIntentId?: string;
         lastPaymentError?: { message?: string; code?: string };
         paymentMethodType?: string;
@@ -760,6 +722,161 @@ export class PaymentGatewayService {
         success: false,
         data: undefined,
         message: error instanceof Error ? error.message : 'Failed to fetch invoice payment details',
+      };
+    }
+  }
+
+  async getInvoiceIdForPaymentIntent(
+    provider: IPaymentGatewayProvider,
+    paymentIntentId: string
+  ): IPromiseReturnedData<string | null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      if (!('getInvoiceIdForPaymentIntent' in providerInstance)) {
+        throw new Error(`Provider ${provider} does not implement getInvoiceIdForPaymentIntent`);
+      }
+      const invoiceId = await (providerInstance as any).getInvoiceIdForPaymentIntent(
+        paymentIntentId
+      );
+      return { success: true, data: invoiceId ?? null };
+    } catch (error) {
+      this.log.error({ error, provider, paymentIntentId }, 'Error resolving invoice for payment');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to resolve invoice for payment',
+      };
+    }
+  }
+
+  // ── Tenant charges ──────────────────────────────────────────────────────
+  // New tenant charges are PaymentIntents (`pi_…`). Records created before the
+  // switch still hold Stripe invoice ids (`in_…`), so pay/cancel/status dispatch
+  // on the id prefix and those settle through the invoice path as before.
+
+  private static isLegacyInvoiceId(chargeId: string): boolean {
+    return chargeId.startsWith('in_');
+  }
+
+  async createCharge(
+    provider: IPaymentGatewayProvider,
+    input: ICreateTenantChargeInput
+  ): IPromiseReturnedData<ICreateTenantChargeResponse | null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      const result = await providerInstance.createPaymentIntent(input);
+      return { success: true, data: result };
+    } catch (error) {
+      this.log.error({ error, provider }, 'Error creating tenant charge');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to create charge',
+      };
+    }
+  }
+
+  async payCharge(
+    provider: IPaymentGatewayProvider,
+    chargeId: string,
+    opts?: { paymentMethod?: string; mandate?: string }
+  ): IPromiseReturnedData<null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      if (PaymentGatewayService.isLegacyInvoiceId(chargeId)) {
+        await providerInstance.payInvoice(chargeId, opts);
+      } else {
+        await providerInstance.confirmPaymentIntent(chargeId, opts);
+      }
+      return { success: true, data: null };
+    } catch (error) {
+      this.log.error({ error, provider, chargeId }, 'Error paying tenant charge');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to pay charge',
+      };
+    }
+  }
+
+  async cancelCharge(
+    provider: IPaymentGatewayProvider,
+    chargeId: string
+  ): IPromiseReturnedData<null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      if (PaymentGatewayService.isLegacyInvoiceId(chargeId)) {
+        await providerInstance.voidInvoice(chargeId);
+      } else {
+        await providerInstance.cancelPaymentIntent(chargeId);
+      }
+      return { success: true, data: null };
+    } catch (error) {
+      this.log.error({ error, provider, chargeId }, 'Error canceling tenant charge');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to cancel charge',
+      };
+    }
+  }
+
+  async getChargeDetails(
+    provider: IPaymentGatewayProvider,
+    chargeId: string
+  ): IPromiseReturnedData<ITenantChargeDetails | null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      if (!PaymentGatewayService.isLegacyInvoiceId(chargeId)) {
+        return { success: true, data: await providerInstance.getPaymentIntentDetails(chargeId) };
+      }
+
+      const [invoice, paymentDetails] = await Promise.all([
+        providerInstance.getInvoice(chargeId),
+        providerInstance.getInvoicePaymentDetails(chargeId),
+      ]);
+      const paidAtSeconds = invoice?.status_transitions?.paid_at;
+      return {
+        success: true,
+        data: {
+          ...paymentDetails,
+          status: invoice?.status ?? null,
+          // Legacy invoices keep their hosted page as the receipt link.
+          receiptUrl: invoice?.hosted_invoice_url ?? paymentDetails.receiptUrl,
+          paidAt: paidAtSeconds ? new Date(paidAtSeconds * 1000) : undefined,
+        },
+      };
+    } catch (error) {
+      this.log.error({ error, provider, chargeId }, 'Error fetching tenant charge');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to fetch charge',
+      };
+    }
+  }
+
+  /**
+   * Expires a still-open checkout session so it can no longer be paid. Returns the session's
+   * status: 'expired' when it was open (or already expired), 'complete' when it was paid.
+   */
+  async expireCheckoutSession(
+    provider: IPaymentGatewayProvider,
+    sessionId: string
+  ): IPromiseReturnedData<{ status: string | null } | null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      if (!('expireCheckoutSession' in providerInstance)) {
+        throw new Error(`Provider ${provider} does not implement expireCheckoutSession`);
+      }
+      const result = await (providerInstance as any).expireCheckoutSession(sessionId);
+      return { success: true, data: result };
+    } catch (error) {
+      this.log.error({ error, provider, sessionId }, 'Error expiring checkout session');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to expire checkout session',
       };
     }
   }
@@ -782,11 +899,12 @@ export class PaymentGatewayService {
   async createTransferReversal(
     provider: IPaymentGatewayProvider,
     transferId: string,
-    amountInCents?: number
+    amountInCents?: number,
+    opts?: { metadata?: Record<string, string>; idempotencyKey?: string }
   ): IPromiseReturnedData<{ reversalId: string; amount: number } | null> {
     try {
       const providerInstance = this.getProvider(provider);
-      const result = await providerInstance.createTransferReversal(transferId, amountInCents);
+      const result = await providerInstance.createTransferReversal(transferId, amountInCents, opts);
       return { success: true, data: result };
     } catch (error) {
       this.log.error({ error, provider, transferId }, 'Error creating transfer reversal');
@@ -806,6 +924,7 @@ export class PaymentGatewayService {
       destination: string;
       sourceTransaction?: string;
       metadata?: Record<string, string>;
+      idempotencyKey?: string;
     }
   ): IPromiseReturnedData<{ transferId: string; amount: number } | null> {
     try {
@@ -821,6 +940,25 @@ export class PaymentGatewayService {
         success: false,
         data: null,
         message: error instanceof Error ? error.message : 'Failed to create transfer',
+      };
+    }
+  }
+
+  async getDisputeReversedAmount(
+    provider: IPaymentGatewayProvider,
+    transferId: string,
+    disputeId: string
+  ): IPromiseReturnedData<number | null> {
+    try {
+      const providerInstance = this.getProvider(provider);
+      const amount = await providerInstance.getDisputeReversedAmount(transferId, disputeId);
+      return { success: true, data: amount };
+    } catch (error) {
+      this.log.error({ error, provider, transferId, disputeId }, 'Error reading dispute reversals');
+      return {
+        success: false,
+        data: null,
+        message: error instanceof Error ? error.message : 'Failed to read transfer reversals',
       };
     }
   }
@@ -874,11 +1012,7 @@ export class PaymentGatewayService {
 
   async createRefund(
     provider: IPaymentGatewayProvider,
-    params: {
-      chargeId: string;
-      amountInCents?: number;
-      reason?: string;
-    }
+    params: IRefundParams
   ): IPromiseReturnedData<{
     refundId: string;
     status: string;

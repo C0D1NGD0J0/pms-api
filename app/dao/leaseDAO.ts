@@ -1,10 +1,10 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
-import { computeLeaseMonthlyFees } from '@utils/financial.utils';
 import { type QueryFilter, ClientSession, Model } from 'mongoose';
 import { calcPercentage, roundToDecimal } from '@utils/math.utils';
 import { paginateResult, createLogger, escapeRegExp } from '@utils/index';
+import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
 import {
   ListResultWithPagination,
   IPaginationQuery,
@@ -24,6 +24,8 @@ import { BaseDAO } from './baseDAO';
 import { ILeaseDAO } from './interfaces/leaseDAO.interface';
 import { IFindOptions } from './interfaces/baseDAO.interface';
 
+const SINGLE_ACTIVE_LEASE_DOCUMENT_TYPES = ['lease_agreement', 'signed_lease'];
+
 export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
   private readonly log: Logger;
 
@@ -34,7 +36,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
 
   async createLease(
     cuid: string,
-    data: ILeaseFormData,
+    data: Omit<ILeaseFormData, 'tenantInfo'>,
     session?: ClientSession
   ): Promise<ILeaseDocument> {
     try {
@@ -188,7 +190,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
           skip,
           limit,
           projection:
-            'luid leaseNumber status duration.startDate duration.endDate fees.rentAmount fees.currency fees.lateFeeDays fees.rentDueDay fees.acceptedPaymentMethod property.unitId property.managedBy tenantId signingMethod eSignature.status includeManagementFee petPolicy.allowed petPolicy.monthlyFee',
+            'luid leaseNumber status duration.startDate duration.endDate fees.rentAmount fees.currency fees.lateFeeDays fees.rentDueDay fees.acceptedPaymentMethod fees.processingFeePayer property.unitId property.managedBy tenantId signingMethod eSignature.status includeManagementFee petPolicy.allowed petPolicy.monthlyFee',
           populate: [
             {
               path: 'tenantId',
@@ -221,7 +223,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
         const unitNumber = leaseObj.property?.unitId?.unitNumber || null;
         const unitPuid = leaseObj.property?.unitId?.puid || null;
 
-        const { totalMonthlyRent } = computeLeaseMonthlyFees(leaseObj);
+        const { totalMonthlyRent } = FinancialCalculator.leaseMonthlyFees(leaseObj);
 
         return {
           luid: leaseObj.luid,
@@ -231,11 +233,13 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
           unitPuid,
           rentAmount: totalMonthlyRent,
           currency: leaseObj.fees?.currency ?? 'USD',
-          lateFeesGracePeriod: leaseObj.fees?.lateFeeDays ?? 3,
+          lateFeesGracePeriod: leaseObj.fees?.lateFeeDays || DEFAULT_LATE_FEE_GRACE_DAYS,
           rentDueDay: leaseObj.fees?.rentDueDay ?? 1,
           acceptedPaymentMethod: leaseObj.fees?.acceptedPaymentMethod ?? null,
+          processingFeePayer: leaseObj.fees?.processingFeePayer ?? 'landlord',
           startDate: leaseObj.duration?.startDate,
           endDate: leaseObj.duration?.endDate,
+          terminationDate: leaseObj.duration?.terminationDate ?? null,
           status: leaseObj.status,
           sentForSignature:
             leaseObj.signingMethod === 'electronic' && leaseObj.eSignature?.status === 'sent',
@@ -831,6 +835,29 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
   /**
    * Update lease with uploaded document information
    */
+  /** Turns upload results into lease.leaseDocuments entries. */
+  buildLeaseDocumentEntries(uploadResults: UploadResult[], userId: string) {
+    return uploadResults.map((upload) => {
+      // Derive mimeType from filename extension
+      const ext = upload.filename.split('.').pop()?.toLowerCase();
+      let mimeType = 'application/pdf'; // default
+      if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
+      else if (ext === 'png') mimeType = 'image/png';
+
+      return {
+        documentType: upload.documentType || 'lease_agreement',
+        status: 'active' as const,
+        filename: upload.filename,
+        url: upload.url,
+        key: upload.key,
+        mimeType,
+        size: upload.size,
+        uploadedBy: new Types.ObjectId(upload.actorId || userId),
+        uploadedAt: new Date(),
+      };
+    });
+  }
+
   async updateLeaseDocuments(
     leaseId: string,
     uploadResults: UploadResult[],
@@ -855,51 +882,38 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
       );
 
       // Process lease document uploads
-      const processedDocuments = uploadResults
-        .filter((upload) => {
-          if (existingKeys.has(upload.key)) {
-            this.log.warn('Skipping duplicate document (key already exists)', {
-              leaseId,
-              key: upload.key,
-            });
-            return false;
-          }
-          return true;
-        })
-        .map((upload) => {
-          // Derive mimeType from filename extension
-          const ext = upload.filename.split('.').pop()?.toLowerCase();
-          let mimeType = 'application/pdf'; // default
-          if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
-          else if (ext === 'png') mimeType = 'image/png';
-
-          return {
-            documentType: (upload as any).documentType || 'lease_agreement',
-            status: 'active',
-            filename: upload.filename,
-            url: upload.url,
+      const newUploads = uploadResults.filter((upload) => {
+        if (existingKeys.has(upload.key)) {
+          this.log.warn('Skipping duplicate document (key already exists)', {
+            leaseId,
             key: upload.key,
-            mimeType,
-            size: upload.size,
-            uploadedBy: new Types.ObjectId((upload as any).actorId || userId),
-            uploadedAt: new Date(),
-          };
-        });
+          });
+          return false;
+        }
+        return true;
+      });
+      const processedDocuments = this.buildLeaseDocumentEntries(newUploads, userId);
 
       if (processedDocuments.length === 0) {
         this.log.info('All documents already exist, skipping update', { leaseId });
         return lease;
       }
 
-      // Check if any of the new documents is a lease_agreement
-      const hasLeaseAgreement = processedDocuments.some(
-        (doc) => doc.documentType === 'lease_agreement'
-      );
+      // A lease holds one active agreement and one active signed copy: a new one of either
+      // type retires only the previous document of that same type
+      const replacedTypes = [
+        ...new Set(
+          processedDocuments
+            .map((doc) => doc.documentType)
+            .filter((type) => SINGLE_ACTIVE_LEASE_DOCUMENT_TYPES.includes(type))
+        ),
+      ];
+      const hasLeaseAgreement = replacedTypes.includes('lease_agreement');
 
-      // If uploading a lease_agreement, mark existing active lease_agreements as inactive
-      if (hasLeaseAgreement) {
-        this.log.info('Marking existing active lease_agreement documents as inactive', {
+      if (replacedTypes.length) {
+        this.log.info('Marking existing active lease documents as inactive', {
           leaseId,
+          replacedTypes,
         });
 
         await this.update(
@@ -912,7 +926,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
           {
             arrayFilters: [
               {
-                'elem.documentType': 'lease_agreement',
+                'elem.documentType': { $in: replacedTypes },
                 'elem.status': 'active',
               },
             ],
@@ -920,18 +934,17 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
         );
       }
 
-      // Now push the new documents
+      // Push the new documents and append (not overwrite) a modification
+      // entry — the schema requires name + action on every entry.
       const updateOperation: any = {
         $push: {
           leaseDocuments: { $each: processedDocuments },
-        },
-        $set: {
-          lastModifiedBy: [
-            {
-              userId: new Types.ObjectId(userId),
-              timestamp: new Date(),
-            },
-          ],
+          lastModifiedBy: {
+            userId: new Types.ObjectId(userId),
+            name: 'Document upload',
+            date: new Date(),
+            action: 'updated',
+          },
         },
       };
 
@@ -972,11 +985,9 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
         hasError: !!errorMessage,
       });
 
-      // leaseId could be either luid or _id, try to determine which
-      const query: Record<string, any> = Types.ObjectId.isValid(leaseId)
-        ? { _id: new Types.ObjectId(leaseId), deletedAt: null }
-        : { luid: leaseId, deletedAt: null };
-
+      // Internal only: callers pass the _id of a lease they already loaded (or the PDF/upload
+      // job's resourceId, which is the lease _id)
+      const query: Record<string, any> = { _id: new Types.ObjectId(leaseId), deletedAt: null };
       if (cuid) query.cuid = cuid;
 
       return await this.update(query, { $set: updateData });
@@ -1310,6 +1321,88 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
       );
     } catch (error: any) {
       this.log.error('Error deciding renewal request:', error);
+      throw error;
+    }
+  }
+
+  async revertRenewalRequestDecision(
+    cuid: string,
+    leaseId: string
+  ): Promise<ILeaseDocument | null> {
+    try {
+      this.log.info(`Reverting approved renewal request to pending for lease ${leaseId}`);
+
+      return await this.update(
+        {
+          _id: leaseId,
+          cuid,
+          'renewalRequest.status': 'approved',
+          deletedAt: null,
+        },
+        {
+          $set: { 'renewalRequest.status': 'pending' },
+          $unset: { 'renewalRequest.decision': '' },
+        },
+        { returnDocument: 'after' as const }
+      );
+    } catch (error: any) {
+      this.log.error('Error reverting renewal request decision:', error);
+      throw error;
+    }
+  }
+
+  async findOpenRenewalForLease(cuid: string, leaseId: string): Promise<ILeaseDocument | null> {
+    try {
+      return await this.findFirst({
+        previousLeaseId: new Types.ObjectId(leaseId),
+        cuid,
+        deletedAt: null,
+        status: {
+          $in: [
+            LeaseStatus.DRAFT_RENEWAL,
+            LeaseStatus.PENDING_SIGNATURE,
+            LeaseStatus.READY_FOR_SIGNATURE,
+            LeaseStatus.ACTIVE,
+          ],
+        },
+      });
+    } catch (error: any) {
+      this.log.error('Error finding open renewal for lease:', error);
+      throw error;
+    }
+  }
+
+  async getPendingRenewalRequests(cuid: string): Promise<ILeaseDocument[]> {
+    try {
+      this.log.info(`Getting pending renewal requests for client ${cuid}`);
+
+      const result = await this.list(
+        {
+          cuid,
+          'renewalRequest.status': 'pending',
+          deletedAt: null,
+        },
+        {
+          // Soonest expiry first — those are the requests about to be auto-rejected
+          sort: { 'duration.endDate': 1 },
+          populate: [
+            {
+              path: 'tenantId',
+              select: 'uid email',
+              populate: {
+                path: 'profile',
+                select: 'personalInfo.firstName personalInfo.lastName',
+              },
+            },
+            { path: 'property.id', select: 'pid name address.fullAddress' },
+            { path: 'property.unitId', select: 'unitNumber puid' },
+          ],
+        }
+      );
+
+      return result.items;
+    } catch (error: any) {
+      this.log.error('Error getting pending renewal requests:', error);
       throw error;
     }
   }

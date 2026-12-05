@@ -1,12 +1,12 @@
 import { Response } from 'express';
 import { t } from '@shared/languages';
-import { httpStatusCodes } from '@utils/index';
 import { PropertyService } from '@services/index';
 import { IUserRole } from '@shared/constants/roles.constants';
 import propertyFormMeta from '@shared/constants/fromStaticData.json';
+import { parseColumnMappingField, httpStatusCodes } from '@utils/index';
+import { ExtractedMediaFile, AppRequest } from '@interfaces/utils.interface';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { IPropertyFilterQuery, PropertyType } from '@interfaces/property.interface';
-import { ExtractedMediaFile, ResourceContext, AppRequest } from '@interfaces/utils.interface';
 
 interface IConstructor {
   mediaUploadService: MediaUploadService;
@@ -22,24 +22,34 @@ export class PropertyController {
     this.mediaUploadService = mediaUploadService;
   }
 
-  create = async (req: AppRequest, res: Response) => {
-    const newProperty = await this.propertyService.addProperty(req.context, req.body);
+  /**
+   * Copies each document's documentType from the form body onto its uploaded
+   * file (matched by the "documents[i]" field-name index) so it isn't saved as 'other'.
+   */
+  private applyDocumentTypesToUploads(req: AppRequest) {
+    if (!req.scannedFiles || !Array.isArray(req.body?.documents)) return;
 
-    const uploadResult = await this.mediaUploadService.handleFiles(req, {
-      primaryResourceId: newProperty.data.pid,
-      uploadedBy: req.context.currentuser!.sub,
-      resourceContext: ResourceContext.PROPERTY,
-    });
-
-    const response = uploadResult.hasFiles
-      ? {
-          ...newProperty,
-          fileUpload: uploadResult.message,
-          processedFiles: uploadResult.processedFiles,
+    const bodyDocs = req.body.documents;
+    for (const file of req.scannedFiles) {
+      const match = file.fieldName.match(/^documents\[(\d+)\]/);
+      if (match) {
+        const idx = parseInt(match[1], 10);
+        if (bodyDocs[idx]?.documentType) {
+          file.documentType = bodyDocs[idx].documentType;
         }
-      : newProperty;
+      }
+    }
+  }
 
-    res.status(httpStatusCodes.OK).json(response);
+  create = async (req: AppRequest, res: Response) => {
+    this.applyDocumentTypesToUploads(req);
+    // The service uploads the files and saves them with the property in the same write
+    const newProperty = await this.propertyService.addProperty(
+      req.context,
+      req.body,
+      req.scannedFiles
+    );
+    res.status(httpStatusCodes.OK).json(newProperty);
   };
 
   validateCsv = async (req: AppRequest, res: Response) => {
@@ -60,7 +70,7 @@ export class PropertyController {
       });
     }
     const csvFile: ExtractedMediaFile = req.scannedFiles[0];
-    const columnMapping = this.parseColumnMapping(req.body?.columnMapping);
+    const columnMapping = parseColumnMappingField(req.body?.columnMapping);
     const result = await this.propertyService.validateCsv(
       cuid,
       csvFile,
@@ -99,12 +109,13 @@ export class PropertyController {
       });
     }
     const csvFile: ExtractedMediaFile = req.scannedFiles[0];
-    const columnMapping = this.parseColumnMapping(req.body?.columnMapping);
+    const columnMapping = parseColumnMappingField(req.body?.columnMapping);
     const result = await this.propertyService.addPropertiesFromCsv(
       cuid,
       csvFile.path,
       currentuser.sub,
-      columnMapping
+      columnMapping,
+      currentuser.client.role
     );
     res.status(httpStatusCodes.OK).json(result);
   };
@@ -159,6 +170,19 @@ export class PropertyController {
     res.status(httpStatusCodes.OK).json(data);
   };
 
+  getPropertyCompliance = async (req: AppRequest, res: Response) => {
+    const { cuid, pid } = req.params;
+    const data = await this.propertyService.getPropertyCompliance(cuid, pid);
+    res.status(httpStatusCodes.OK).json(data);
+  };
+
+  getComplianceByState = async (req: AppRequest, res: Response) => {
+    const { cuid } = req.params;
+    const state = (req.query.state as string) || '';
+    const data = await this.propertyService.getComplianceByState(cuid, state);
+    res.status(httpStatusCodes.OK).json(data);
+  };
+
   getProperty = async (req: AppRequest, res: Response) => {
     const { cuid, pid } = req.params;
     const { currentuser } = req.context;
@@ -189,40 +213,14 @@ export class PropertyController {
       });
     }
 
-    // Enrich document files with documentType from the form body
-    if (req.scannedFiles && req.body?.documents) {
-      const bodyDocs = Array.isArray(req.body.documents) ? req.body.documents : [];
-      for (const file of req.scannedFiles) {
-        const match = file.fieldName.match(/^documents\[(\d+)\]/);
-        if (match) {
-          const idx = parseInt(match[1], 10);
-          if (bodyDocs[idx]?.documentType) {
-            file.documentType = bodyDocs[idx].documentType;
-          }
-        }
-      }
-    }
+    this.applyDocumentTypesToUploads(req);
 
+    // The service uploads the files only once the update passes its checks, and saves them in
+    // the same write: on the property for a direct update, in pendingChanges for a staff edit.
     const hardDelete = req.query['hard-delete'] === 'true';
-    const uploadResult = await this.mediaUploadService.handleFiles(req, {
-      primaryResourceId: pid,
-      uploadedBy: currentuser.sub,
-      resourceContext: ResourceContext.PROPERTY,
-      hardDelete,
-    });
-
-    const ctx = { cuid, pid, currentuser, hardDelete };
+    const ctx = { cuid, pid, currentuser, hardDelete, newFiles: req.scannedFiles };
     const result = await this.propertyService.updateClientProperty(ctx, req.body);
-
-    const response = uploadResult.hasFiles
-      ? {
-          ...result,
-          fileUpload: uploadResult.message,
-          processedFiles: uploadResult.processedFiles,
-        }
-      : result;
-
-    res.status(httpStatusCodes.OK).json(response);
+    res.status(httpStatusCodes.OK).json(result);
   };
 
   batchArchiveProperties = async (req: AppRequest, res: Response) => {
@@ -415,10 +413,7 @@ export class PropertyController {
   assignStaff = async (req: AppRequest, res: Response) => {
     const { cuid, pid } = req.params;
     const { currentuser } = req.context;
-    const result = await this.propertyService.assignStaff(
-      { cuid, pid, currentuser },
-      req.body.userId
-    );
+    const result = await this.propertyService.assignStaff({ cuid, pid, currentuser }, req.body.uid);
     res.status(httpStatusCodes.OK).json(result);
   };
 
@@ -427,7 +422,7 @@ export class PropertyController {
     const { currentuser } = req.context;
     const result = await this.propertyService.unassignStaff(
       { cuid, pid, currentuser },
-      req.body.userId
+      req.body.uid
     );
     res.status(httpStatusCodes.OK).json(result);
   };
@@ -520,18 +515,4 @@ export class PropertyController {
     );
     res.status(httpStatusCodes.OK).json(result);
   };
-
-  /** columnMapping arrives as a JSON string form field alongside the CSV file. */
-  private parseColumnMapping(raw: unknown): Record<string, string> | undefined {
-    if (typeof raw !== 'string' || !raw.trim()) return undefined;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, string>;
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  }
 }

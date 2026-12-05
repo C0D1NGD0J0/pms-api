@@ -1,6 +1,5 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
-import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { UserDAO } from '@dao/userDAO';
 import { LeaseDAO } from '@dao/leaseDAO';
@@ -8,31 +7,41 @@ import { ClientDAO } from '@dao/clientDAO';
 import { VendorDAO } from '@dao/vendorDAO';
 import { LeaseCache } from '@caching/index';
 import { PaymentDAO } from '@dao/paymentDAO';
+import { InvoiceDAO } from '@dao/invoiceDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { LeaseService } from '@services/lease';
+import { PipelineStage, Types } from 'mongoose';
 import { UserCache } from '@caching/user.cache';
 import { AuthCache } from '@caching/auth.cache';
 import { EmailQueue } from '@queues/email.queue';
 import { InspectionDAO } from '@dao/inspectionDAO';
+import { FinancialCalculator } from '@utils/financial';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { SSEService } from '@services/sse/sse.service';
-import { EventTypes } from '@interfaces/events.interface';
-import { LEASE_CONSTANTS, createLogger } from '@utils/index';
+import { IUserDocument } from '@interfaces/user.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { InvoiceStatus } from '@interfaces/invoice.interface';
 import { ROLE_GROUPS } from '@shared/constants/roles.constants';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
-import { PaymentRecordStatus } from '@interfaces/payments.interface';
 import { LeaseRenewalService } from '@services/lease/leaseRenewal.service';
 import { InspectionService } from '@services/inspection/inspection.service';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
 import { buildSystemRequestContext, getSystemBotUserId } from '@utils/systemBot';
+import { NotificationService } from '@services/notification/notification.service';
+import { LEASE_CONSTANTS, iterateInPages, createLogger, toId } from '@utils/index';
 import { InspectionStatus, InspectionType } from '@interfaces/inspection.interface';
-import { MaintenanceRequestStatus } from '@interfaces/maintenanceRequest.interface';
+import { InspectionApprovedPayload, EventTypes } from '@interfaces/events.interface';
+import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { IPromiseReturnedData, IRequestContext, MailType } from '@interfaces/utils.interface';
 import {
+  IMaintenanceRequestDocument,
+  MaintenanceRequestStatus,
+} from '@interfaces/maintenanceRequest.interface';
+import {
+  IRenewalRequestDecisionResult,
+  IPendingRenewalRequestItem,
   IVacateRequestDecision,
   IOffboardingStatus,
   ILeaseDocument,
@@ -46,6 +55,7 @@ export class OffboardingService {
   private readonly propertyDAO: PropertyDAO;
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly paymentDAO: PaymentDAO;
+  private readonly invoiceDAO: InvoiceDAO;
   private readonly leaseService: LeaseService;
   private readonly userCache?: UserCache;
   private readonly leaseCache?: LeaseCache;
@@ -57,6 +67,7 @@ export class OffboardingService {
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly maintenancePaymentService: MaintenancePaymentService;
   private readonly sseService: SSEService;
+  private readonly notificationService?: NotificationService;
   private readonly vendorDAO: VendorDAO;
   private readonly clientDAO: ClientDAO;
   private readonly emailQueue: EmailQueue;
@@ -67,6 +78,7 @@ export class OffboardingService {
     propertyDAO,
     propertyUnitDAO,
     paymentDAO,
+    invoiceDAO,
     userCache,
     leaseCache,
     authCache,
@@ -78,6 +90,7 @@ export class OffboardingService {
     maintenanceRequestDAO,
     maintenancePaymentService,
     sseService,
+    notificationService,
     vendorDAO,
     clientDAO,
     emailQueue,
@@ -87,6 +100,7 @@ export class OffboardingService {
     propertyDAO: PropertyDAO;
     propertyUnitDAO: PropertyUnitDAO;
     paymentDAO: PaymentDAO;
+    invoiceDAO: InvoiceDAO;
     userCache?: UserCache;
     leaseCache?: LeaseCache;
     authCache?: AuthCache;
@@ -98,6 +112,7 @@ export class OffboardingService {
     maintenanceRequestDAO: MaintenanceRequestDAO;
     maintenancePaymentService: MaintenancePaymentService;
     sseService: SSEService;
+    notificationService?: NotificationService;
     vendorDAO: VendorDAO;
     clientDAO: ClientDAO;
     emailQueue: EmailQueue;
@@ -108,6 +123,7 @@ export class OffboardingService {
     this.propertyDAO = propertyDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.paymentDAO = paymentDAO;
+    this.invoiceDAO = invoiceDAO;
     this.userCache = userCache;
     this.leaseCache = leaseCache;
     this.authCache = authCache;
@@ -119,11 +135,10 @@ export class OffboardingService {
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.maintenancePaymentService = maintenancePaymentService;
     this.sseService = sseService;
+    this.notificationService = notificationService;
     this.vendorDAO = vendorDAO;
     this.clientDAO = clientDAO;
     this.emailQueue = emailQueue;
-
-    this.setupEventListeners();
   }
 
   /**
@@ -131,7 +146,7 @@ export class OffboardingService {
    * LEASE_TERMINATED → auto-schedule move-out inspection
    * LEASE_EXPIRED (natural) → auto-schedule move-out inspection
    */
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.LEASE_TERMINATED, async (payload) => {
       this.log.info('Lease terminated — offboarding chain started', {
         leaseId: payload.leaseId,
@@ -143,7 +158,6 @@ export class OffboardingService {
       await this.autoScheduleMoveOutInspection(
         payload.cuid,
         payload.luid,
-        payload.terminatedBy,
         payload.moveOutDate || payload.terminationDate
       );
 
@@ -198,20 +212,16 @@ export class OffboardingService {
             luid: payload.luid,
             iuid: approvedInspection.iuid,
           });
-          // Re-emit INSPECTION_APPROVED to trigger the completion flow
-          this.emitterService.emit(EventTypes.INSPECTION_APPROVED, {
+          // Finalize directly — re-emitting INSPECTION_APPROVED would re-run every approval
+          // listener (tenant notification, metrics) for an approval that already happened.
+          await this.finalizeOffboardingOnInspectionApproval({
             iuid: approvedInspection.iuid,
             cuid: payload.cuid,
             leaseId: existingLease!._id.toString(),
             tenantId: existingLease!.tenantId.toString(),
           });
         } else {
-          await this.autoScheduleMoveOutInspection(
-            payload.cuid,
-            payload.luid,
-            'system',
-            new Date()
-          );
+          await this.autoScheduleMoveOutInspection(payload.cuid, payload.luid, new Date());
         }
 
         // Also close open service requests
@@ -227,142 +237,153 @@ export class OffboardingService {
       }
     });
 
-    this.emitterService.on(EventTypes.INSPECTION_APPROVED, async (payload) => {
-      try {
-        // Check if this is a move-out inspection tied to an expired/terminated lease
-        const inspection = await this.inspectionDAO.findFirst({
-          iuid: payload.iuid,
-          cuid: payload.cuid,
-          type: InspectionType.MOVE_OUT,
-          deletedAt: null,
-        });
-
-        if (!inspection) return;
-
-        const lease = await this.leaseDAO.findFirst({
-          _id: inspection.leaseId,
-          cuid: payload.cuid,
-          status: { $in: [LeaseStatus.ACTIVE, LeaseStatus.EXPIRED, LeaseStatus.TERMINATED] },
-          deletedAt: null,
-        });
-
-        if (!lease) return;
-
-        // For active leases, only proceed if within the grace period window.
-        // This allows the PM to finalize offboarding up to GRACE_PERIOD_DAYS (3)
-        // before the end date — e.g., PM approves move-out inspection at T-2 and
-        // the lease completes immediately instead of waiting for the expiry cron.
-        // The scheduling guard already limits move-out inspections to within 30 days
-        // of expiry, so approval at this stage is an explicit signal to complete.
-        if (lease.status === LeaseStatus.ACTIVE) {
-          const endDate = dayjs(lease.duration.endDate);
-          const graceCutoff = endDate.subtract(LEASE_CONSTANTS.GRACE_PERIOD_DAYS, 'days');
-          const isWithinGraceWindow = dayjs().isAfter(graceCutoff);
-          if (!isWithinGraceWindow) return;
-        }
-
-        const tenantId = lease.tenantId.toString();
-        const cuid = lease.cuid;
-
-        this.log.info('Move-out inspection approved — finalizing offboarding', {
-          tenantId,
-          cuid,
-          luid: lease.luid,
-          iuid: payload.iuid,
-        });
-
-        // 1. Mark lease as completed
-        const systemBotId = await getSystemBotUserId();
-        await this.leaseDAO.updateById(lease._id.toString(), {
-          status: 'completed',
-          completedAt: new Date(),
-          ...(systemBotId && {
-            $push: {
-              lastModifiedBy: {
-                action: 'completed',
-                userId: systemBotId,
-                name: 'System - Inspection Approved',
-                date: new Date(),
-              },
-            },
-          }),
-        });
-
-        // Invalidate lease + auth caches so tenant sees updated status immediately
-        await this.leaseCache?.invalidateLease(cuid, lease.luid);
-        await this.leaseCache?.invalidateLeaseLists(cuid);
-        await this.authCache?.invalidateCurrentUser(tenantId, cuid);
-
-        // 2. Release property unit / mark property vacant
-        if (lease.property?.unitId) {
-          await this.propertyUnitDAO.updateById(lease.property.unitId.toString(), {
-            status: PropertyUnitStatusEnum.AVAILABLE,
-            currentTenant: null,
-            currentLease: null,
-          });
-        } else if (lease.property?.id) {
-          await this.propertyDAO.updateById(lease.property.id.toString(), {
-            occupancyStatus: 'vacant',
-          });
-        }
-
-        // 3. Deactivate tenant — set read-only + isFormerTenant
-        const user = await this.userDAO.findFirst({
-          _id: new Types.ObjectId(tenantId),
-          'cuids.cuid': cuid,
-        });
-
-        if (user) {
-          await this.userDAO.update(
-            { _id: new Types.ObjectId(tenantId), 'cuids.cuid': cuid },
-            {
-              $set: {
-                'cuids.$.isConnected': false,
-                'cuids.$.pendingDeactivation': false,
-                'cuids.$.isFormerTenant': true,
-              },
-            }
-          );
-
-          // Invalidate cache so tenant immediately enters read-only mode
-          if (user.uid) {
-            await this.userCache?.invalidateUserDetail(cuid, user.uid);
-          }
-        }
-
-        // Notify tenant via SSE so the dashboard refreshes immediately
-        try {
-          await this.sseService.sendToUser(
-            tenantId,
-            cuid,
-            { resource: 'lease', action: 'lease-expired', resourceUId: lease.luid },
-            'resource-event'
-          );
-        } catch (sseErr) {
-          this.log.warn({ sseErr }, '[OffboardingService] SSE notify failed (non-fatal)');
-        }
-
-        this.log.info(
-          'Offboarding finalized — lease completed, unit released, tenant deactivated',
-          {
-            tenantId,
-            cuid,
-            luid: lease.luid,
-          }
-        );
-      } catch (error) {
-        this.log.error('Error finalizing offboarding on inspection approval', {
-          error,
-          payload,
-        });
-      }
-    });
+    this.emitterService.on(EventTypes.INSPECTION_APPROVED, (payload) =>
+      this.finalizeOffboardingOnInspectionApproval(payload)
+    );
   }
 
+  /**
+   * Completes offboarding once the lease's move-out inspection is approved: lease
+   * completed, unit released, tenant deactivated. Idempotent — completed leases are skipped.
+   */
+  private async finalizeOffboardingOnInspectionApproval(
+    payload: InspectionApprovedPayload
+  ): Promise<void> {
+    try {
+      // Check if this is a move-out inspection tied to an expired/terminated lease
+      const inspection = await this.inspectionDAO.findFirst({
+        iuid: payload.iuid,
+        cuid: payload.cuid,
+        type: InspectionType.MOVE_OUT,
+        deletedAt: null,
+      });
+
+      if (!inspection) return;
+
+      const lease = await this.leaseDAO.findFirst({
+        _id: inspection.leaseId,
+        cuid: payload.cuid,
+        status: { $in: [LeaseStatus.ACTIVE, LeaseStatus.EXPIRED, LeaseStatus.TERMINATED] },
+        deletedAt: null,
+      });
+
+      if (!lease) return;
+
+      // For active leases, only proceed if within the grace period window.
+      // This allows the PM to finalize offboarding up to GRACE_PERIOD_DAYS (3)
+      // before the end date — e.g., PM approves move-out inspection at T-2 and
+      // the lease completes immediately instead of waiting for the expiry cron.
+      // The scheduling guard already limits move-out inspections to within 30 days
+      // of expiry, so approval at this stage is an explicit signal to complete.
+      if (lease.status === LeaseStatus.ACTIVE) {
+        const endDate = dayjs(lease.duration.endDate);
+        const graceCutoff = endDate.subtract(LEASE_CONSTANTS.GRACE_PERIOD_DAYS, 'days');
+        const isWithinGraceWindow = dayjs().isAfter(graceCutoff);
+        if (!isWithinGraceWindow) return;
+      }
+
+      const tenantId = lease.tenantId.toString();
+      const cuid = lease.cuid;
+
+      this.log.info('Move-out inspection approved — finalizing offboarding', {
+        tenantId,
+        cuid,
+        luid: lease.luid,
+        iuid: payload.iuid,
+      });
+
+      // 1. Mark lease as completed
+      const systemBotId = await getSystemBotUserId();
+      await this.leaseDAO.updateById(lease._id.toString(), {
+        status: 'completed',
+        completedAt: new Date(),
+        ...(systemBotId && {
+          $push: {
+            lastModifiedBy: {
+              action: 'completed',
+              userId: systemBotId,
+              name: 'System - Inspection Approved',
+              date: new Date(),
+            },
+          },
+        }),
+      });
+
+      // Invalidate lease + auth caches so tenant sees updated status immediately
+      await this.leaseCache?.invalidateLease(cuid, lease.luid);
+      await this.leaseCache?.invalidateLeaseLists(cuid);
+      await this.authCache?.invalidateCurrentUser(tenantId, cuid);
+
+      // 2. Release property unit / mark property vacant
+      if (lease.property?.unitId) {
+        await this.propertyUnitDAO.updateById(lease.property.unitId.toString(), {
+          status: PropertyUnitStatusEnum.AVAILABLE,
+          currentTenant: null,
+          currentLease: null,
+        });
+      } else if (lease.property?.id) {
+        await this.propertyDAO.updateById(lease.property.id.toString(), {
+          occupancyStatus: 'vacant',
+        });
+      }
+
+      // 3. Deactivate tenant — set read-only + isFormerTenant
+      const user = await this.userDAO.findFirst({
+        _id: new Types.ObjectId(tenantId),
+        'cuids.cuid': cuid,
+      });
+
+      if (user) {
+        await this.userDAO.update(
+          { _id: new Types.ObjectId(tenantId), 'cuids.cuid': cuid },
+          {
+            $set: {
+              'cuids.$.isConnected': false,
+              'cuids.$.pendingDeactivation': false,
+              'cuids.$.isFormerTenant': true,
+            },
+          }
+        );
+
+        // Invalidate cache so tenant immediately enters read-only mode
+        if (user.uid) {
+          await this.userCache?.invalidateUserDetail(cuid, user.uid);
+        }
+      }
+
+      // Notify tenant via SSE so the dashboard refreshes immediately
+      try {
+        await this.sseService.sendToUser(
+          tenantId,
+          cuid,
+          { resource: 'lease', action: 'lease-expired', resourceUId: lease.luid },
+          'resource-event'
+        );
+      } catch (sseErr) {
+        this.log.warn({ sseErr }, '[OffboardingService] SSE notify failed (non-fatal)');
+      }
+
+      this.log.info('Offboarding finalized — lease completed, unit released, tenant deactivated', {
+        tenantId,
+        cuid,
+        luid: lease.luid,
+      });
+    } catch (error) {
+      this.log.error('Error finalizing offboarding on inspection approval', {
+        error,
+        payload,
+      });
+    }
+  }
+
+  /**
+   * Schedules the move-out inspection for a lease that has ended. It is created on behalf of
+   * the property's manager (falling back to the lease creator) — the same actor
+   * InspectionService.checkUpcomingLeaseExpirations uses — who becomes the inspector.
+   */
   private async autoScheduleMoveOutInspection(
     cuid: string,
     luid: string,
-    userId: string,
     scheduledDate: Date
   ): Promise<void> {
     try {
@@ -372,9 +393,11 @@ export class OffboardingService {
         return;
       }
 
+      // Cancelled move-outs don't count — scheduleInspection's duplicate guard ignores them too
       const existing = await this.inspectionDAO.findFirst({
         leaseId: lease._id,
         type: InspectionType.MOVE_OUT,
+        status: { $ne: InspectionStatus.CANCELLED },
         cuid,
         deletedAt: null,
       });
@@ -383,7 +406,14 @@ export class OffboardingService {
         return;
       }
 
-      await this.inspectionService.scheduleInspection(cuid, userId, {
+      const property = await this.propertyDAO.findFirst({ _id: lease.property.id, cuid });
+      const actorId = toId(property?.managedBy) || toId(lease.createdBy);
+      if (!actorId) {
+        this.log.warn({ luid, cuid }, 'No property manager or lease creator to schedule move-out');
+        return;
+      }
+
+      await this.inspectionService.scheduleInspection(cuid, actorId, {
         leaseId: luid,
         type: InspectionType.MOVE_OUT,
         scheduledDate,
@@ -400,8 +430,9 @@ export class OffboardingService {
    * Close all open (non-completed, non-cancelled) service requests tied to a
    * tenant + property when their lease expires or is terminated.
    *
-   * For billable SRs with an approved invoice, an auto-charge is attempted first
-   * so the PM doesn't lose revenue. All remaining open SRs are then bulk-cancelled.
+   * SRs with an approved invoice or an existing maintenance charge are left open for
+   * completion (billable approved work is auto-charged first so the PM doesn't lose
+   * revenue). All remaining open SRs are bulk-cancelled.
    */
   private async closeOpenServiceRequests(
     cuid: string,
@@ -425,10 +456,12 @@ export class OffboardingService {
         filter.propertyUnitId = new Types.ObjectId(unitId);
       }
 
-      const openRequests = await this.maintenanceRequestDAO.list(filter, {
+      const items: IMaintenanceRequestDocument[] = [];
+      for await (const sr of iterateInPages(this.maintenanceRequestDAO, filter, {
         populate: [{ path: 'invoiceId', select: 'status amountInCents' }],
-      });
-      const items = openRequests.items || [];
+      })) {
+        items.push(sr);
+      }
 
       if (items.length === 0) {
         this.log.info('No open service requests to close', { cuid, tenantId });
@@ -441,28 +474,48 @@ export class OffboardingService {
         mrCount: items.length,
       });
 
-      // For billable SRs with approved invoices, ensure charges exist
+      // SRs with approved work (approved invoice) or money already attached (a non-cancelled
+      // maintenance charge/payout) stay open for completion — cancelling them would orphan
+      // paid or payable charges. Billable approved work is charged first so the PM doesn't
+      // lose revenue; the charge is recorded by the system bot (chargeForMaintenance needs a
+      // real user ObjectId, not 'system').
+      const chargedMruids = await this.findMruidsWithMaintenanceCharges(
+        cuid,
+        items.map((sr: any) => sr.mruid)
+      );
+      const systemBotId = await getSystemBotUserId();
+      const keptOpenSrIds = new Set<string>();
       for (const sr of items) {
         const invoice = sr.invoice ?? (sr as any).invoiceId;
-        if (
-          sr.isBillable &&
-          invoice?.status === InvoiceStatus.APPROVED &&
-          invoice.amountInCents > 0
-        ) {
-          try {
-            await this.maintenancePaymentService.chargeForMaintenance(cuid, 'system', {
+        const hasApprovedInvoice = invoice?.status === InvoiceStatus.APPROVED;
+        if (hasApprovedInvoice || chargedMruids.has(sr.mruid)) {
+          keptOpenSrIds.add(sr._id.toString());
+        }
+
+        if (sr.isBillable && hasApprovedInvoice && invoice.amountInCents > 0) {
+          if (!systemBotId) {
+            this.log.error('System bot user missing — cannot auto-charge SR; leaving it open', {
               mruid: sr.mruid,
-              tenantId,
-              amount: invoice.amountInCents,
-              description: `Auto-charge for service request ${sr.mruid} on lease expiry`,
             });
+            continue;
+          }
+          try {
+            await this.maintenancePaymentService.chargeForMaintenance(
+              cuid,
+              systemBotId.toString(),
+              {
+                mruid: sr.mruid,
+                tenantId,
+                amount: invoice.amountInCents,
+                description: `Auto-charge for service request ${sr.mruid} on lease expiry`,
+              }
+            );
             this.log.info('Auto-charged billable SR on lease expiry', {
               mruid: sr.mruid,
               amount: invoice.amountInCents,
             });
           } catch (chargeError: any) {
-            // Charge may already exist (idempotency) — log and continue
-            this.log.warn('Could not auto-charge SR (may already be charged)', {
+            this.log.warn('Could not auto-charge SR — leaving it open for the PM', {
               mruid: sr.mruid,
               error: chargeError.message,
             });
@@ -470,23 +523,27 @@ export class OffboardingService {
         }
       }
 
-      // Bulk cancel all open SRs
-      const srIds = items.map((sr: any) => sr._id);
-      await this.maintenanceRequestDAO.updateMany(
-        { _id: { $in: srIds } },
-        {
-          $set: {
-            status: MaintenanceRequestStatus.CANCELLED,
-            completedAt: new Date(),
-          },
-        }
-      );
+      // Bulk cancel the open SRs that have no approved work or money attached
+      const srIds = items
+        .filter((sr: any) => !keptOpenSrIds.has(sr._id.toString()))
+        .map((sr: any) => sr._id);
+      if (srIds.length > 0) {
+        await this.maintenanceRequestDAO.updateMany(
+          { _id: { $in: srIds } },
+          {
+            $set: {
+              status: MaintenanceRequestStatus.CANCELLED,
+              completedAt: new Date(),
+            },
+          }
+        );
+      }
 
       this.log.info('Open service requests auto-cancelled on lease expiry', {
         cuid,
         tenantId,
-        count: items.length,
-        mruids: items.map((sr) => sr.mruid),
+        count: srIds.length,
+        leftOpenForCompletion: keptOpenSrIds.size,
       });
     } catch (error) {
       this.log.error('Error closing open service requests on lease expiry', {
@@ -495,6 +552,29 @@ export class OffboardingService {
         tenantId,
       });
     }
+  }
+
+  private async findMruidsWithMaintenanceCharges(
+    cuid: string,
+    mruids: string[]
+  ): Promise<Set<string>> {
+    if (mruids.length === 0) return new Set();
+    const chargedMruids = new Set<string>();
+    const charges = iterateInPages(
+      this.paymentDAO,
+      {
+        cuid,
+        maintenanceRequestUid: { $in: mruids },
+        paymentType: PaymentRecordType.MAINTENANCE,
+        status: { $ne: PaymentRecordStatus.CANCELLED },
+        deletedAt: null,
+      },
+      { projection: 'maintenanceRequestUid' }
+    );
+    for await (const charge of charges) {
+      if (charge.maintenanceRequestUid) chargedMruids.add(charge.maintenanceRequestUid);
+    }
+    return chargedMruids;
   }
 
   /**
@@ -697,8 +777,8 @@ export class OffboardingService {
       success: true,
       data: updatedLease,
       message: decision.approved
-        ? t('common.success.updated', { resource: 'Vacate request' })
-        : t('common.success.updated', { resource: 'Vacate request' }),
+        ? t('common.success.approved', { resource: 'Vacate request' })
+        : t('common.success.rejected', { resource: 'Vacate request' }),
     };
   }
 
@@ -749,9 +829,19 @@ export class OffboardingService {
       deletedAt: null,
     });
 
+    // The deposit record (security + pet, possibly on an earlier lease in the renewal chain)
+    // is the source of truth; 'refunded' only once the refund actually went through.
+    const depositPayment = await this.inspectionService.findLeaseDepositPayment(cuid, lease);
+    const depositAmount =
+      depositPayment?.baseAmount ??
+      (lease.fees.securityDeposit || 0) + (lease.petPolicy?.deposit || 0);
+
     let depositRefundStatus: IOffboardingStatus['depositRefundStatus'] = 'not_applicable';
-    if (lease.fees.securityDeposit > 0) {
-      depositRefundStatus = inspection?.refundInfo?.isRefunded ? 'refunded' : 'pending';
+    if (depositAmount > 0) {
+      const isRefunded =
+        depositPayment?.status === PaymentRecordStatus.REFUNDED ||
+        inspection?.refundInfo?.isRefunded === true;
+      depositRefundStatus = isRefunded ? 'refunded' : 'pending';
     }
 
     // Check if any open payments remain — paymentsCancelled is only true when no pending/overdue/processing charges exist
@@ -774,7 +864,7 @@ export class OffboardingService {
       inspectionStatus: inspection?.status || null,
       inspectionScheduledDate: inspection?.scheduledDate,
       depositRefundStatus,
-      depositAmount: lease.fees.securityDeposit,
+      depositAmount,
     };
 
     return {
@@ -906,6 +996,22 @@ export class OffboardingService {
       renewalTermMonths: data.requestedTermMonths,
     });
 
+    await this.invalidateLeaseCaches(cuid, lease.luid);
+    await this.publishRenewalRequestEvent(cuid, lease.luid, 'renewal-requested');
+    await this.notificationService?.notifyLeaseLifecycleEvent({
+      eventType: 'renewal_requested',
+      lease: this.buildLifecycleLease(lease),
+      recipients: {
+        propertyManager: lease.property?.managedBy?.toString(),
+        createdBy: lease.createdBy?.toString(),
+      },
+      metadata: {
+        luid: lease.luid,
+        requestedTermMonths: data.requestedTermMonths,
+        actionRequired: true,
+      },
+    });
+
     this.log.info('Renewal request submitted', { luid, cuid, tenantId: currentUser.sub });
 
     return {
@@ -917,14 +1023,16 @@ export class OffboardingService {
 
   /**
    * PM approves or rejects a renewal request.
-   * If approved, creates a draft renewal lease via LeaseRenewalService.
+   * Approval claims the request first (so two managers cannot both create drafts), then creates
+   * the draft renewal — or reuses one that already exists. If draft creation fails the request
+   * goes back to 'pending' so it is never stranded as approved without a renewal.
    */
   async decideRenewalRequest(
     cuid: string,
     luid: string,
     decision: { approved: boolean; rejectionReason?: string },
     ctx: IRequestContext
-  ): IPromiseReturnedData<ILeaseDocument> {
+  ): IPromiseReturnedData<IRenewalRequestDecisionResult> {
     const currentUser = ctx.currentuser!;
 
     const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
@@ -941,24 +1049,26 @@ export class OffboardingService {
       });
     }
 
-    // Compute renewal dates upfront (needed for overlap check and draft creation)
+    const leaseId = lease._id.toString();
     const endDate = dayjs(lease.duration.endDate);
     const renewalTermMonths = lease.renewalRequest.requestedTermMonths || 12;
     const proposedStartDate = endDate.add(1, 'day').toDate();
     const proposedEndDate = dayjs(proposedStartDate).add(renewalTermMonths, 'month').toDate();
 
-    if (decision.approved) {
-      // Re-check overlap guard before approval (a new lease may have been created since submission)
-      const propertyId = lease.property.id.toString();
-      const unitId = lease.property.unitId?.toString();
+    // A renewal the PM already drafted satisfies the request — approve against it
+    const existingRenewal = decision.approved
+      ? await this.leaseDAO.findOpenRenewalForLease(cuid, leaseId)
+      : null;
 
+    if (decision.approved && !existingRenewal) {
+      // Re-check overlap guard before approval (a new lease may have been created since submission)
       const overlaps = await this.leaseDAO.checkOverlappingLeases(
         cuid,
-        propertyId,
-        unitId,
+        lease.property.id.toString(),
+        lease.property.unitId?.toString(),
         proposedStartDate,
         proposedEndDate,
-        lease._id.toString()
+        leaseId
       );
 
       if (overlaps.length > 0) {
@@ -968,8 +1078,8 @@ export class OffboardingService {
       }
     }
 
-    // Record the decision first (safe to retry if draft creation fails later)
-    const updatedLease = await this.leaseDAO.decideRenewalRequest(cuid, lease._id.toString(), {
+    // Conditional on status 'pending', so a concurrent decision by another PM returns null
+    const updatedLease = await this.leaseDAO.decideRenewalRequest(cuid, leaseId, {
       approved: decision.approved,
       decidedBy: currentUser.sub,
       rejectionReason: decision.rejectionReason,
@@ -981,21 +1091,77 @@ export class OffboardingService {
       });
     }
 
-    if (decision.approved) {
-      // Create draft renewal lease after decision is recorded
-      await this.leaseRenewalService.createDraftLeaseRenewal(
+    let renewalLuid: string | null = existingRenewal?.luid ?? null;
+
+    if (decision.approved && !existingRenewal) {
+      try {
+        const draftResult = await this.leaseRenewalService.createDraftLeaseRenewal(
+          cuid,
+          luid,
+          {
+            duration: {
+              startDate: proposedStartDate,
+              endDate: proposedEndDate,
+              moveInDate: proposedStartDate,
+            },
+          } as any,
+          ctx
+        );
+        renewalLuid = draftResult.data?.luid ?? null;
+      } catch (error) {
+        const reverted = await this.leaseDAO.revertRenewalRequestDecision(cuid, leaseId);
+        if (!reverted) {
+          this.log.error('Failed to revert renewal request after draft creation failed', {
+            luid,
+            cuid,
+          });
+        }
+        // unique_renewal_per_lease: a renewal that isn't open (e.g. cancelled) still holds the slot
+        if ((error as { code?: number })?.code === 11000) {
+          throw new BadRequestError({ message: t('lease.errors.renewalAlreadyExists') });
+        }
+        throw error;
+      }
+    }
+
+    const tenantId = toId(lease.tenantId);
+
+    this.emitterService.emit(
+      decision.approved
+        ? EventTypes.LEASE_RENEWAL_REQUEST_APPROVED
+        : EventTypes.LEASE_RENEWAL_REQUEST_REJECTED,
+      {
+        leaseId,
+        luid: lease.luid,
         cuid,
+        tenantId,
+        decidedBy: currentUser.sub,
+        approved: decision.approved,
+        rejectionReason: decision.approved ? undefined : decision.rejectionReason,
+        renewalLuid: renewalLuid ?? undefined,
+      }
+    );
+
+    await this.invalidateLeaseCaches(cuid, lease.luid);
+    await this.publishRenewalRequestEvent(cuid, lease.luid, 'renewal-decided', tenantId);
+    await this.notificationService?.notifyLeaseLifecycleEvent({
+      eventType: decision.approved ? 'renewal_approved' : 'renewal_rejected',
+      lease: this.buildLifecycleLease(lease),
+      recipients: { tenant: true },
+      metadata: {
+        luid: lease.luid,
+        renewalLuid: renewalLuid ?? undefined,
+        rejectionReason: decision.approved ? undefined : decision.rejectionReason,
+      },
+    });
+
+    if (decision.approved) {
+      this.log.info('Renewal request approved', {
         luid,
-        {
-          duration: {
-            startDate: proposedStartDate,
-            endDate: proposedEndDate,
-            moveInDate: proposedStartDate,
-          },
-        } as any,
-        ctx
-      );
-      this.log.info('Renewal request approved — draft renewal lease created', { luid, cuid });
+        cuid,
+        renewalLuid,
+        reusedExistingRenewal: !!existingRenewal,
+      });
     } else {
       this.log.info('Renewal request rejected', {
         luid,
@@ -1006,9 +1172,101 @@ export class OffboardingService {
 
     return {
       success: true,
-      data: updatedLease,
-      message: t('common.success.updated', { resource: 'Renewal request' }),
+      data: { lease: updatedLease, renewalLuid },
+      message: decision.approved
+        ? t('common.success.approved', { resource: 'Renewal request' })
+        : t('common.success.rejected', { resource: 'Renewal request' }),
     };
+  }
+
+  /**
+   * Get pending renewal requests for a PM's dashboard, soonest lease end first.
+   */
+  async getPendingRenewalRequests(
+    cuid: string
+  ): IPromiseReturnedData<IPendingRenewalRequestItem[]> {
+    const leases = await this.leaseDAO.getPendingRenewalRequests(cuid);
+
+    const items: IPendingRenewalRequestItem[] = leases.map((lease) => {
+      const tenant = lease.tenantId as any;
+      const personalInfo = tenant?.profile?.personalInfo;
+      const property = lease.property?.id as any;
+      const unit = lease.property?.unitId as any;
+      const fullName = [personalInfo?.firstName, personalInfo?.lastName].filter(Boolean).join(' ');
+
+      return {
+        luid: lease.luid,
+        leaseNumber: lease.leaseNumber,
+        tenant: {
+          uid: tenant?.uid,
+          email: tenant?.email,
+          fullName: fullName || tenant?.email || '',
+        },
+        property: {
+          pid: property?.pid,
+          name: property?.name,
+          address: property?.address?.fullAddress ?? this.getLeaseAddress(lease),
+          unitNumber: unit?.unitNumber ?? lease.property?.unitNumber,
+          puid: unit?.puid,
+        },
+        requestedTermMonths: lease.renewalRequest?.requestedTermMonths,
+        message: lease.renewalRequest?.message,
+        submittedAt: lease.renewalRequest!.submittedAt,
+        holdUntil: lease.renewalRequest?.holdUntil,
+        currentEndDate: lease.duration.endDate,
+      };
+    });
+
+    return {
+      success: true,
+      data: items,
+      message: t('common.success.retrieved', { resource: 'Renewal requests' }),
+    };
+  }
+
+  private getLeaseAddress(lease: ILeaseDocument): string {
+    const address = lease.property?.address;
+    return (typeof address === 'string' ? address : address?.fullAddress) || 'Property';
+  }
+
+  private buildLifecycleLease(lease: ILeaseDocument) {
+    return {
+      luid: lease.luid,
+      leaseNumber: lease.leaseNumber,
+      cuid: lease.cuid,
+      tenantId: toId(lease.tenantId),
+      propertyAddress: this.getLeaseAddress(lease),
+      endDate: lease.duration.endDate,
+    };
+  }
+
+  private async invalidateLeaseCaches(cuid: string, luid: string): Promise<void> {
+    try {
+      await this.leaseCache?.invalidateLease(cuid, luid);
+      await this.leaseCache?.invalidateLeaseLists(cuid);
+    } catch (error) {
+      this.log.warn({ error, luid }, '[OffboardingService] Lease cache invalidation failed');
+    }
+  }
+
+  /** Managers refetch their renewal queue; the tenant (on decision) refetches their lease */
+  private async publishRenewalRequestEvent(
+    cuid: string,
+    luid: string,
+    action: 'renewal-requested' | 'renewal-decided',
+    tenantUserId?: string
+  ): Promise<void> {
+    const event = { resource: 'lease' as const, action, resourceUId: luid };
+    try {
+      await this.sseService.broadcastToClient(cuid, event, 'resource-event', undefined, [
+        ...ROLE_GROUPS.MANAGEMENT_ROLES,
+      ]);
+      if (tenantUserId) {
+        await this.sseService.sendToUser(tenantUserId, cuid, event, 'resource-event');
+      }
+    } catch (sseErr) {
+      this.log.warn({ sseErr }, '[OffboardingService] SSE notify failed (non-fatal)');
+    }
   }
 
   /**
@@ -1059,14 +1317,15 @@ export class OffboardingService {
     }
 
     // --- 1. Bulk terminate all active leases ---
-    const activeLeases = await this.leaseDAO.list({
-      cuid,
-      status: LeaseStatus.ACTIVE,
-      deletedAt: null,
-    });
+    // Every step pages through all matches — list() alone stops at its default page size
+    const activeLeases = iterateInPages(
+      this.leaseDAO,
+      { cuid, status: LeaseStatus.ACTIVE, deletedAt: null },
+      { projection: 'luid' }
+    );
 
     const leaseResults = { succeeded: 0, failed: 0 };
-    for (const lease of activeLeases.items || []) {
+    for await (const lease of activeLeases) {
       try {
         await this.leaseService.terminateLease(
           cuid,
@@ -1090,15 +1349,22 @@ export class OffboardingService {
     this.log.info({ cuid, ...leaseResults }, 'Account closure — lease termination batch complete');
 
     // --- 2. Disconnect all staff/admin users ---
-    const staffUsers = await this.userDAO.list({
-      cuids: {
-        $elemMatch: { cuid, isConnected: true, roles: { $in: ROLE_GROUPS.EMPLOYEE_ROLES } },
+    const staffUsers: IUserDocument[] = [];
+    for await (const user of iterateInPages(
+      this.userDAO,
+      {
+        cuids: {
+          $elemMatch: { cuid, isConnected: true, roles: { $in: ROLE_GROUPS.EMPLOYEE_ROLES } },
+        },
+        deletedAt: null,
       },
-      deletedAt: null,
-    });
+      { projection: '_id uid email' }
+    )) {
+      staffUsers.push(user);
+    }
 
     let staffDisconnected = 0;
-    for (const user of staffUsers.items || []) {
+    for (const user of staffUsers) {
       try {
         if (user._id.toString() === currentUser.sub) continue;
 
@@ -1121,17 +1387,15 @@ export class OffboardingService {
     }
 
     // --- 3. Disconnect all vendors ---
-    const vendors = await this.vendorDAO.getClientVendors(cuid);
-    const vendorsDisconnected = (vendors.items || []).length;
-    for (const vendor of vendors.items || []) {
-      try {
-        await this.vendorDAO.disconnectClient(vendor._id.toString(), cuid);
-      } catch (err: any) {
-        this.log.warn(
-          { vendorId: vendor._id, error: err.message },
-          'Vendor disconnection failed during closure'
-        );
-      }
+    const vendors = await this.vendorDAO.getAllClientVendors(cuid, {
+      projection:
+        'connectedClients.cuid connectedClients.primaryAccountHolderUserId contactPerson.email',
+    });
+    const vendorsDisconnected = vendors.length;
+    try {
+      await this.vendorDAO.disconnectAllFromClient(cuid);
+    } catch (err: any) {
+      this.log.warn({ cuid, error: err.message }, 'Vendor disconnection failed during closure');
     }
 
     // --- 4. Suspend the client ---
@@ -1149,7 +1413,7 @@ export class OffboardingService {
     );
 
     // --- 5. Send closure emails ---
-    for (const user of staffUsers.items || []) {
+    for (const user of staffUsers) {
       if (user.email && user._id.toString() !== currentUser.sub) {
         this.emailQueue.addToEmailQueue('companyClosure-staff', {
           to: user.email,
@@ -1161,9 +1425,27 @@ export class OffboardingService {
       }
     }
 
-    for (const vendor of vendors.items || []) {
-      const connectedClient = (vendor as any).connectedClients?.find((c: any) => c.cuid === cuid);
-      const vendorEmail = connectedClient?.primaryAccountHolderEmail || (vendor as any).email;
+    // Vendors carry no login email of their own — it lives on the primary account holder's user
+    const accountHolderIds = vendors
+      .map((vendor) => vendor.connectedClients?.find((c) => c.cuid === cuid))
+      .map((connection) => connection?.primaryAccountHolderUserId)
+      .filter((id): id is Types.ObjectId => !!id);
+    const accountHolderEmails = new Map<string, string>();
+    if (accountHolderIds.length > 0) {
+      const { items: holders } = await this.userDAO.list(
+        { _id: { $in: accountHolderIds } },
+        { projection: '_id email', limit: accountHolderIds.length }
+      );
+      for (const holder of holders) {
+        if (holder.email) accountHolderEmails.set(holder._id.toString(), holder.email);
+      }
+    }
+
+    for (const vendor of vendors) {
+      const connectedClient = vendor.connectedClients?.find((c) => c.cuid === cuid);
+      const holderId = connectedClient?.primaryAccountHolderUserId?.toString();
+      const vendorEmail =
+        (holderId && accountHolderEmails.get(holderId)) || vendor.contactPerson?.email;
       if (vendorEmail) {
         this.emailQueue.addToEmailQueue('companyClosure-vendor', {
           to: vendorEmail,
@@ -1176,15 +1458,19 @@ export class OffboardingService {
     }
 
     // --- 6. Send tenant closure emails ---
-    const tenantUsers = await this.userDAO.list({
-      cuids: { $elemMatch: { cuid, roles: { $in: ['tenant'] }, isConnected: true } },
-      deletedAt: null,
-    });
-
-    for (const tenant of tenantUsers.items || []) {
-      if ((tenant as any).email) {
+    let tenantsNotified = 0;
+    for await (const tenant of iterateInPages(
+      this.userDAO,
+      {
+        cuids: { $elemMatch: { cuid, roles: { $in: ['tenant'] }, isConnected: true } },
+        deletedAt: null,
+      },
+      { projection: '_id email' }
+    )) {
+      tenantsNotified++;
+      if (tenant.email) {
         this.emailQueue.addToEmailQueue('companyClosure-tenant', {
-          to: (tenant as any).email,
+          to: tenant.email,
           requestId: ctx.requestId,
           emailType: MailType.COMPANY_CLOSURE_TENANT,
           subject: `${companyName} — Account Closure Notice`,
@@ -1217,8 +1503,6 @@ export class OffboardingService {
 
     this.log.info({ cuid }, 'Account closure completed');
 
-    const tenantsNotified = (tenantUsers.items || []).length;
-
     return {
       success: true,
       data: {
@@ -1229,8 +1513,10 @@ export class OffboardingService {
   }
 
   /**
-   * Pre-flight check before account closure — returns financial warnings/blockers.
+   * Pre-flight check before account closure — returns financial warnings.
    * The frontend should call this before showing the closure confirmation modal.
+   * Closure is never blocked: every finding is advisory, so `canProceed` is always true.
+   * It is kept in the response so a future blocker can flip it without changing the contract.
    */
   async closurePreflightCheck(cuid: string): IPromiseReturnedData<{
     canProceed: boolean;
@@ -1239,76 +1525,65 @@ export class OffboardingService {
     const warnings: Array<{ type: string; message: string; count: number; totalCents: number }> =
       [];
 
-    // 1. Outstanding rent / payment balances — query each status separately
-    const [pendingPayments, overduePayments, processingPayments] = await Promise.all([
-      this.paymentDAO.findByCuid(cuid, { status: PaymentRecordStatus.PENDING }, { limit: 1000 }),
-      this.paymentDAO.findByCuid(cuid, { status: PaymentRecordStatus.OVERDUE }, { limit: 1000 }),
-      this.paymentDAO.findByCuid(cuid, { status: PaymentRecordStatus.PROCESSING }, { limit: 1000 }),
+    // Count and total in the database so every record is included, not just one list page
+    const [outstandingPayments, unpaidInvoices, heldDeposits] = await Promise.all([
+      // 1. Outstanding rent / payment balances (vendor expense records excluded, as in findByCuid)
+      this.countAndSum(
+        this.paymentDAO,
+        {
+          cuid,
+          deletedAt: null,
+          vendorId: { $exists: false },
+          status: {
+            $in: [
+              PaymentRecordStatus.PENDING,
+              PaymentRecordStatus.OVERDUE,
+              PaymentRecordStatus.PROCESSING,
+            ],
+          },
+        },
+        '$baseAmount'
+      ),
+      // 2. Approved vendor invoices that have not been paid out
+      this.countAndSum(
+        this.invoiceDAO,
+        {
+          cuid,
+          status: InvoiceStatus.APPROVED,
+          vendorPayoutStatus: { $ne: 'paid' },
+          isDeleted: { $ne: true },
+        },
+        '$amountInCents'
+      ),
+      // 3. Security deposits held on active leases
+      this.countAndSum(
+        this.leaseDAO,
+        { cuid, status: LeaseStatus.ACTIVE, 'fees.securityDeposit': { $gt: 0 }, deletedAt: null },
+        '$fees.securityDeposit'
+      ),
     ]);
 
-    const outstandingPayments = [
-      ...(pendingPayments?.items ?? []),
-      ...(overduePayments?.items ?? []),
-      ...(processingPayments?.items ?? []),
-    ];
-
-    if (outstandingPayments.length > 0) {
-      const totalCents = outstandingPayments.reduce(
-        (sum: number, p: any) => sum + (p.baseAmount ?? 0),
-        0
-      );
+    if (outstandingPayments.count > 0) {
       warnings.push({
         type: 'outstanding_payments',
-        message: `${outstandingPayments.length} outstanding payment(s) totaling ${(totalCents / 100).toFixed(2)}. These will be cancelled.`,
-        count: outstandingPayments.length,
-        totalCents,
+        message: `${outstandingPayments.count} outstanding payment(s) totaling ${FinancialCalculator.centsToDisplay(outstandingPayments.totalCents)}. These will be cancelled.`,
+        ...outstandingPayments,
       });
     }
 
-    // 2. Unpaid vendor invoices (approved but not yet paid out)
-    const unpaidInvoiceResult = await this.maintenanceRequestDAO.listWithDetails(
-      {
-        cuid,
-        'invoice.status': InvoiceStatus.APPROVED,
-        'invoice.vendorPaidAt': { $exists: false },
-        deletedAt: null,
-      },
-      { limit: 1000 }
-    );
-    const unpaidInvoices = unpaidInvoiceResult?.items ?? [];
-
-    if (unpaidInvoices.length > 0) {
-      const totalCents = unpaidInvoices.reduce(
-        (sum: number, mr: any) => sum + (mr.invoice?.amountInCents ?? 0),
-        0
-      );
+    if (unpaidInvoices.count > 0) {
       warnings.push({
         type: 'unpaid_vendor_invoices',
-        message: `${unpaidInvoices.length} approved vendor invoice(s) totaling ${(totalCents / 100).toFixed(2)} have not been paid out. Vendors will be disconnected without payment.`,
-        count: unpaidInvoices.length,
-        totalCents,
+        message: `${unpaidInvoices.count} approved vendor invoice(s) totaling ${FinancialCalculator.centsToDisplay(unpaidInvoices.totalCents)} have not been paid out. Vendors will be disconnected without payment.`,
+        ...unpaidInvoices,
       });
     }
 
-    // 3. Security deposits held (active leases with deposits)
-    const activeLeasesResult = await this.leaseDAO.list({
-      cuid,
-      status: LeaseStatus.ACTIVE,
-      'fees.securityDeposit': { $gt: 0 },
-      deletedAt: null,
-    });
-    const activeLeasesWithDeposits = activeLeasesResult?.items ?? [];
-
-    if (activeLeasesWithDeposits.length > 0) {
-      const totalCents = activeLeasesWithDeposits.reduce(
-        (sum: number, l: any) => sum + (l.fees?.securityDeposit ?? 0),
-        0
-      );
+    if (heldDeposits.count > 0) {
       warnings.push({
         type: 'security_deposits',
-        message: `${activeLeasesWithDeposits.length} active lease(s) hold security deposits totaling ${(totalCents / 100).toFixed(2)}. Deposits will need to be refunded after move-out inspections.`,
-        count: activeLeasesWithDeposits.length,
-        totalCents,
+        message: `${heldDeposits.count} active lease(s) hold security deposits totaling ${FinancialCalculator.centsToDisplay(heldDeposits.totalCents)}. Deposits will need to be refunded after move-out inspections.`,
+        ...heldDeposits,
       });
     }
 
@@ -1336,6 +1611,24 @@ export class OffboardingService {
       },
       message: 'Pre-flight check complete',
     };
+  }
+
+  private async countAndSum(
+    dao: { aggregate(pipeline: PipelineStage[]): Promise<unknown[]> },
+    match: Record<string, unknown>,
+    amountField: string
+  ): Promise<{ count: number; totalCents: number }> {
+    const [totals] = (await dao.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          totalCents: { $sum: { $ifNull: [amountField, 0] } },
+        },
+      },
+    ])) as Array<{ count: number; totalCents: number }>;
+    return { count: totals?.count ?? 0, totalCents: totals?.totalCents ?? 0 };
   }
 
   /**

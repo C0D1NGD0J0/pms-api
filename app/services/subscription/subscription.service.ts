@@ -7,17 +7,16 @@ import { ClientSession } from 'mongodb';
 import { ClientDAO } from '@dao/clientDAO';
 import { Subscription } from '@models/index';
 import { PropertyDAO } from '@dao/propertyDAO';
-import { MoneyUtils } from '@utils/money.utils';
 import { EmailQueue } from '@queues/email.queue';
-import { createLogger, msToDays } from '@utils/index';
 import { SSEService } from '@services/sse/sse.service';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
+import { FinancialCalculator } from '@utils/financial';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SubscriptionCache, AuthCache } from '@caching/index';
+import { calcDaysRemaining, createLogger } from '@utils/index';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { PaymentGatewayService } from '@services/paymentGateway';
-import { calcAnnualToMonthly, calcSeatCost } from '@utils/financial.utils';
 import { InternalServerError, BadRequestError } from '@shared/customErrors';
 import {
   ISubscriptionEntitlements,
@@ -34,8 +33,13 @@ import {
   PlanName,
 } from '@interfaces/index';
 
-import { subscriptionPlanConfig } from './subscription_plans.config';
 import { SubscriptionWebhookService } from './subscriptionWebhook.service';
+import {
+  subscriptionPlanConfig,
+  isWithinLimit,
+  remainingFor,
+  overageFor,
+} from './subscription_plans.config';
 
 interface IConstructor {
   subscriptionWebhookService: SubscriptionWebhookService;
@@ -98,7 +102,6 @@ export class SubscriptionService {
     this.paymentGatewayService = paymentGatewayService;
     this.subscriptionWebhookService = subscriptionWebhookService;
     this.log = createLogger('SubscriptionService');
-    this.setupEventListeners();
   }
 
   /**
@@ -160,24 +163,17 @@ export class SubscriptionService {
         timestamp: new Date().toISOString(),
       };
 
-      const sent = await this.sseService.sendToUser(
+      await this.sseService.sendToUser(
         accountAdminId,
         cuid,
         { ...notificationPayload, resource: 'subscription' },
         'resource-event'
       );
 
-      if (sent) {
-        this.log.info(
-          { cuid, accountAdminId, eventType: eventData.type },
-          'SSE notification sent to account admin'
-        );
-      } else {
-        this.log.debug(
-          { cuid, accountAdminId },
-          'Account admin not connected to SSE, cache invalidated'
-        );
-      }
+      this.log.info(
+        { cuid, accountAdminId, eventType: eventData.type },
+        'SSE notification published to account admin'
+      );
     } catch (error) {
       this.log.error({ error, cuid }, 'Error sending SSE notification to account admin');
       // Don't throw - notification failure shouldn't break webhook processing
@@ -257,6 +253,8 @@ export class SubscriptionService {
         displayOrder: config.displayOrder,
         transactionFeePercent: config.transactionFeePercent,
         achPercentRate: subscriptionPlanConfig.getAchPercentRate(),
+        achFeeCapCents: subscriptionPlanConfig.getAchFeeCapCents(),
+        instantPayout: subscriptionPlanConfig.getInstantPayoutPricing(),
         isCustomPricing: config.isCustomPricing,
         seatPricing: config.seatPricing,
         limits: config.limits,
@@ -275,7 +273,9 @@ export class SubscriptionService {
             priceInCents: annualPriceInCents,
             displayPrice: this.formatPrice(annualPriceInCents || 0, cur),
             savingsPercent: config.pricing.annual.savingsPercent,
-            savingsDisplay: `Save ${config.pricing.annual.savingsPercent}%`,
+            savingsDisplay: config.pricing.annual.savingsPercent
+              ? `Save ${config.pricing.annual.savingsPercent}%`
+              : '',
             lookUpKey: stripeData?.annual.lookUpKey || null,
           },
         },
@@ -330,7 +330,9 @@ export class SubscriptionService {
       }
 
       const monthlyEquivalent =
-        billingInterval === 'annual' ? calcAnnualToMonthly(actualBilledAmount) : actualBilledAmount;
+        billingInterval === 'annual'
+          ? FinancialCalculator.annualToMonthly(actualBilledAmount)
+          : actualBilledAmount;
 
       const status = isPaidPlan ? ISubscriptionStatus.PENDING_PAYMENT : ISubscriptionStatus.ACTIVE;
       const pendingDowngradeAt = isPaidPlan ? dayjs().add(48, 'hour').toDate() : undefined;
@@ -671,8 +673,9 @@ export class SubscriptionService {
         gracePeriodEndsAt = subscription.pendingDowngradeAt || null;
 
         if (subscription.pendingDowngradeAt) {
-          const msUntilDowngrade = subscription.pendingDowngradeAt.getTime() - now.getTime();
-          daysUntilDowngrade = msToDays(msUntilDowngrade);
+          // Days *remaining* round up — flooring turned 47.9h into "1 day" and
+          // tipped clients into grace_period a day early.
+          daysUntilDowngrade = calcDaysRemaining(subscription.pendingDowngradeAt, now);
 
           if (daysUntilDowngrade <= 1) {
             reason = 'grace_period';
@@ -686,8 +689,9 @@ export class SubscriptionService {
         gracePeriodEndsAt = subscription.pendingDowngradeAt || null;
 
         if (subscription.pendingDowngradeAt) {
-          const msUntilDowngrade = subscription.pendingDowngradeAt.getTime() - now.getTime();
-          daysUntilDowngrade = msToDays(msUntilDowngrade);
+          // Days *remaining* round up — flooring turned 47.9h into "1 day" and
+          // tipped clients into grace_period a day early.
+          daysUntilDowngrade = calcDaysRemaining(subscription.pendingDowngradeAt, now);
         }
       }
 
@@ -823,8 +827,11 @@ export class SubscriptionService {
       const config = subscriptionPlanConfig.getConfig(subscription.planName);
       const maxAllowedSeats = config.seatPricing.includedSeats + subscription.seats.additional;
       const isLimitReached = {
-        properties: subscription.resourceTracker.propertyCount >= config.limits.maxProperties,
-        units: subscription.resourceTracker.unitCount >= config.limits.maxUnits,
+        properties: !isWithinLimit(
+          subscription.resourceTracker.propertyCount,
+          config.limits.maxProperties
+        ),
+        units: !isWithinLimit(subscription.resourceTracker.unitCount, config.limits.maxUnits),
         seats: subscription.resourceTracker.seatCount >= maxAllowedSeats,
       };
 
@@ -867,11 +874,11 @@ export class SubscriptionService {
           const count = subscription.manualRecords?.countThisPeriod ?? 0;
           const quota = subscriptionPlanConfig.getManualRecordQuota(subscription.planName);
           const feeCents = subscriptionPlanConfig.getManualRecordOverageFeeCents();
-          const overageCount = Math.max(0, count - quota);
+          const overageCount = overageFor(count, quota);
           return {
             countThisPeriod: count,
             quota,
-            remaining: Math.max(0, quota - count),
+            remaining: remainingFor(count, quota),
             overageFeeCents: feeCents,
             overageCount,
             projectedOverageCents: overageCount * feeCents,
@@ -895,7 +902,7 @@ export class SubscriptionService {
           return {
             countThisPeriod: count,
             quota,
-            remaining: Math.max(0, quota - count),
+            remaining: remainingFor(count, quota),
             percentUsed: quota > 0 ? Math.round((count / quota) * 100) : 0,
           };
         })(),
@@ -936,7 +943,7 @@ export class SubscriptionService {
       const billingHistory = result.data.map((inv) => ({
         invoiceId: inv.id,
         number: inv.number,
-        amountPaid: MoneyUtils.fromCents(inv.amount_paid),
+        amountPaid: FinancialCalculator.fromCents(inv.amount_paid),
         currency: inv.currency.toUpperCase(),
         paidAt: inv.status_transitions?.paid_at
           ? new Date(inv.status_transitions.paid_at * 1000)
@@ -1250,11 +1257,11 @@ export class SubscriptionService {
         }
 
         // Calculate new pricing — all values in cents to stay consistent with totalMonthlyPrice
-        const newAdditionalCost = calcSeatCost(
+        const newAdditionalCost = FinancialCalculator.seatCost(
           newAdditionalCount,
           config.seatPricing.additionalSeatPriceCents
         );
-        const monthlyCostChange = calcSeatCost(
+        const monthlyCostChange = FinancialCalculator.seatCost(
           seatDelta,
           config.seatPricing.additionalSeatPriceCents
         );
@@ -1293,7 +1300,7 @@ export class SubscriptionService {
             cuid,
             seatDelta,
             newTotal: newAdditionalCount,
-            costPerSeat: MoneyUtils.fromCents(config.seatPricing.additionalSeatPriceCents),
+            costPerSeat: FinancialCalculator.fromCents(config.seatPricing.additionalSeatPriceCents),
             monthlyCostChange,
             seatItemId,
           },
@@ -1471,7 +1478,7 @@ export class SubscriptionService {
               checkoutData.billingInterval || subscription.billingInterval || 'monthly';
 
             // Recalculate seat costs with the new plan's pricing
-            const newSeatCost = calcSeatCost(
+            const newSeatCost = FinancialCalculator.seatCost(
               subscription.seats.additional ?? 0,
               planConfig.seatPricing.additionalSeatPriceCents
             );
@@ -1554,8 +1561,8 @@ export class SubscriptionService {
   }
 
   private formatPrice(priceInCents: number, currency: string = 'usd'): string {
-    if (priceInCents === 0) return MoneyUtils.formatCurrency(0, currency.toUpperCase());
-    return MoneyUtils.formatCurrency(priceInCents, currency.toUpperCase());
+    if (priceInCents === 0) return FinancialCalculator.formatCurrency(0, currency.toUpperCase());
+    return FinancialCalculator.formatCurrency(priceInCents, currency.toUpperCase());
   }
 
   // WEBHOOKS — delegated to SubscriptionWebhookService
@@ -1596,7 +1603,7 @@ export class SubscriptionService {
   async handleSubscriptionCanceled(data: {
     stripeSubscriptionId: string;
     canceledAt: number;
-  }): IPromiseReturnedData<ISubscriptionDocument> {
+  }): IPromiseReturnedData<ISubscriptionDocument | null> {
     return this.subscriptionWebhookService.handleSubscriptionCanceled(data);
   }
 
@@ -1673,7 +1680,11 @@ export class SubscriptionService {
 
   private async syncPayoutSchedule(cuid: string, newStatus: ISubscriptionStatus): Promise<void> {
     try {
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      // The client's own processor — vendor processors also carry the inviting client's cuid
+      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
+        cuid,
+        ownerType: 'client',
+      });
       if (!paymentProcessor?.accountId) return;
 
       if (
@@ -1688,7 +1699,7 @@ export class SubscriptionService {
           'manual'
         );
         await this.paymentProcessorDAO.update(
-          { cuid },
+          { _id: paymentProcessor._id },
           {
             $set: {
               payoutsPaused: true,
@@ -1703,10 +1714,10 @@ export class SubscriptionService {
           IPaymentGatewayProvider.STRIPE,
           paymentProcessor.accountId,
           'weekly',
-          'monday'
+          paymentProcessor.payoutWeeklyAnchor || 'monday'
         );
         await this.paymentProcessorDAO.update(
-          { cuid },
+          { _id: paymentProcessor._id },
           {
             $set: { payoutsPaused: false },
             $unset: { payoutsPausedReason: '', payoutsPausedAt: '' },
@@ -1783,6 +1794,10 @@ export class SubscriptionService {
         updateData.status = ISubscriptionStatus.ACTIVE;
       }
 
+      // Card on file is otherwise only captured by the invoice.paid webhook — if that
+      // was missed (or raced the subscription link), the UI shows no payment method.
+      Object.assign(updateData, await this.getCardDetailsUpdate(stripeSub));
+
       // Sync planName from Stripe price lookup_key
       let activePlanName = subscription.planName;
       for (const item of stripeSub.items?.data ?? []) {
@@ -1823,7 +1838,10 @@ export class SubscriptionService {
       let seatCost = 0;
       if (seatItem) {
         const qty = seatItem.quantity || 0;
-        seatCost = calcSeatCost(qty, activeConfig.seatPricing.additionalSeatPriceCents);
+        seatCost = FinancialCalculator.seatCost(
+          qty,
+          activeConfig.seatPricing.additionalSeatPriceCents
+        );
         updateData['seats.additional'] = qty;
         updateData['seats.additionalCost'] = seatCost;
         if (seatItem.id) updateData['billing.seatItemId'] = seatItem.id;
@@ -1867,6 +1885,26 @@ export class SubscriptionService {
     }
   }
 
+  /** billing.cardLast4/cardBrand from the Stripe subscription's default payment method. */
+  private async getCardDetailsUpdate(stripeSub: any): Promise<Record<string, string>> {
+    const defaultPm = stripeSub?.default_payment_method;
+    const paymentMethodId = typeof defaultPm === 'string' ? defaultPm : defaultPm?.id;
+    if (!paymentMethodId) return {};
+
+    const result = await this.paymentGatewayService.retrievePaymentMethod(
+      IPaymentGatewayProvider.STRIPE,
+      paymentMethodId
+    );
+    const pm = result.success ? result.data : null;
+    if (!pm?.last4) return {};
+
+    // For cards, retrievePaymentMethod puts the card brand (visa, mastercard…) in bankName
+    return {
+      'billing.cardLast4': pm.last4,
+      'billing.cardBrand': pm.bankName || pm.type,
+    };
+  }
+
   getCronJobs() {
     return [
       {
@@ -1881,7 +1919,7 @@ export class SubscriptionService {
     ];
   }
 
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.UNIT_BATCH_CREATED, (p) => this.handleUnitBatchCreated(p));
     this.emitterService.on(EventTypes.INVITATION_SENT, (p) => this.handleInvitationSent(p));
     this.emitterService.on(EventTypes.INVITATION_ACCEPTED, (p) => this.handleInvitationAccepted(p));

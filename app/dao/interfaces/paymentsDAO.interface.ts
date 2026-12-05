@@ -22,6 +22,12 @@ export interface IPaymentDAO {
     Array<{ _id: { currency: string; propertyId: string }; total: number; propertyName: string }>
   >;
 
+  findOverduePayments(
+    extraFilter?: Record<string, any>,
+    pagination?: { limit?: number; skip?: number },
+    dueBefore?: Date
+  ): ListResultWithPagination<IPaymentDocument[]>;
+
   findByTenant(
     tenantId: string,
     cuid: string,
@@ -56,10 +62,6 @@ export interface IPaymentDAO {
     leaseId: string,
     cuid: string,
     opts?: IFindOptions
-  ): ListResultWithPagination<IPaymentDocument[]>;
-
-  findOverduePayments(
-    extraFilter?: Record<string, any>
   ): ListResultWithPagination<IPaymentDocument[]>;
 
   findByPid(pid: string, cuid: string, opts?: IFindOptions): Promise<IPaymentDocument | null>;

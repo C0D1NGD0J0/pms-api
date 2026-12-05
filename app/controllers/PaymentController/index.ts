@@ -1,13 +1,13 @@
 import fs from 'fs';
 import { Response } from 'express';
-import { createLogger } from '@utils/index';
+import { createLogger, Weekday } from '@utils/index';
 import ROLES from '@shared/constants/roles.constants';
+import { AppRequest } from '@interfaces/utils.interface';
 import { CronService } from '@services/cron/cron.service';
 import { MediaUploadService } from '@services/mediaUpload';
 import { PaymentService, InvoiceService } from '@services/index';
 import { InvoiceAIService } from '@services/ai/invoiceAI.service';
 import { BadRequestError, ForbiddenError } from '@shared/customErrors';
-import { ResourceContext, AppRequest } from '@interfaces/utils.interface';
 
 interface IConstructor {
   mediaUploadService: MediaUploadService;
@@ -45,8 +45,7 @@ export class PaymentController {
     const filters = {
       status: req.query.status as string,
       type: req.query.type as string,
-      tenantId: req.query.tenantId as string,
-      leaseId: req.query.leaseId as string,
+      tenantUid: req.query.tenantUid as string,
       luid: req.query.luid as string,
       maintenanceRequestUid: req.query.maintenanceRequestUid as string,
       pendingReview: req.query.pendingReview === 'true',
@@ -77,11 +76,12 @@ export class PaymentController {
     if (!tenantId) {
       return res.status(401).json({ success: false, message: 'Unauthenticated' });
     }
-    const { mruid, amountInCents } = req.body as { mruid: string; amountInCents: number };
+    // The amount is never taken from the client: the service derives it from the
+    // approved invoice and verifies the request belongs to this tenant.
+    const { mruid } = req.body as { mruid: string };
     const result = await this.paymentService.chargeForMaintenance(cuid, tenantId, {
       mruid,
-      tenantId,
-      amount: amountInCents,
+      tenantUid: req.context.currentuser!.uid,
     });
     return res.status(200).json(result);
   }
@@ -109,19 +109,38 @@ export class PaymentController {
 
     const role = req.context?.currentuser?.client?.role;
     const paymentSource = role === 'staff' ? 'staff_initiated' : 'pm_initiated';
-    const result = await this.paymentService.recordManualPayment(
-      cuid,
-      userId,
-      userId,
-      req.body,
-      paymentSource
-    );
 
-    const uploadResult = await this.mediaUploadService.handleFiles(req, {
-      primaryResourceId: (result.data as any).pytuid,
-      uploadedBy: userId,
-      resourceContext: ResourceContext.PAYMENT,
+    // Upload the receipt first so the payment is saved with it in one write
+    const [receipt] = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'payment',
+      resourceId: cuid,
+      fieldName: 'receipt',
+      actorId: userId,
     });
+    const paymentData = receipt
+      ? {
+          ...req.body,
+          receipt: { url: receipt.url, filename: receipt.filename, key: receipt.key ?? '' },
+        }
+      : req.body;
+
+    let result;
+    try {
+      result = await this.paymentService.recordManualPayment(
+        cuid,
+        userId,
+        userId,
+        paymentData,
+        paymentSource
+      );
+    } catch (error) {
+      if (receipt) {
+        await this.mediaUploadService.removeUploadedFiles([receipt]).catch((err) => {
+          this.log.warn({ err, cuid }, 'Could not remove receipt of a failed manual payment');
+        });
+      }
+      throw error;
+    }
 
     // Fire-and-forget: queue receipt PDF generation in the background
     const pytuid = (result.data as any).pytuid;
@@ -131,15 +150,7 @@ export class PaymentController {
       });
     }
 
-    const response = uploadResult.hasFiles
-      ? {
-          ...result,
-          fileUpload: uploadResult.message,
-          processedFiles: uploadResult.processedFiles,
-        }
-      : result;
-
-    return res.status(201).json(response);
+    return res.status(201).json(result);
   }
 
   async createConnectAccount(req: AppRequest, res: Response) {
@@ -202,11 +213,20 @@ export class PaymentController {
 
   async updatePayoutSchedule(req: AppRequest, res: Response) {
     const { cuid } = req.params;
-    const { interval, weeklyAnchor } = req.body as {
-      interval: 'daily' | 'weekly' | 'monthly';
-      weeklyAnchor?: string;
-    };
+    const { interval, weeklyAnchor } = req.body as { interval: 'weekly'; weeklyAnchor: Weekday };
     const result = await this.paymentService.updatePayoutSchedule(cuid, interval, weeklyAnchor);
+    return res.status(200).json(result);
+  }
+
+  async requestInstantPayout(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    // Required by the idempotency middleware; reused as Stripe's key so a retry can't pay twice
+    const requestKey = req.headers['idempotency-key'] as string;
+    const result = await this.paymentService.requestInstantPayout(
+      cuid,
+      req.context.currentuser!.sub,
+      requestKey
+    );
     return res.status(200).json(result);
   }
 
@@ -219,8 +239,8 @@ export class PaymentController {
 
   async getPaymentStats(req: AppRequest, res: Response) {
     const { cuid } = req.params;
-    const { tenantId } = req.query as { tenantId?: string };
-    const result = await this.paymentService.getPaymentStats(cuid, req.context, tenantId);
+    const { tenantUid } = req.query as { tenantUid?: string };
+    const result = await this.paymentService.getPaymentStats(cuid, req.context, tenantUid);
     return res.status(200).json(result);
   }
 
@@ -247,8 +267,13 @@ export class PaymentController {
   async cancelPayment(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
     const { reason } = req.body;
+    // Voiding a PAID manual entry is limited to managers and above — the service checks the role
+    const actor = {
+      role: req.context?.currentuser?.client?.role,
+      userId: req.context?.currentuser?.sub,
+    };
 
-    const result = await this.paymentService.cancelPayment(cuid, pytuid, reason);
+    const result = await this.paymentService.cancelPayment(cuid, pytuid, reason, actor);
 
     return res.status(200).json(result);
   }
@@ -261,12 +286,13 @@ export class PaymentController {
 
   async refundPayment(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
-    const { amount, reason } = req.body;
+    const { amount, reason, reverseVendorTransfer } = req.body;
     const userSub = req.context?.currentuser?.sub ?? '';
 
     const result = await this.paymentService.refundPayment(cuid, pytuid, userSub, {
       amount,
       reason,
+      reverseVendorTransfer,
     });
 
     return res.status(201).json(result);
@@ -341,10 +367,10 @@ export class PaymentController {
     // so it works in both API and worker processes without relying on CronService registration
     const jobMap: Record<string, [string, string]> = {
       // Payment
-      'weekly-invoices': ['paymentService', 'queueWeeklyRentInvoices'],
-      'daily-safety-net': ['paymentService', 'queueDailySafetyNetInvoices'],
-      'reconcile-processing': ['paymentService', 'reconcileStaleProcessingPayments'],
-      'auto-payout-vendors': ['paymentService', 'autoPayoutVendors'],
+      'weekly-invoices': ['paymentCronService', 'queueWeeklyRentInvoices'],
+      'daily-safety-net': ['paymentCronService', 'queueDailySafetyNetInvoices'],
+      'reconcile-processing': ['paymentCronService', 'reconcileStaleProcessingPayments'],
+      'auto-payout-vendors': ['paymentCronService', 'autoPayoutVendors'],
       // Lease
       'mark-expired-leases': ['leaseService', 'markExpiredLeases'],
       'process-expiring-leases': ['leaseService', 'processExpiringLeases'],

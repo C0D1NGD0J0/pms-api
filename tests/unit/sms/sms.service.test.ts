@@ -235,6 +235,29 @@ describe('SMSService', () => {
       expect(result.error).toBe('opted_out');
     });
 
+    it('should return opted_out when the recipient switched the message category off', async () => {
+      const { service } = makeService({
+        profileDAO: {
+          findFirst: jest.fn().mockResolvedValue({
+            personalInfo: { phoneNumber: PHONE },
+            settings: {
+              phoneVerification: { verified: true, verifiedPhone: PHONE },
+              smsConsent: { consented: true },
+              notifications: { maintenance: false },
+            },
+          }),
+          update: jest.fn(),
+        },
+      });
+
+      const result = await service.sendSMS(
+        makeSendInput({ messageType: SMSMessageType.MAINTENANCE_UPDATE })
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('opted_out');
+    });
+
     it('should return unverified_phone for non-transactional SMS when phone is not verified', async () => {
       const { service } = makeService({
         profileDAO: {
@@ -334,6 +357,44 @@ describe('SMSService', () => {
 
       expect(result.success).toBe(true);
       expect(twilioService.sendSMS).toHaveBeenCalledWith(PHONE, 'Hello!');
+    });
+
+    it('should find the profile by User _id or Profile _id', async () => {
+      const { service, profileDAO } = makeService();
+
+      await service.sendToUser(CUID, USER_ID, 'Hello!', SMSMessageType.SYSTEM);
+
+      const id = new Types.ObjectId(USER_ID);
+      expect(profileDAO.findFirst).toHaveBeenCalledWith({ $or: [{ user: id }, { _id: id }] });
+    });
+
+    it('should send to the profile owner when given a Profile _id', async () => {
+      const profileOwnerId = new Types.ObjectId();
+      const profileId = new Types.ObjectId().toString();
+      const { service, twilioService } = makeService({
+        profileDAO: {
+          findFirst: jest.fn().mockResolvedValue({
+            _id: new Types.ObjectId(profileId),
+            user: profileOwnerId,
+            personalInfo: { phoneNumber: PHONE },
+            settings: {
+              phoneVerification: { verified: true, verifiedPhone: PHONE },
+              smsConsent: { consented: true, consentedAt: new Date() },
+              notifications: { smsNotifications: true },
+            },
+          }),
+          update: jest.fn(),
+        },
+      });
+      const sendSMS = jest.spyOn(service, 'sendSMS');
+
+      const result = await service.sendToUser(CUID, profileId, 'Hello!', SMSMessageType.SYSTEM);
+
+      expect(result.success).toBe(true);
+      expect(twilioService.sendSMS).toHaveBeenCalledWith(PHONE, 'Hello!');
+      expect(sendSMS).toHaveBeenCalledWith(
+        expect.objectContaining({ recipientUserId: profileOwnerId.toString() })
+      );
     });
 
     it('should return unverified_phone when user has no phone number', async () => {
@@ -549,6 +610,8 @@ describe('SMSService', () => {
           $set: {
             'settings.smsConsent.consented': true,
             'settings.smsConsent.consentedAt': expect.any(Date),
+            // The preferences screen's SMS switch mirrors consent
+            'settings.notifications.smsNotifications': true,
           },
           $unset: { 'settings.smsConsent.revokedAt': '' },
         }
@@ -568,6 +631,7 @@ describe('SMSService', () => {
           $set: {
             'settings.smsConsent.consented': false,
             'settings.smsConsent.revokedAt': expect.any(Date),
+            'settings.notifications.smsNotifications': false,
           },
         }
       );

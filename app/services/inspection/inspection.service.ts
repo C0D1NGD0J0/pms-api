@@ -1,19 +1,35 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
+import { Types } from 'mongoose';
 import { UserDAO } from '@dao/userDAO';
 import { LeaseDAO } from '@dao/leaseDAO';
 import { EmailQueue } from '@queues/index';
+import { PaymentDAO } from '@dao/paymentDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { S3Service } from '@services/fileUpload';
 import { InspectionDAO } from '@dao/inspectionDAO';
+import { getSystemBotUserId } from '@utils/systemBot';
+import { FinancialCalculator } from '@utils/financial';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
-import { EventTypes } from '@interfaces/events.interface';
+import { SSEService } from '@services/sse/sse.service';
 import { EventEmitterService } from '@services/eventEmitter';
 import { LEASE_CONSTANTS, createLogger, toId } from '@utils/index';
-import { IPromiseReturnedData } from '@interfaces/utils.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { DEFAULT_INSPECTION_ROOMS } from '@models/inspection/inspection.model';
+import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
+import { PaymentRefundedPayload, EventTypes } from '@interfaces/events.interface';
+import { NotificationService } from '@services/notification/notification.service';
+import {
+  IPromiseReturnedData,
+  ExtractedMediaFile,
+  UploadResult,
+} from '@interfaces/utils.interface';
+import {
+  PaymentRecordStatus,
+  PaymentRecordType,
+  IPaymentDocument,
+} from '@interfaces/payments.interface';
 import {
   ValidationRequestError,
   BadRequestError,
@@ -21,32 +37,55 @@ import {
   NotFoundError,
 } from '@shared/customErrors';
 import {
+  NotificationPriorityEnum,
+  NotificationTypeEnum,
+  RecipientTypeEnum,
+} from '@interfaces/notification.interface';
+import {
   LeaseESignatureCompletedPayload,
+  ILeaseESignatureStatusEnum,
   LeaseTerminatedPayload,
+  ILeaseDocument,
   LeaseStatus,
 } from '@interfaces/lease.interface';
 import {
   ALLOWED_INSPECTION_TRANSITIONS,
   IListInspectionsQuery,
+  IInspectionDocument,
   IDisputeInspection,
   ICreateInspection,
   IUpdateInspection,
   InspectionStatus,
+  IInspectionMedia,
   IInspectionRoom,
   ConditionRating,
   InspectionType,
 } from '@interfaces/inspection.interface';
 
 interface IConstructor {
+  notificationService: NotificationService;
+  mediaUploadService: MediaUploadService;
   emitterService: EventEmitterService;
   propertyUnitDAO: PropertyUnitDAO;
   inspectionDAO: InspectionDAO;
   propertyDAO: PropertyDAO;
   emailQueue: EmailQueue;
+  paymentDAO: PaymentDAO;
+  sseService: SSEService;
   s3Service: S3Service;
   leaseDAO: LeaseDAO;
   userDAO: UserDAO;
 }
+
+// Renewal chains are short; the cap only guards against a corrupt previousLeaseId loop
+const MAX_LEASE_CHAIN_HOPS = 10;
+
+const RENEWAL_IN_PROGRESS_STATUSES = [
+  LeaseStatus.DRAFT_RENEWAL,
+  LeaseStatus.READY_FOR_SIGNATURE,
+  LeaseStatus.PENDING_SIGNATURE,
+  LeaseStatus.ACTIVE,
+];
 
 export class InspectionService implements ICronProvider {
   private static readonly MAX_DISPUTES = 2;
@@ -56,7 +95,11 @@ export class InspectionService implements ICronProvider {
   private readonly propertyDAO: PropertyDAO;
   private readonly userDAO: UserDAO;
   private readonly emitterService: EventEmitterService;
+  private readonly notificationService: NotificationService;
+  private readonly paymentDAO: PaymentDAO;
   private readonly emailQueue: EmailQueue;
+  private readonly mediaUploadService: MediaUploadService;
+  private readonly sseService: SSEService;
   private readonly s3Service: S3Service;
   private readonly log: Logger;
 
@@ -67,7 +110,11 @@ export class InspectionService implements ICronProvider {
     propertyDAO,
     userDAO,
     emitterService,
+    notificationService,
+    paymentDAO,
     emailQueue,
+    mediaUploadService,
+    sseService,
     s3Service,
   }: IConstructor) {
     this.inspectionDAO = inspectionDAO;
@@ -76,19 +123,22 @@ export class InspectionService implements ICronProvider {
     this.propertyDAO = propertyDAO;
     this.userDAO = userDAO;
     this.emitterService = emitterService;
+    this.notificationService = notificationService;
+    this.paymentDAO = paymentDAO;
     this.emailQueue = emailQueue;
+    this.mediaUploadService = mediaUploadService;
+    this.sseService = sseService;
     this.s3Service = s3Service;
     this.log = createLogger('InspectionService');
-
-    this.setupEventListeners();
   }
 
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.LEASE_TERMINATED, this.handleLeaseTerminated.bind(this));
     this.emitterService.on(
       EventTypes.LEASE_ESIGNATURE_COMPLETED,
       this.handleLeaseActivated.bind(this)
     );
+    this.emitterService.on(EventTypes.PAYMENT_REFUNDED, this.handlePaymentRefunded.bind(this));
   }
 
   getCronJobs(): ICronJob[] {
@@ -142,9 +192,16 @@ export class InspectionService implements ICronProvider {
       if (!lease) {
         throw new NotFoundError({ message: 'Lease not found' });
       }
-      if (lease.status !== 'active') {
+      // A move-out inspection is still needed after the lease has ended — it drives the
+      // deposit refund and offboarding. Every other inspection needs an active lease.
+      const isMoveOut = data.type === InspectionType.MOVE_OUT;
+      const hasEnded =
+        lease.status === LeaseStatus.EXPIRED || lease.status === LeaseStatus.TERMINATED;
+      if (lease.status !== LeaseStatus.ACTIVE && !(isMoveOut && hasEnded)) {
         throw new BadRequestError({
-          message: 'Inspections can only be created for active leases',
+          message: isMoveOut
+            ? 'Move-out inspections can only be created for active, expired or terminated leases'
+            : 'Inspections can only be created for active leases',
         });
       }
 
@@ -165,7 +222,17 @@ export class InspectionService implements ICronProvider {
       if (lease.duration?.endDate) {
         const daysUntilExpiry = dayjs(lease.duration.endDate).diff(dayjs(), 'day', true);
 
-        if (data.type === InspectionType.MOVE_OUT) {
+        if (isMoveOut && hasEnded) {
+          // Ended leases: allow up to MOVE_OUT_WINDOW_AFTER_END_DAYS after they ended
+          const endedOn = lease.duration.terminationDate || lease.duration.endDate;
+          const daysSinceEnd = dayjs().diff(dayjs(endedOn), 'day', true);
+          if (daysSinceEnd > LEASE_CONSTANTS.MOVE_OUT_WINDOW_AFTER_END_DAYS) {
+            throw new ValidationRequestError({
+              message: `Move-out inspections must be scheduled within ${LEASE_CONSTANTS.MOVE_OUT_WINDOW_AFTER_END_DAYS} days of the lease ending`,
+              errorInfo: { type: ['The move-out window for this lease has closed'] },
+            });
+          }
+        } else if (isMoveOut) {
           const leaseGracePeriodDays = LEASE_CONSTANTS.GRACE_PERIOD_DAYS;
           if (daysUntilExpiry > 30) {
             throw new ValidationRequestError({
@@ -200,32 +267,18 @@ export class InspectionService implements ICronProvider {
         throw new NotFoundError({ message: 'Property not found' });
       }
 
-      let inspectorUid = data.inspectorId;
-      if (inspectorUid) {
-        const inspector = await this.userDAO.findFirst({
-          uid: inspectorUid,
-          'cuids.cuid': cuid,
-          deletedAt: null,
-        });
-        if (!inspector) {
-          throw new NotFoundError({ message: 'Inspector not found' });
-        }
-      } else {
-        // Default to the current user — resolve _id to uid
-        const currentUser = await this.userDAO.findFirst({ _id: userId, deletedAt: null });
-        inspectorUid = currentUser?.uid ?? userId;
-      }
+      const inspectorUid = await this._resolveInspectorUid(cuid, userId, data.inspectorId);
 
       const rooms = data.rooms && data.rooms.length > 0 ? data.rooms : DEFAULT_INSPECTION_ROOMS;
 
-      // Populate refundInfo from lease security deposit for move-out inspections
+      // Move-out refund ceiling = the deposit actually held (security + pet deposit)
+      const refundableDeposit =
+        data.refundDeposit && data.type === InspectionType.MOVE_OUT
+          ? await this.resolveRefundableDeposit(cuid, lease)
+          : null;
       const refundInfo =
-        data.refundDeposit && data.type === InspectionType.MOVE_OUT && lease.fees?.securityDeposit
-          ? {
-              amount: lease.fees.securityDeposit,
-              currency: lease.fees?.currency || 'USD',
-              isRefunded: false,
-            }
+        refundableDeposit && refundableDeposit.amount > 0
+          ? { ...refundableDeposit, isRefunded: false }
           : undefined;
 
       // Convert scheduling notes into the shared notes thread
@@ -285,6 +338,9 @@ export class InspectionService implements ICronProvider {
       });
       if (!property) throw new NotFoundError({ message: 'Property not found' });
 
+      // Resolve before any status change so a bad inspector can't strand the unit in maintenance
+      const inspectorUid = await this._resolveInspectorUid(cuid, userId, data.inspectorId);
+
       let unitDoc = null;
       let previousStatus: string | undefined;
 
@@ -334,12 +390,6 @@ export class InspectionService implements ICronProvider {
         await this.propertyDAO.updateById(property._id.toString(), {
           operationalStatus: 'maintenance',
         });
-      }
-
-      let inspectorUid = data.inspectorId;
-      if (!inspectorUid) {
-        const currentUser = await this.userDAO.findFirst({ _id: userId, deletedAt: null });
-        inspectorUid = currentUser?.uid ?? userId;
       }
 
       const rooms = data.rooms?.length ? data.rooms : DEFAULT_INSPECTION_ROOMS;
@@ -540,7 +590,8 @@ export class InspectionService implements ICronProvider {
     userId: string,
     userRole: string,
     iuid: string,
-    data: IUpdateInspection
+    data: IUpdateInspection,
+    newFiles?: ExtractedMediaFile[]
   ): IPromiseReturnedData {
     const tenantFilter = userRole === 'tenant' ? userId : undefined;
     const inspection = await this.inspectionDAO.getByIuid(iuid, cuid, tenantFilter);
@@ -570,23 +621,14 @@ export class InspectionService implements ICronProvider {
       }
     }
 
-    const { mediaToRemove, ...rest } = data;
+    const { mediaToRemove, rooms, ...rest } = data;
     const updates: Record<string, any> = { ...rest };
 
-    // Handle room media removal — collect S3 keys, then splice from rooms
-    const s3KeysToDelete: string[] = [];
-    if (mediaToRemove?.length && updates.rooms) {
-      // Process in reverse order so splice indices stay valid
-      const sorted = [...mediaToRemove].sort((a, b) =>
-        a.roomIndex !== b.roomIndex ? b.roomIndex - a.roomIndex : b.mediaIndex - a.mediaIndex
-      );
-      for (const { roomIndex, mediaIndex } of sorted) {
-        const room = updates.rooms[roomIndex];
-        if (!room?.media?.[mediaIndex]) continue;
-        const item = room.media[mediaIndex];
-        if (item.key) s3KeysToDelete.push(item.key);
-        room.media.splice(mediaIndex, 1);
-      }
+    let s3KeysToDelete: string[] = [];
+    if (rooms) {
+      const merged = this._mergeRoomMedia(inspection.rooms ?? [], rooms, mediaToRemove ?? []);
+      updates.rooms = merged.rooms;
+      s3KeysToDelete = merged.removedKeys;
     }
 
     if (s3KeysToDelete.length > 0) {
@@ -602,17 +644,34 @@ export class InspectionService implements ICronProvider {
       updates.rejectionReason = null;
     }
 
-    const updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
-      $set: updates,
-    });
-    return { success: true, message: 'Inspection updated', data: updated! };
+    // New files are saved in this same write, into the room their field name targets
+    const uploads = await this.uploadInspectionMedia(newFiles, iuid, userId);
+    const pushNewMedia = this._placeUploadedMedia(updates, uploads, userId);
+
+    let updated: IInspectionDocument | null = null;
+    try {
+      updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
+        $set: updates,
+        ...(Object.keys(pushNewMedia).length && { $push: pushNewMedia }),
+      });
+    } finally {
+      if (!updated) await this.removeUploadsAfterFailedWrite(uploads, iuid);
+    }
+
+    await this.notifyMediaAdded(cuid, iuid, uploads.length);
+    return {
+      success: true,
+      message: 'Inspection updated',
+      data: await this.withSignedMedia(updated!),
+    };
   }
 
   async submitInspection(
     cuid: string,
     userId: string,
     userRole: string,
-    iuid: string
+    iuid: string,
+    newFiles?: ExtractedMediaFile[]
   ): IPromiseReturnedData {
     const tenantFilter = userRole === 'tenant' ? userId : undefined;
     const inspection = await this.inspectionDAO.getByIuid(iuid, cuid, tenantFilter);
@@ -650,9 +709,20 @@ export class InspectionService implements ICronProvider {
       submitFields.overallCondition = this._computeOverallCondition(inspection.rooms);
     }
 
-    const updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
-      $set: submitFields,
-    });
+    // Files sent with the submission are saved in the submitting write
+    const uploads = await this.uploadInspectionMedia(newFiles, iuid, userId);
+    const pushNewMedia = this._placeUploadedMedia(submitFields, uploads, userId);
+
+    let updated: IInspectionDocument | null = null;
+    try {
+      updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
+        $set: submitFields,
+        ...(Object.keys(pushNewMedia).length && { $push: pushNewMedia }),
+      });
+    } finally {
+      if (!updated) await this.removeUploadsAfterFailedWrite(uploads, iuid);
+    }
+    await this.notifyMediaAdded(cuid, iuid, uploads.length);
 
     this.emitterService.emit(EventTypes.INSPECTION_SUBMITTED, {
       iuid: inspection.iuid,
@@ -662,7 +732,11 @@ export class InspectionService implements ICronProvider {
       type: inspection.type,
     });
 
-    return { success: true, message: 'Inspection submitted', data: updated! };
+    return {
+      success: true,
+      message: 'Inspection submitted',
+      data: await this.withSignedMedia(updated!),
+    };
   }
 
   async reviewInspection(
@@ -751,19 +825,20 @@ export class InspectionService implements ICronProvider {
       });
     }
 
-    if (
-      inspection.refundInfo &&
-      inspection.type === InspectionType.MOVE_OUT &&
-      refundAmount !== undefined
-    ) {
-      if (refundAmount < 0) {
+    // Without an explicit amount, honour the reviewed proposal (else the full deposit) —
+    // the same rule acknowledgeInspection applies. isRefunded is set once the refund succeeds.
+    const effectiveRefund =
+      inspection.refundInfo && inspection.type === InspectionType.MOVE_OUT
+        ? (refundAmount ?? this.defaultRefundAmount(inspection.refundInfo))
+        : undefined;
+    if (effectiveRefund !== undefined) {
+      if (effectiveRefund < 0) {
         throw new BadRequestError({ message: 'Refund amount cannot be negative' });
       }
-      if (refundAmount > inspection.refundInfo.amount) {
+      if (effectiveRefund > inspection.refundInfo!.amount) {
         throw new BadRequestError({ message: 'Refund amount cannot exceed deposit amount' });
       }
-      updateFields['refundInfo.proposedRefund'] = refundAmount;
-      updateFields['refundInfo.isRefunded'] = refundAmount > 0;
+      updateFields['refundInfo.proposedRefund'] = effectiveRefund;
     }
 
     const updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
@@ -799,8 +874,8 @@ export class InspectionService implements ICronProvider {
       tenantId: toId(inspection.tenantId),
       inspectorUid: inspection.inspectorUid,
       ...(inspection.refundInfo &&
-        refundAmount !== undefined && {
-          refundAmount,
+        effectiveRefund !== undefined && {
+          refundAmount: effectiveRefund,
           depositAmount: inspection.refundInfo.amount,
           currency: inspection.refundInfo.currency,
         }),
@@ -827,10 +902,13 @@ export class InspectionService implements ICronProvider {
       tenantAcknowledgedAt: new Date(),
     };
 
-    // Process refund on acknowledgement (move-out only)
-    if (inspection.refundInfo && inspection.type === InspectionType.MOVE_OUT) {
-      const refundValue = inspection.refundInfo.proposedRefund ?? inspection.refundInfo.amount;
-      updateFields['refundInfo.isRefunded'] = refundValue > 0;
+    // Refund is initiated by the INSPECTION_APPROVED listener; isRefunded flips once it succeeds
+    const effectiveRefund =
+      inspection.refundInfo && inspection.type === InspectionType.MOVE_OUT
+        ? this.defaultRefundAmount(inspection.refundInfo)
+        : undefined;
+    if (effectiveRefund !== undefined) {
+      updateFields['refundInfo.proposedRefund'] = effectiveRefund;
     }
 
     const updated = await this.inspectionDAO.updateById(inspection._id.toString(), {
@@ -864,11 +942,12 @@ export class InspectionService implements ICronProvider {
       leaseId: toId(inspection.leaseId),
       tenantId: toId(inspection.tenantId),
       inspectorUid: inspection.inspectorUid,
-      ...(inspection.refundInfo && {
-        refundAmount: inspection.refundInfo.proposedRefund ?? inspection.refundInfo.amount,
-        depositAmount: inspection.refundInfo.amount,
-        currency: inspection.refundInfo.currency,
-      }),
+      ...(inspection.refundInfo &&
+        effectiveRefund !== undefined && {
+          refundAmount: effectiveRefund,
+          depositAmount: inspection.refundInfo.amount,
+          currency: inspection.refundInfo.currency,
+        }),
     });
 
     return { success: true, message: 'Inspection acknowledged and approved', data: updated! };
@@ -1079,16 +1158,208 @@ export class InspectionService implements ICronProvider {
     this.log.info(`Sent ${upcoming.items.length} inspection reminders`);
   }
 
+  // ─── Deposit & Renewal Helpers ───────────────────────────────────────────────
+
+  /**
+   * The lease's security-deposit payment record (security + pet deposit). Renewals carry the
+   * deposit forward, so the previousLeaseId chain is walked back until a record is found.
+   */
+  async findLeaseDepositPayment(
+    cuid: string,
+    lease: Pick<ILeaseDocument, '_id' | 'previousLeaseId'>
+  ): Promise<IPaymentDocument | null> {
+    let currentLease: Pick<ILeaseDocument, '_id' | 'previousLeaseId'> | null = lease;
+    for (let hop = 0; currentLease && hop < MAX_LEASE_CHAIN_HOPS; hop++) {
+      const deposit = await this.paymentDAO.findFirst(
+        {
+          cuid,
+          lease: currentLease._id,
+          paymentType: PaymentRecordType.SECURITY_DEPOSIT,
+          status: { $ne: PaymentRecordStatus.CANCELLED },
+          deletedAt: null,
+        },
+        { sort: { createdAt: -1 } }
+      );
+      if (deposit) return deposit;
+      if (!currentLease.previousLeaseId) return null;
+      currentLease = await this.leaseDAO.findFirst({
+        _id: currentLease.previousLeaseId,
+        cuid,
+        deletedAt: null,
+      });
+    }
+    return null;
+  }
+
+  /**
+   * Refund ceiling for a move-out inspection: the paid deposit (security + pet) minus anything
+   * already refunded. Without a deposit record (collected outside the app) the lease's
+   * configured security + pet deposit is used; an unpaid deposit has nothing to refund.
+   */
+  private async resolveRefundableDeposit(
+    cuid: string,
+    lease: ILeaseDocument
+  ): Promise<{ amount: number; currency: string }> {
+    const deposit = await this.findLeaseDepositPayment(cuid, lease);
+    const currency = deposit?.currency || lease.fees?.currency || 'USD';
+
+    if (!deposit) {
+      const configuredDeposit =
+        (lease.fees?.securityDeposit || 0) + (lease.petPolicy?.deposit || 0);
+      return { amount: configuredDeposit, currency };
+    }
+    if (deposit.status !== PaymentRecordStatus.PAID) {
+      return { amount: 0, currency };
+    }
+    return {
+      amount: Math.max(0, deposit.baseAmount - (deposit.refund?.amount || 0)),
+      currency,
+    };
+  }
+
+  private defaultRefundAmount(refundInfo: { amount: number; proposedRefund?: number }): number {
+    return refundInfo.proposedRefund ?? refundInfo.amount;
+  }
+
+  /**
+   * True while a renewal of this lease is in progress (or expected via autoRenew / a pending
+   * tenant request), so no move-out inspection should be auto-scheduled. A declined,
+   * cancelled or expired renewal means the tenant is leaving.
+   */
+  private async isRenewalPending(lease: ILeaseDocument): Promise<boolean> {
+    try {
+      const latestRenewal = await this.leaseDAO.findFirst(
+        { previousLeaseId: lease._id, cuid: lease.cuid, deletedAt: null },
+        { sort: { createdAt: -1 } }
+      );
+      if (latestRenewal) {
+        const signatureDeclined =
+          latestRenewal.eSignature?.status === ILeaseESignatureStatusEnum.DECLINED;
+        return RENEWAL_IN_PROGRESS_STATUSES.includes(latestRenewal.status) && !signatureDeclined;
+      }
+
+      if (lease.renewalRequest?.status === 'rejected') return false;
+      return lease.renewalRequest?.status === 'pending' || lease.renewalOptions?.autoRenew === true;
+    } catch (error) {
+      this.log.error({ error, luid: lease.luid }, 'Renewal check failed — treating as no renewal');
+      return false;
+    }
+  }
+
+  /**
+   * A stale move-out inspection with a deposit but no proposed refund is not auto-approved.
+   * The PM is asked to decide; touching the inspection restarts the 7-day clock so the
+   * reminder repeats weekly rather than nightly.
+   */
+  private async holdForRefundDecision(
+    inspection: any,
+    systemBotId: Awaited<ReturnType<typeof getSystemBotUserId>>
+  ): Promise<void> {
+    await this.inspectionDAO.updateById(inspection._id.toString(), {
+      $set: { updatedAt: new Date() },
+      ...(systemBotId && {
+        $push: {
+          notes: {
+            note: 'Not auto-closed: the tenant did not respond, but no deposit refund amount has been proposed. A property manager must approve this inspection with a refund amount.',
+            author: 'System',
+            authorId: systemBotId,
+            timestamp: new Date(),
+          },
+        },
+      }),
+    });
+
+    try {
+      const property = await this.propertyDAO.findFirst(
+        { _id: inspection.propertyId },
+        { select: 'managedBy' }
+      );
+      const inspector = inspection.inspectorUid
+        ? await this.userDAO.findFirst({ uid: inspection.inspectorUid, deletedAt: null })
+        : null;
+      const recipient =
+        toId(property?.managedBy) || toId(inspector?._id) || toId(inspection.createdBy);
+      if (!recipient) return;
+
+      await this.notificationService.createNotification(
+        inspection.cuid,
+        NotificationTypeEnum.INSPECTION,
+        {
+          cuid: inspection.cuid,
+          type: NotificationTypeEnum.INSPECTION,
+          title: 'Deposit Refund Decision Needed',
+          message:
+            'The tenant has not responded to a move-out inspection for 7 days. Approve it with the deposit refund amount to close it.',
+          recipientType: RecipientTypeEnum.INDIVIDUAL,
+          recipient,
+          priority: NotificationPriorityEnum.HIGH,
+          actionUrl: `/inspections/${inspection.cuid}/${inspection.iuid}`,
+        }
+      );
+    } catch (error) {
+      this.log.error(
+        { error, iuid: inspection.iuid },
+        'Failed to notify PM about pending deposit refund decision'
+      );
+    }
+  }
+
   // ─── Event Handlers ──────────────────────────────────────────────────────────
+
+  /**
+   * refundInfo.isRefunded only flips once a deposit refund has actually succeeded. The
+   * inspection may sit on a renewal of the lease that holds the deposit record.
+   */
+  private async handlePaymentRefunded(payload: PaymentRefundedPayload): Promise<void> {
+    try {
+      const payment = await this.paymentDAO.findFirst({
+        pytuid: payload.pytuid,
+        cuid: payload.cuid,
+        deletedAt: null,
+      });
+      if (!payment?.lease || payment.paymentType !== PaymentRecordType.SECURITY_DEPOSIT) return;
+
+      const leaseIds = [payment.lease];
+      for (let hop = 0; hop < MAX_LEASE_CHAIN_HOPS; hop++) {
+        const renewal = await this.leaseDAO.findFirst({
+          previousLeaseId: leaseIds[leaseIds.length - 1],
+          cuid: payload.cuid,
+          deletedAt: null,
+        });
+        if (!renewal) break;
+        leaseIds.push(renewal._id);
+      }
+
+      await this.inspectionDAO.updateMany(
+        {
+          cuid: payload.cuid,
+          leaseId: { $in: leaseIds },
+          type: InspectionType.MOVE_OUT,
+          status: InspectionStatus.APPROVED,
+          'refundInfo.isRefunded': false,
+          deletedAt: null,
+        } as any,
+        { $set: { 'refundInfo.isRefunded': true } }
+      );
+    } catch (error) {
+      this.log.error(
+        { error, pytuid: payload.pytuid, cuid: payload.cuid },
+        'Failed to mark move-out inspection deposit as refunded'
+      );
+    }
+  }
 
   private async handleLeaseTerminated(payload: LeaseTerminatedPayload): Promise<void> {
     try {
       const terminalStatuses = [InspectionStatus.APPROVED, InspectionStatus.CANCELLED];
 
+      // Move-out inspections are kept: the terminated lease still needs one for the deposit
+      // refund and offboarding (OffboardingService schedules it on this same event).
       const openInspections = await this.inspectionDAO.list(
         {
           leaseId: payload.leaseId,
           cuid: payload.cuid,
+          type: { $ne: InspectionType.MOVE_OUT },
           status: { $nin: terminalStatuses },
           deletedAt: null,
         } as any,
@@ -1207,6 +1478,14 @@ export class InspectionService implements ICronProvider {
           });
           if (existing) continue;
 
+          if (await this.isRenewalPending(lease)) {
+            this.log.info(
+              { luid: lease.luid },
+              'Renewal in progress — move-out not auto-scheduled'
+            );
+            continue;
+          }
+
           const populatedProperty = lease.property?.id as any;
           const managerId = toId(populatedProperty?.managedBy) || toId(lease.createdBy);
           const inspectionDate = dayjs(lease.duration.endDate).subtract(1, 'day').toDate();
@@ -1254,6 +1533,8 @@ export class InspectionService implements ICronProvider {
       );
 
       for (const lease of reminderLeases.items) {
+        if (await this.isRenewalPending(lease)) continue;
+
         this.emitterService.emit(EventTypes.INSPECTION_REMINDER, {
           cuid: lease.cuid,
           luid: lease.luid,
@@ -1304,26 +1585,40 @@ export class InspectionService implements ICronProvider {
 
       for (const inspection of staleInspections.items) {
         try {
+          // notes.authorId must be a user ObjectId, so the system bot authors the note;
+          // without a seeded bot the inspection still closes, just without the note.
+          const systemBotId = await getSystemBotUserId();
+
+          // Never forfeit a deposit by default: without the PM's proposed refund the
+          // inspection waits for the PM to decide the amount.
+          const proposedRefund = inspection.refundInfo?.proposedRefund;
+          if (inspection.refundInfo && proposedRefund == null) {
+            await this.holdForRefundDecision(inspection, systemBotId);
+            continue;
+          }
+
           const updateFields: Record<string, any> = {
             status: InspectionStatus.APPROVED,
             approvedAt: new Date(),
           };
 
-          // Deposit is forfeited when tenant does not respond
-          if (inspection.refundInfo) {
-            updateFields['refundInfo.isRefunded'] = false;
-          }
+          const noResponseNote = 'Auto-closed: tenant did not respond within 7 days of submission.';
+          const closingNote = inspection.refundInfo
+            ? `${noResponseNote} Deposit refund proposed by the property manager: ${FinancialCalculator.formatCurrency(proposedRefund, inspection.refundInfo.currency)}.`
+            : noResponseNote;
 
           await this.inspectionDAO.updateById(inspection._id.toString(), {
             $set: updateFields,
-            $push: {
-              notes: {
-                note: 'Auto-closed: tenant did not respond within 7 days of submission. Security deposit forfeited.',
-                author: 'System',
-                authorId: inspection.inspectorUid,
-                timestamp: new Date(),
+            ...(systemBotId && {
+              $push: {
+                notes: {
+                  note: closingNote,
+                  author: 'System',
+                  authorId: systemBotId,
+                  timestamp: new Date(),
+                },
               },
-            },
+            }),
           });
 
           // Revert property/unit operational status if set during scheduling
@@ -1357,7 +1652,7 @@ export class InspectionService implements ICronProvider {
             tenantId: toId(inspection.tenantId),
             inspectorUid: inspection.inspectorUid,
             ...(inspection.refundInfo && {
-              refundAmount: 0,
+              refundAmount: proposedRefund,
               depositAmount: inspection.refundInfo.amount,
               currency: inspection.refundInfo.currency,
             }),
@@ -1478,11 +1773,12 @@ export class InspectionService implements ICronProvider {
 
   // ─── Report document persistence (called by upload worker after S3 upload) ────
 
+  /** Saves the generated report PDF; returns what the worker needs to notify the client. */
   async updateReportDocument(
     inspectionId: string,
     pdfResult: { url: string; key?: string; size?: number }
-  ): Promise<string | null> {
-    await this.inspectionDAO.updateById(inspectionId, {
+  ): Promise<{ cuid: string; iuid: string } | null> {
+    const inspection = await this.inspectionDAO.updateById(inspectionId, {
       $set: {
         'reportDocument.url': pdfResult.url,
         'reportDocument.key': pdfResult.key,
@@ -1492,67 +1788,151 @@ export class InspectionService implements ICronProvider {
       },
     });
 
-    const inspection = await this.inspectionDAO.findFirst({ _id: inspectionId });
-    return inspection?.cuid ?? null;
+    return inspection ? { cuid: inspection.cuid, iuid: inspection.iuid } : null;
   }
 
-  // ─── Media persistence (called by upload worker after S3 upload) ─────────────
+  // ─── Uploaded media (saved during the request that sent it) ──────────────────
 
-  async persistUploadedMedia(
+  private uploadInspectionMedia(
+    files: ExtractedMediaFile[] | undefined,
     iuid: string,
-    results: { url: string; key?: string; filename: string; actorId?: string }[],
-    actorId: string,
-    roomIndex?: number
-  ): Promise<string | null> {
-    if (!results?.length) return null;
+    actorId: string
+  ): Promise<UploadResult[]> {
+    if (!files?.length) return Promise.resolve([]);
+    return this.mediaUploadService.uploadRequestFiles(
+      { scannedFiles: files },
+      { resourceName: 'inspection', resourceId: iuid, fieldName: 'media', actorId }
+    );
+  }
 
-    const mediaItems = results.map((r) => ({
-      url: r.url,
-      key: r.key,
-      filename: r.filename,
-      uploadedBy: actorId,
-      uploadedAt: new Date(),
-      status: 'active' as const,
-    }));
+  /** The write that would have referenced these files failed, so nothing points at them. */
+  private async removeUploadsAfterFailedWrite(uploads: UploadResult[], iuid: string) {
+    if (!uploads.length) return;
+    try {
+      await this.mediaUploadService.removeUploadedFiles(uploads);
+    } catch (error) {
+      this.log.error({ error, iuid }, 'Failed to remove files uploaded for a failed write');
+    }
+  }
 
-    let updated;
-    if (roomIndex !== undefined) {
-      // Room-targeted: push to rooms[N].media
-      updated = await this.inspectionDAO.update(
-        { iuid },
-        { $push: { [`rooms.${roomIndex}.media`]: { $each: mediaItems } } }
+  /** Lets everyone viewing the inspection in this client refetch it with the new media. */
+  private async notifyMediaAdded(cuid: string, iuid: string, count: number): Promise<void> {
+    if (!count) return;
+    try {
+      await this.sseService.broadcastToClient(
+        cuid,
+        { resource: 'inspection', action: 'media-updated', resourceUId: iuid, count },
+        'resource-event'
       );
-      this.log.info(
-        { iuid, roomIndex, count: mediaItems.length },
-        '[InspectionService] room media persisted after S3 upload'
-      );
-    } else {
-      // Legacy: push to top-level media
-      updated = await this.inspectionDAO.update(
-        { iuid },
-        { $push: { media: { $each: mediaItems } } }
-      );
-      this.log.info(
-        { iuid, count: mediaItems.length },
-        '[InspectionService] media persisted after S3 upload'
-      );
+    } catch (error) {
+      this.log.warn({ error, iuid }, 'SSE media-updated notify failed (non-fatal)');
+    }
+  }
+
+  /**
+   * Adds uploaded files to the update being written. A file whose field names a room
+   * (rooms[N][media][i][file]) joins that room; any other file joins the top-level media.
+   * When the update replaces `rooms`, room files are appended to the replacement list —
+   * Mongo rejects a $push into rooms.N.media alongside a $set of rooms. Returns the $push
+   * for everything not merged into the $set.
+   */
+  private _placeUploadedMedia(
+    updates: Record<string, any>,
+    uploads: UploadResult[],
+    actorId: string
+  ): Record<string, { $each: IInspectionMedia[] }> {
+    const push: Record<string, { $each: IInspectionMedia[] }> = {};
+    const append = (path: string, item: IInspectionMedia) => {
+      push[path] = push[path] ?? { $each: [] };
+      push[path].$each.push(item);
+    };
+
+    for (const upload of uploads) {
+      const item = {
+        url: upload.url,
+        key: upload.key,
+        filename: upload.filename,
+        uploadedBy: new Types.ObjectId(actorId),
+        uploadedAt: new Date(),
+        status: 'active',
+      } as IInspectionMedia;
+      const roomMatch = upload.fieldName?.match(/^rooms\[(\d+)\]\[media\]/);
+      const roomIndex = roomMatch ? parseInt(roomMatch[1], 10) : undefined;
+
+      if (roomIndex === undefined) {
+        append('media', item);
+      } else if (!Array.isArray(updates.rooms)) {
+        append(`rooms.${roomIndex}.media`, item);
+      } else if (updates.rooms[roomIndex]) {
+        const room = updates.rooms[roomIndex];
+        room.media = [...(room.media ?? []), item];
+      } else {
+        // The replacement rooms list has no such room; keep the file on the inspection
+        append('media', item);
+      }
     }
 
-    return (updated as any)?.cuid ?? null;
+    return push;
+  }
+
+  /** Signs media URLs on a written inspection like a read does, so new files show at once. */
+  private async withSignedMedia(inspection: IInspectionDocument) {
+    const doc: any = inspection?.toObject ? inspection.toObject() : inspection;
+    if (!doc) return doc;
+    if (doc.media?.length) await this.s3Service.signFileUrls(doc.media);
+    for (const room of doc.rooms ?? []) {
+      if (room.media?.length) await this.s3Service.signFileUrls(room.media);
+    }
+    return doc;
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────────
 
   private static readonly SELF_ACTION_EXEMPT_ROLES = new Set(['super-admin', 'admin']);
 
+  /**
+   * Resolves the inspector to a real user uid. A client-supplied inspector must be a uid of a
+   * user connected to this client; otherwise the scheduling actor (a User _id) becomes the
+   * inspector. Never falls back to writing an _id into inspectorUid.
+   */
+  private async _resolveInspectorUid(
+    cuid: string,
+    actorUserId: string,
+    requestedInspectorUid?: string
+  ): Promise<string> {
+    if (requestedInspectorUid) {
+      const inspector = await this.userDAO.findFirst(
+        {
+          uid: requestedInspectorUid,
+          cuids: { $elemMatch: { cuid, isConnected: true } },
+          deletedAt: null,
+        },
+        { projection: 'uid' }
+      );
+      if (!inspector?.uid) {
+        throw new BadRequestError({ message: 'Inspector not found' });
+      }
+      return inspector.uid;
+    }
+
+    const actor = Types.ObjectId.isValid(actorUserId)
+      ? await this.userDAO.findFirst({ _id: actorUserId, deletedAt: null }, { projection: 'uid' })
+      : null;
+    if (!actor?.uid) {
+      throw new BadRequestError({ message: 'Inspector not found' });
+    }
+    return actor.uid;
+  }
+
+  /** Both ids are user uids (controllers pass currentuser.uid). */
   private _enforceNoSelfAction(
     inspectorUid: string | undefined,
-    userId: string,
+    actorUid: string,
     userRole: string,
     action: string
   ): void {
     if (InspectionService.SELF_ACTION_EXEMPT_ROLES.has(userRole)) return;
-    if (inspectorUid && inspectorUid === userId) {
+    if (inspectorUid && inspectorUid === actorUid) {
       throw new ForbiddenError({
         message: `Inspector cannot ${action} their own inspection`,
       });
@@ -1564,6 +1944,60 @@ export class InspectionService implements ICronProvider {
     if (!allowed || !allowed.includes(next)) {
       throw new BadRequestError({ message: `Cannot transition from ${current} to ${next}` });
     }
+  }
+
+  /**
+   * Builds the rooms to persist on update without trusting client-sent media: every media entry
+   * comes from the stored inspection, matched by S3 key, so a client can neither inject keys
+   * (which would later be signed or deleted) nor persist expiring signed URLs.
+   *
+   * mediaToRemove indices are recorded by the UI as it splices its local copy, so they are
+   * replayed in order against the stored lists. New uploads are appended at the end, so earlier
+   * indices stay valid. Stored media the payload omits (e.g. uploaded after the page loaded)
+   * stays in its room; only explicitly removed media is dropped and its S3 key returned.
+   */
+  private _mergeRoomMedia(
+    storedRooms: IInspectionRoom[],
+    submittedRooms: Partial<IInspectionRoom>[],
+    mediaToRemove: { roomIndex: number; mediaIndex: number }[]
+  ): { rooms: Partial<IInspectionRoom>[]; removedKeys: string[] } {
+    const toPlain = (m: any): IInspectionMedia =>
+      typeof m?.toObject === 'function' ? m.toObject() : m;
+    const remainingByRoom = storedRooms.map((room) => (room.media ?? []).map(toPlain));
+
+    const removedKeys: string[] = [];
+    for (const { roomIndex, mediaIndex } of mediaToRemove) {
+      const roomMedia = remainingByRoom[roomIndex];
+      if (!roomMedia?.[mediaIndex]) continue;
+      const [removed] = roomMedia.splice(mediaIndex, 1);
+      if (removed.key) removedKeys.push(removed.key);
+    }
+
+    const storedByKey = new Map<string, IInspectionMedia>();
+    for (const item of remainingByRoom.flat()) {
+      if (item.key) storedByKey.set(item.key, item);
+    }
+
+    const claimedKeys = new Set<string>();
+    const roomsWithClaimedMedia = submittedRooms.map((room) => {
+      const claimed: IInspectionMedia[] = [];
+      for (const { key } of room.media ?? []) {
+        const storedItem = key ? storedByKey.get(key) : undefined;
+        if (!storedItem || claimedKeys.has(key!)) continue;
+        claimedKeys.add(key!);
+        claimed.push(storedItem);
+      }
+      return { room, claimed };
+    });
+
+    const rooms = roomsWithClaimedMedia.map(({ room, claimed }, index) => {
+      const unclaimedStored = (remainingByRoom[index] ?? []).filter(
+        (item) => !item.key || !claimedKeys.has(item.key)
+      );
+      return { ...room, media: [...claimed, ...unclaimedStored] };
+    });
+
+    return { rooms, removedKeys };
   }
 
   private _averageConditionScore(rooms: IInspectionRoom[]): number | null {

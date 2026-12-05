@@ -8,12 +8,10 @@ import hpp from 'hpp';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import * as Sentry from '@sentry/node';
 import { routes } from '@routes/index';
 import cookieParser from 'cookie-parser';
 import swaggerUi from 'swagger-ui-express';
 import { envVariables } from '@shared/config';
-import sanitizer from 'perfect-express-sanitizer';
 import mongoSanitize from 'express-mongo-sanitize';
 import { generateOpenApiDocument } from '@shared/openapi';
 import { httpStatusCodes, createLogger } from '@utils/index';
@@ -23,6 +21,7 @@ import { rateLimiterFactory } from '@shared/middlewares/rateLimiterFactory';
 import express, { Application, urlencoded, Response, Request } from 'express';
 import {
   errorHandlerMiddleware,
+  requestSanitizer,
   scopedMiddleware,
   setUserLanguage,
   isAuthenticated,
@@ -61,7 +60,9 @@ export class App implements IAppSetup {
       initBullBoardAdapter();
     }
     this.routes(this.expApp);
-    this.expApp.use(Sentry.expressErrorHandler());
+    // errorHandlerMiddleware is the only Sentry reporter: it captures true 500s with requestId and
+    // user tags. Sentry's Express handler ran first and treated status-less errors (validation,
+    // JWT) as 500s, and marked the error as captured so our tagged capture was skipped.
     this.expApp.use(errorHandlerMiddleware);
   };
 
@@ -69,13 +70,7 @@ export class App implements IAppSetup {
     app.set('trust proxy', 1); // Trust Railway's load balancer (1 hop)
     app.use(hpp());
     app.use(helmet());
-    app.use(
-      sanitizer.clean({
-        xss: true,
-        noSql: true,
-        level: 3,
-      })
-    );
+    app.use(requestSanitizer);
     app.use(
       cors({
         credentials: true,
@@ -181,6 +176,7 @@ export class App implements IAppSetup {
     app.use(`${this.BASE_PATH}/users`, routes.userRoutes);
     app.use(`${this.BASE_PATH}/leases`, routes.leaseRoutes);
     app.use(`${this.BASE_PATH}/reports`, routes.reportRoutes);
+    app.use(`${this.BASE_PATH}/search`, routes.searchRoutes);
     app.use(`${this.BASE_PATH}/clients`, routes.clientRoutes);
     app.use(`${this.BASE_PATH}/vendors`, routes.vendorRoutes);
     app.use(`${this.BASE_PATH}/metrics`, routes.metricsRoutes);

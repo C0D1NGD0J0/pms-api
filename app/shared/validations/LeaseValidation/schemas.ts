@@ -1,55 +1,13 @@
 import { z } from 'zod';
-import { Types } from 'mongoose';
-import { UserDAO } from '@dao/userDAO';
-import { PropertyDAO } from '@dao/propertyDAO';
+import dayjs from 'dayjs';
+import { LeaseTerminationReasonCode } from '@interfaces/lease.interface';
 
-import { getContainer, calendarDate } from '../UtilsValidation';
-
-export const isValidProperty = async (propertyId: string, cuid: string) => {
-  try {
-    if (!propertyId || !Types.ObjectId.isValid(propertyId)) {
-      return false;
-    }
-
-    const { propertyDAO }: { propertyDAO: PropertyDAO } = (await getContainer()).cradle;
-    const property = await propertyDAO.findFirst({
-      _id: new Types.ObjectId(propertyId),
-      cuid,
-      deletedAt: null,
-    });
-
-    return !!property;
-  } catch (error) {
-    console.error('Error validating property:', error);
-    return false;
-  }
-};
-
-export const isValidTenant = async (tenantId: string, cuid: string) => {
-  try {
-    if (!tenantId || !Types.ObjectId.isValid(tenantId)) {
-      return false;
-    }
-
-    const { userDAO }: { userDAO: UserDAO } = (await getContainer()).cradle;
-    const user = await userDAO.findFirst({
-      _id: new Types.ObjectId(tenantId),
-      activecuid: cuid,
-      deletedAt: null,
-    });
-
-    if (!user) {
-      return false;
-    }
-
-    // Verify user has 'tenant' role for this client
-    const clientAccess = user.cuids.find((c: any) => c.cuid === cuid);
-    return clientAccess && clientAccess.roles.includes('tenant');
-  } catch (error) {
-    console.error('Error validating tenant:', error);
-    return false;
-  }
-};
+import {
+  partialWithoutDefaults,
+  shortUidString,
+  optionalBlank,
+  calendarDate,
+} from '../UtilsValidation';
 
 // Enum Schemas
 export const LeaseStatusEnum = z.enum([
@@ -65,7 +23,15 @@ export const LeaseTypeEnum = z.enum(['fixed_term', 'month_to_month']);
 
 export const SigningMethodEnum = z.enum(['electronic', 'manual', 'pending']);
 
-export const PaymentMethodEnum = z.enum(['auto-debit', 'cash', 'e-transfer', 'check']);
+export const PaymentMethodEnum = z.enum([
+  'auto-debit',
+  'cash',
+  'e-transfer',
+  'check',
+  'bank-transfer',
+]);
+export const ProcessingFeePayerEnum = z.enum(['landlord', 'tenant']);
+export const RentPaymentFrequencyEnum = z.enum(['monthly', 'annual']);
 
 export const UtilityEnum = z.enum([
   'water',
@@ -81,15 +47,50 @@ export const UtilityEnum = z.enum([
 
 export const SignatureRoleEnum = z.enum(['tenant', 'co_tenant', 'landlord', 'property_manager']);
 
-export const SignatureActionEnum = z.enum(['send', 'manual', 'cancel']);
+export const SignatureActionEnum = z.enum(['send', 'cancel']);
 
 export const ESignatureProviderEnum = z.enum(['hellosign', 'boldsign', 'docusign', 'pandadoc']);
 
 export const ESignatureStatusEnum = z.enum(['draft', 'sent', 'signed', 'declined', 'voided']);
 
+// Mirrors the templateType enum on the lease model
+export const LeaseTemplateTypeEnum = z.enum([
+  'generic',
+  'residential-single-family',
+  'residential-apartment',
+  'commercial-office',
+  'commercial-retail',
+  'short-term-rental',
+]);
+
+const OptionalTemplateTypeSchema = optionalBlank(LeaseTemplateTypeEnum);
+
+// Lease-level toggles persisted on the lease model (read by PDF generation, payments, inspections)
+const LeaseOptionFlagsSchema = z.object({
+  includeManagementFee: z.boolean().optional(),
+  includeParkingInfo: z.boolean().optional(),
+  generateFirstPaymentOnActivation: z.boolean().optional(),
+  autoScheduleInspection: z
+    .object({
+      moveIn: z.boolean(),
+      moveOut: z.boolean(),
+    })
+    .optional(),
+});
+
 // Nested Object Schemas
+// Annual leases also send annualRentAmount; the service then sets rentAmount to annual / 12
+// and applies the annual rules (see applyRentFrequencyRules in leaseHelpers).
 export const LeaseFeesSchema = z.object({
   rentAmount: z.coerce.number().positive('Monthly rent must be a positive number'),
+  paymentFrequency: RentPaymentFrequencyEnum.optional(),
+  // 0 is allowed here (monthly forms send it); annual leases are checked by the service
+  annualRentAmount: z.coerce.number().min(0, 'Annual rent cannot be negative').optional(),
+  paymentInstructions: z
+    .string()
+    .trim()
+    .max(1000, 'Payment instructions cannot exceed 1000 characters')
+    .optional(),
   currency: z.string().length(3, 'Currency must be a 3-letter code').default('USD'),
   rentDueDay: z.coerce.number().int().min(1, 'Rent due day must be between 1-31').max(31),
   securityDeposit: z.coerce.number().min(0, 'Security deposit must be non-negative'),
@@ -101,7 +102,8 @@ export const LeaseFeesSchema = z.object({
     .min(0, 'Late fee percentage must be non-negative')
     .max(100, 'Late fee percentage cannot exceed 100')
     .optional(),
-  acceptedPaymentMethod: PaymentMethodEnum.optional(),
+  acceptedPaymentMethod: optionalBlank(PaymentMethodEnum),
+  processingFeePayer: ProcessingFeePayerEnum.default('landlord'),
 });
 
 export const LeaseDurationSchema = z.object({
@@ -112,10 +114,12 @@ export const LeaseDurationSchema = z.object({
   terminationDate: calendarDate('Termination date must be a valid date').optional(),
 });
 
+// Public ids only: pid, unit puid and the manager's user uid (resolved within the client)
 export const LeasePropertySchema = z.object({
-  id: z.string().min(1, 'Property ID is required'),
+  pid: shortUidString,
   address: z.string().min(5, 'Property address must be at least 5 characters').optional(),
-  unitId: z.string().optional(),
+  puid: optionalBlank(shortUidString),
+  managedBy: optionalBlank(shortUidString),
 });
 
 export const CoTenantSchema = z.object({
@@ -142,6 +146,7 @@ const RenewalOptionsBaseSchema = z.object({
   enableAutoSendForSignature: z.boolean().optional(),
   noticePeriodDays: z.coerce.number().int().min(0).optional(),
   renewalTermMonths: z.coerce.number().int().min(0).optional(),
+  autoApproveRenewal: z.boolean().optional(),
 });
 
 export const RenewalOptionsSchema = RenewalOptionsBaseSchema.superRefine((data, ctx) => {
@@ -151,7 +156,7 @@ export const RenewalOptionsSchema = RenewalOptionsBaseSchema.superRefine((data, 
       code: z.ZodIssueCode.too_small,
       minimum: 1,
       inclusive: true,
-      type: 'number',
+      origin: 'number',
       message: 'Notice period must be at least 1 day',
       path: ['noticePeriodDays'],
     });
@@ -161,7 +166,7 @@ export const RenewalOptionsSchema = RenewalOptionsBaseSchema.superRefine((data, 
       code: z.ZodIssueCode.too_small,
       minimum: 1,
       inclusive: true,
-      type: 'number',
+      origin: 'number',
       message: 'Renewal term must be at least 1 month',
       path: ['renewalTermMonths'],
     });
@@ -171,7 +176,7 @@ export const RenewalOptionsSchema = RenewalOptionsBaseSchema.superRefine((data, 
       code: z.ZodIssueCode.too_small,
       minimum: 1,
       inclusive: true,
-      type: 'number',
+      origin: 'number',
       message: 'Days before expiry to generate renewal must be at least 1',
       path: ['daysBeforeExpiryToGenerateRenewal'],
     });
@@ -181,40 +186,11 @@ export const RenewalOptionsSchema = RenewalOptionsBaseSchema.superRefine((data, 
       code: z.ZodIssueCode.too_small,
       minimum: 1,
       inclusive: true,
-      type: 'number',
+      origin: 'number',
       message: 'Days before expiry to auto-send signature must be at least 1',
       path: ['daysBeforeExpiryToAutoSendSignature'],
     });
   }
-});
-
-export const RenewLeaseSchema = z.object({
-  duration: z
-    .object({
-      startDate: calendarDate().optional(),
-      endDate: calendarDate().optional(),
-    })
-    .optional(),
-
-  fees: z
-    .object({
-      rentAmount: z
-        .number({ invalid_type_error: 'Monthly rent must be a number' })
-        .min(0, 'Monthly rent must be a positive number')
-        .optional(),
-      lateFeeType: z.enum(['fixed', 'percentage']).optional(),
-      lateFeeAmount: z.number().min(0).optional(),
-      lateFeePercentage: z.number().min(0).max(100).optional(),
-      lateFeeDays: z.number().int().min(0).optional(),
-    })
-    .optional(),
-
-  petPolicy: z
-    .object({
-      deposit: z.number().min(0, 'Pet deposit must be a positive number').optional(),
-      monthlyFee: z.number().min(0, 'Pet monthly fee must be a positive number').optional(),
-    })
-    .optional(),
 });
 
 export const InternalNoteSchema = z.object({
@@ -225,7 +201,8 @@ export const InternalNoteSchema = z.object({
     .max(2000, 'Note text cannot exceed 2000 characters'),
   html: z.string().trim().max(10000, 'Note HTML cannot exceed 10000 characters').optional(),
   author: z.string().min(1, 'Author name is required'),
-  authorId: z.string().min(1, 'Author ID is required'),
+  // the author's user uid; a new note without one is attributed to the current user
+  authorId: optionalBlank(shortUidString),
   timestamp: z.union([z.date(), z.string()]).optional(),
 });
 
@@ -235,9 +212,39 @@ export const LegalTermsSchema = z.object({
   url: z.string().url('Invalid URL format for legal terms').optional(),
 });
 
+// Renewal payload mirrors the renewal form data (GET lease_renewal); money is in major units and
+// converted to cents by the service. Currency is omitted — a renewal keeps the original lease currency.
+export const RenewLeaseSchema = z.object({
+  duration: LeaseDurationSchema.pick({ startDate: true, endDate: true, moveInDate: true })
+    .partial()
+    .optional(),
+  fees: partialWithoutDefaults(LeaseFeesSchema.omit({ currency: true })).optional(),
+  petPolicy: PetPolicySchema.optional(),
+  renewalOptions: partialWithoutDefaults(RenewalOptionsBaseSchema).optional(),
+  utilitiesIncluded: z.array(UtilityEnum).optional(),
+  coTenants: z.array(CoTenantSchema).optional(),
+  legalTerms: optionalBlank(LegalTermsSchema),
+  // Renewal takes a single free-text note; the service wraps it into an internal note entry
+  internalNotes: z.string().trim().max(2000, 'Note text cannot exceed 2000 characters').optional(),
+  // A renewal keeps the lease's property, unit and tenant: pid, puid and the tenant's uid, when
+  // sent, must name the lease being renewed. managedBy (a user uid) reassigns the renewal's manager.
+  property: z
+    .object({
+      pid: optionalBlank(shortUidString),
+      puid: optionalBlank(shortUidString),
+      managedBy: optionalBlank(shortUidString),
+    })
+    .optional(),
+  tenantInfo: z.object({ uid: optionalBlank(shortUidString) }).optional(),
+});
+
+// firstName/lastName are required by the service only when inviting a new tenant by email
 export const TenantInfoSchema = z.object({
-  id: z.string().min(1, 'Tenant ID must be provided').nullable().optional(),
+  // an existing tenant's user uid
+  uid: optionalBlank(shortUidString),
   email: z.string().email('Invalid email format').or(z.literal('')).nullable().optional(),
+  firstName: z.string().trim().max(50, 'First name must be at most 50 characters').optional(),
+  lastName: z.string().trim().max(50, 'Last name must be at most 50 characters').optional(),
 });
 
 export const LeaseDocumentItemSchema = z.object({
@@ -280,20 +287,15 @@ const BaseLeaseSchemaObject = z.object({
   legalTerms: LegalTermsSchema.optional(),
   internalNotes: z.array(InternalNoteSchema).optional(),
   leaseDocument: z.array(LeaseDocumentItemSchema).optional(),
-  autoScheduleInspection: z
-    .object({
-      moveIn: z.boolean(),
-      moveOut: z.boolean(),
-    })
-    .optional(),
+  templateType: OptionalTemplateTypeSchema,
+  ...LeaseOptionFlagsSchema.shape,
 });
 
 export const CreateLeaseSchema = BaseLeaseSchemaObject.omit({ cuid: true })
   .refine(
     (data) => {
       return (
-        (data.tenantInfo.id && data.tenantInfo.id.trim() !== '') ||
-        (data.tenantInfo.email && data.tenantInfo.email.trim() !== '')
+        !!data.tenantInfo.uid || (data.tenantInfo.email && data.tenantInfo.email.trim() !== '')
       );
     },
     {
@@ -327,31 +329,24 @@ export const CreateLeaseSchema = BaseLeaseSchemaObject.omit({ cuid: true })
     }
   );
 
+// status and eSignature are deliberately absent: they only change through the lease
+// lifecycle endpoints (activate, signature request, terminate) and signing webhooks
 export const UpdateLeaseSchema = z
   .object({
-    status: LeaseStatusEnum.optional(),
     property: LeasePropertySchema.partial().optional(),
     duration: LeaseDurationSchema.partial().optional(),
-    fees: LeaseFeesSchema.partial().optional(),
+    fees: partialWithoutDefaults(LeaseFeesSchema).optional(),
     type: LeaseTypeEnum.optional(),
     signingMethod: SigningMethodEnum.optional(),
-    eSignature: ESignatureSchema.optional(),
     utilitiesIncluded: z.array(UtilityEnum).optional(),
     coTenants: z.array(CoTenantSchema).optional(),
     petPolicy: PetPolicySchema.partial().optional(),
-    renewalOptions: RenewalOptionsBaseSchema.partial().optional(),
+    renewalOptions: partialWithoutDefaults(RenewalOptionsBaseSchema).optional(),
     legalTerms: LegalTermsSchema.optional(),
     internalNotes: z.array(InternalNoteSchema).optional(),
     leaseDocument: z.array(LeaseDocumentItemSchema).optional(),
-    templateType: z
-      .enum([
-        'residential-single-family',
-        'residential-apartment',
-        'commercial-office',
-        'commercial-retail',
-        'short-term-rental',
-      ])
-      .optional(),
+    templateType: OptionalTemplateTypeSchema,
+    ...LeaseOptionFlagsSchema.shape,
   })
   .refine(
     (data) => {
@@ -417,7 +412,6 @@ export const FilterLeasesSchema = z.object({
     .object({
       status: z.string().optional(),
       cuid: z.string().optional(),
-      propertyId: z.string().optional(),
       search: z.string().max(100, 'Search term must be less than 100 characters').optional(),
       unitPuid: z.string().optional(),
     })
@@ -439,11 +433,23 @@ export const FilterLeasesSchema = z.object({
     .optional(),
 });
 
-// Activate Lease Schema
+// Signers recorded when a lease is activated manually
+export const ManualSignerSchema = z.object({
+  name: z.string().trim().min(1, 'Signer name is required').max(100),
+  email: z.string().email('Invalid signer email format'),
+  role: SignatureRoleEnum,
+});
+
+// Activate Lease Schema — sent as multipart/form-data alongside the 'signedDocument' file,
+// so signedBy may arrive as a JSON string (validateRequest parses it) and blanks mean "not set"
 export const ActivateLeaseSchema = z.object({
-  moveInDate: calendarDate('Move-in date must be a valid date').optional(),
-  signedDate: calendarDate('Signed date must be a valid date').optional(),
-  notes: z.string().max(500, 'Notes must be at most 500 characters').optional(),
+  signedDate: calendarDate('Signed date must be a valid date').refine(
+    (date) => dayjs(date).startOf('day').valueOf() <= dayjs().endOf('day').valueOf(),
+    { message: 'Signed date cannot be in the future' }
+  ),
+  moveInDate: optionalBlank(calendarDate('Move-in date must be a valid date')),
+  notes: optionalBlank(z.string().trim().max(500, 'Notes must be at most 500 characters')),
+  signedBy: z.array(ManualSignerSchema).max(20, 'Too many signers').optional(),
 });
 
 // Terminate Lease Schema
@@ -455,6 +461,8 @@ export const TerminateLeaseSchema = z
       .string()
       .min(10, 'Termination reason must be at least 10 characters')
       .max(500, 'Termination reason must be at most 500 characters'),
+    // Drives notice-period exemptions; terminationReason stays free text for the record
+    reasonCode: z.nativeEnum(LeaseTerminationReasonCode).optional(),
     notes: z.string().max(1000, 'Notes must be at most 1000 characters').optional(),
   })
   .refine(
@@ -472,29 +480,14 @@ export const TerminateLeaseSchema = z
     }
   );
 
-// Signature Action Schema
+// Signature Action Schema — manual signing is recorded through the activate endpoint
 export const SignatureActionSchema = z.object({
   action: SignatureActionEnum,
 });
 
-export const ExpiringLeasesQuerySchema = z.object({
-  daysThreshold: z.coerce.number().int().min(1).max(365).default(30),
-  status: z.array(LeaseStatusEnum).optional(),
-  propertyId: z.string().optional(),
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(10),
-});
-
 export const LeaseStatsQuerySchema = z.object({
-  propertyId: z.string().optional(),
-  startDate: z.coerce.date().optional(),
-  endDate: z.coerce.date().optional(),
-});
-
-export const ExportLeasesQuerySchema = z.object({
-  format: z.enum(['csv', 'excel']).default('csv'),
-  status: z.array(LeaseStatusEnum).optional(),
-  propertyId: z.string().optional(),
+  // the property's pid, resolved within the client
+  pid: optionalBlank(shortUidString),
   startDate: z.coerce.date().optional(),
   endDate: z.coerce.date().optional(),
 });
@@ -619,12 +612,6 @@ export const GetLeaseByIdQuerySchema = z.object({
         .pipe(z.array(z.enum(['payments', 'documents', 'activity', 'timeline', 'all']))),
     ])
     .optional(),
-});
-
-export const LeaseIdParamSchema = z.object({
-  leaseId: z.string().refine((id) => Types.ObjectId.isValid(id), {
-    message: 'Invalid lease ID format',
-  }),
 });
 
 export const ApproveLeaseSchema = z.object({

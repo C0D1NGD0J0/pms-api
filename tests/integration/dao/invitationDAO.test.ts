@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { InvitationDAO } from '@dao/invitationDAO';
 import { clearTestDatabase } from '@tests/helpers';
 import { Invitation, Client, User } from '@models/index';
+import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { IUserRole, ROLES } from '@shared/constants/roles.constants';
 
 describe('InvitationDAO Integration Tests', () => {
@@ -103,7 +104,7 @@ describe('InvitationDAO Integration Tests', () => {
     });
 
     it('should create invitation with linkedVendorUid', async () => {
-      const vendorId = new Types.ObjectId();
+      const vendorVuid = 'GNTM8EMXMA2Z';
       const invitationData = {
         inviteeEmail: 'vendor@example.com',
         role: IUserRole.VENDOR,
@@ -112,7 +113,7 @@ describe('InvitationDAO Integration Tests', () => {
           firstName: 'Vendor',
           lastName: 'User',
         },
-        linkedVendorUid: vendorId.toString(),
+        linkedVendorUid: vendorVuid,
       };
 
       const invitation = await invitationDAO.createInvitation(
@@ -121,7 +122,7 @@ describe('InvitationDAO Integration Tests', () => {
         testClientId.toString()
       );
 
-      expect(invitation.linkedVendorUid).toEqual(vendorId);
+      expect(invitation.linkedVendorUid).toBe(vendorVuid);
     });
 
     it('should set expiresAt to 1 day from creation', async () => {
@@ -200,15 +201,36 @@ describe('InvitationDAO Integration Tests', () => {
         },
       });
 
-      const found = await invitationDAO.findByToken('test-token-123');
+      const found = await invitationDAO.findByToken('test-token-123', testClientId.toString());
 
       expect(found).not.toBeNull();
       expect(found?.iuid).toBe(created.iuid);
       expect(found?.inviteeEmail).toBe('token@example.com');
     });
 
+    it('should return null when the token belongs to another client', async () => {
+      await Invitation.create({
+        invitedBy: testInviterId,
+        inviteeEmail: 'scoped-token@example.com',
+        clientId: testClientId,
+        role: IUserRole.STAFF,
+        status: 'pending',
+        invitationToken: 'scoped-token-123',
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        personalInfo: { firstName: 'Scoped', lastName: 'Token' },
+        metadata: { remindersSent: 0 },
+      });
+
+      const found = await invitationDAO.findByToken(
+        'scoped-token-123',
+        new Types.ObjectId().toString()
+      );
+
+      expect(found).toBeNull();
+    });
+
     it('should return null for non-existent token', async () => {
-      const found = await invitationDAO.findByToken('non-existent-token');
+      const found = await invitationDAO.findByToken('non-existent-token', testClientId.toString());
 
       expect(found).toBeNull();
     });
@@ -567,7 +589,7 @@ describe('InvitationDAO Integration Tests', () => {
         },
       });
 
-      const vendorId = new Types.ObjectId();
+      const vendorVuid = 'GNTM8EMXMA2Z';
       const updateData = {
         inviteeEmail: 'vendor@example.com',
         role: IUserRole.VENDOR,
@@ -576,7 +598,7 @@ describe('InvitationDAO Integration Tests', () => {
           firstName: 'Vendor',
           lastName: 'User',
         },
-        linkedVendorUid: vendorId.toString(),
+        linkedVendorUid: vendorVuid,
       };
 
       const updated = await invitationDAO.updateInvitation(
@@ -585,11 +607,11 @@ describe('InvitationDAO Integration Tests', () => {
         updateData
       );
 
-      expect(updated?.linkedVendorUid).toEqual(vendorId);
+      expect(updated?.linkedVendorUid).toBe(vendorVuid);
     });
 
     it('should remove linkedVendorUid when not provided', async () => {
-      const vendorId = new Types.ObjectId();
+      const vendorVuid = 'GNTM8EMXMA2Z';
       const created = await Invitation.create({
         invitedBy: testInviterId,
         inviteeEmail: 'vendor2@example.com',
@@ -602,7 +624,7 @@ describe('InvitationDAO Integration Tests', () => {
           firstName: 'Vendor',
           lastName: 'Two',
         },
-        linkedVendorUid: vendorId,
+        linkedVendorUid: vendorVuid,
         metadata: {
           remindersSent: 0,
         },
@@ -625,6 +647,41 @@ describe('InvitationDAO Integration Tests', () => {
       );
 
       expect(updated?.linkedVendorUid).toBeNull();
+    });
+
+    it('should keep saved role info that a partial edit does not resend', async () => {
+      const created = await Invitation.create({
+        invitedBy: testInviterId,
+        inviteeEmail: 'partial-edit@example.com',
+        clientId: testClientId,
+        role: IUserRole.STAFF,
+        status: 'draft',
+        invitationToken: 'partial-edit-token',
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        personalInfo: { firstName: 'Partial', lastName: 'Edit' },
+        metadata: {
+          remindersSent: 3,
+          lastReminderSent: new Date(),
+          inviteMessage: 'Original message',
+          employeeInfo: { jobTitle: 'Leasing Agent', department: EmployeeDepartment.OPERATIONS },
+        },
+      });
+
+      const updated = await invitationDAO.updateInvitation(created.iuid, testClientId.toString(), {
+        inviteeEmail: 'partial-edit@example.com',
+        role: IUserRole.STAFF,
+        status: 'draft',
+        personalInfo: { firstName: 'Partial', lastName: 'Edit' },
+        metadata: { employeeInfo: { jobTitle: 'Senior Leasing Agent' } },
+      });
+
+      expect(updated?.metadata.employeeInfo).toEqual({
+        jobTitle: 'Senior Leasing Agent',
+        department: EmployeeDepartment.OPERATIONS,
+      });
+      expect(updated?.metadata.inviteMessage).toBe('Original message');
+      expect(updated?.metadata.remindersSent).toBe(0);
+      expect(updated?.metadata.lastReminderSent).toBeUndefined();
     });
   });
 
@@ -690,6 +747,54 @@ describe('InvitationDAO Integration Tests', () => {
     });
   });
 
+  describe('updateInvitationStatus with fromStatuses', () => {
+    const createPending = (email: string, token: string) =>
+      Invitation.create({
+        invitedBy: testInviterId,
+        inviteeEmail: email,
+        clientId: testClientId,
+        role: IUserRole.STAFF,
+        status: 'pending',
+        invitationToken: token,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        personalInfo: { firstName: 'Sent', lastName: 'Test' },
+        metadata: { remindersSent: 0 },
+      });
+
+    it('should mark a pending invitation as sent', async () => {
+      const created = await createPending('mark-sent@example.com', 'mark-sent-token');
+
+      const updated = await invitationDAO.updateInvitationStatus(
+        created._id.toString(),
+        testClientId.toString(),
+        'sent',
+        ['pending']
+      );
+
+      expect(updated?.status).toBe('sent');
+    });
+
+    it('should not overwrite an invitation revoked before its email finished sending', async () => {
+      const created = await createPending('revoked-first@example.com', 'revoked-first-token');
+      await invitationDAO.revokeInvitation(
+        created.iuid,
+        testClientId.toString(),
+        testInviterId.toString()
+      );
+
+      const updated = await invitationDAO.updateInvitationStatus(
+        created._id.toString(),
+        testClientId.toString(),
+        'sent',
+        ['pending']
+      );
+
+      expect(updated).toBeNull();
+      const stored = await Invitation.findById(created._id);
+      expect(stored?.status).toBe('revoked');
+    });
+  });
+
   describe('revokeInvitation', () => {
     it('should revoke invitation with reason', async () => {
       const created = await Invitation.create({
@@ -722,6 +827,7 @@ describe('InvitationDAO Integration Tests', () => {
       expect(updated?.revokedBy).toEqual(revokerId);
       expect(updated?.revokedAt).toBeInstanceOf(Date);
       expect(updated?.revokeReason).toBe('No longer needed');
+      expect(updated?.invitationToken).toBeUndefined();
     });
 
     it('should revoke invitation without reason', async () => {

@@ -11,8 +11,17 @@ import { setupAllExternalMocks } from '@tests/setup/externalMocks';
 import { ProfileService } from '@services/profile/profile.service';
 import { PermissionService } from '@services/permission/permission.service';
 import { beforeEach, beforeAll, describe, expect, it } from '@jest/globals';
-import { PropertyUnit, Property, Profile, Client, Vendor, User } from '@models/index';
 import {
+  PaymentProcessor,
+  PropertyUnit,
+  Property,
+  Profile,
+  Client,
+  Vendor,
+  User,
+} from '@models/index';
+import {
+  PaymentProcessorDAO,
   PropertyUnitDAO,
   PropertyDAO,
   ProfileDAO,
@@ -39,6 +48,7 @@ describe('UserController Integration Tests', () => {
   let tenantUser: any;
 
   let resetContextOverrides: ReturnType<typeof createControllerTestApp>['resetContextOverrides'];
+  let setContextUser: ReturnType<typeof createControllerTestApp>['setContextUser'];
 
   // Route path constants
   const FILTERED_USERS_PATH = '/api/v1/users/:cuid/users';
@@ -133,7 +143,7 @@ describe('UserController Integration Tests', () => {
     });
 
     const mockMediaUploadService = {
-      handleFiles: jest.fn().mockResolvedValue({ hasFiles: false }),
+      uploadRequestFiles: jest.fn().mockResolvedValue([]),
       handleMediaDeletion: jest.fn(),
       handleAvatarDeletion: jest.fn(),
     } as any;
@@ -166,7 +176,7 @@ describe('UserController Integration Tests', () => {
         invalidateUserDetail: jest.fn().mockResolvedValue(undefined),
         invalidateUserLists: jest.fn().mockResolvedValue(undefined),
       } as any,
-      paymentProcessorDAO: {} as any,
+      paymentProcessorDAO: new PaymentProcessorDAO({ paymentProcessorModel: PaymentProcessor }),
       subscriptionDAO: {} as any,
       leaseDAO: {
         list: jest.fn().mockResolvedValue({ items: [], pagination: { total: 0 } }),
@@ -197,6 +207,7 @@ describe('UserController Integration Tests', () => {
       paymentGatewayService: {} as any,
       paymentProcessorDAO: {} as any,
       featureFlagService: { isEnabled: jest.fn().mockReturnValue(true) } as any,
+      permissionService: new PermissionService(),
       vendorDAO: {} as any,
       queueFactory: { getQueue: jest.fn().mockReturnValue({ addToEmailQueue: jest.fn() }) } as any,
     });
@@ -230,12 +241,6 @@ describe('UserController Integration Tests', () => {
           path: PROFILE_DETAILS_PATH,
           contextUser: () => adminUser,
           handler: (req, res) => userController.getUserProfile(req, res),
-        },
-        {
-          method: 'get',
-          path: USER_DETAILS_PATH,
-          contextUser: () => adminUser,
-          handler: (req, res) => userController.getClientUserInfo(req, res),
         },
         {
           method: 'patch',
@@ -285,6 +290,14 @@ describe('UserController Integration Tests', () => {
           contextUser: () => adminUser,
           handler: (req, res) => userController.deactivateTenant(req, res),
         },
+        // Catch-all /:cuid/:uid routes go after every specific /:cuid/<segment>
+        // route — same order as users.routes.ts — or they swallow those paths.
+        {
+          method: 'get',
+          path: USER_DETAILS_PATH,
+          contextUser: () => adminUser,
+          handler: (req, res) => userController.getClientUserInfo(req, res),
+        },
         {
           method: 'delete',
           path: ARCHIVE_USER_PATH,
@@ -321,6 +334,7 @@ describe('UserController Integration Tests', () => {
 
     app = testApp.app;
     resetContextOverrides = testApp.resetContextOverrides;
+    setContextUser = testApp.setContextUser;
   });
 
   beforeEach(async () => {
@@ -444,6 +458,43 @@ describe('UserController Integration Tests', () => {
 
       expect(response.body.success).toBe(true);
     });
+
+    describe('location lock once a payment processor is set up', () => {
+      beforeEach(async () => {
+        await PaymentProcessor.create({
+          cuid: testClient.cuid,
+          client: testClient._id,
+          accountId: 'acct_location_lock',
+        });
+      });
+
+      it("blocks a change to the account owner's location", async () => {
+        await Client.updateOne({ _id: testClient._id }, { accountAdmin: adminUser._id });
+
+        const response = await request(app)
+          .patch(`/api/v1/users/${testClient.cuid}/profile`)
+          .send({ personalInfo: { location: 'Casablanca, Morocco' } })
+          .expect(httpStatusCodes.BAD_REQUEST);
+
+        expect(response.body.success).toBe(false);
+      });
+
+      it.each([
+        ['tenant', () => tenantUser, 'Casablanca, Morocco'],
+        ['staff member', () => staffUser, 'Toronto, Canada'],
+      ])('lets a %s change their own location', async (_label, getUser, location) => {
+        const user = getUser();
+        setContextUser(UPDATE_PROFILE_PATH, user, 'patch');
+
+        await request(app)
+          .patch(`/api/v1/users/${testClient.cuid}/profile`)
+          .send({ personalInfo: { location } })
+          .expect(httpStatusCodes.OK);
+
+        const profile = await Profile.findOne({ user: user._id }).lean();
+        expect(profile?.personalInfo?.location).toBe(location);
+      });
+    });
   });
 
   describe('GET /users/:cuid/notification-preferences - getNotificationPreferences', () => {
@@ -463,7 +514,19 @@ describe('UserController Integration Tests', () => {
         .expect(httpStatusCodes.OK);
 
       expect(response.body.success).toBe(true);
-      expect(response.body.data).toBeDefined();
+      expect(response.body.data.preferences).toEqual(
+        expect.objectContaining({ emailNotifications: expect.any(Boolean) })
+      );
+      // Account admins can change every category
+      expect(response.body.data.categories).toEqual([
+        'payments',
+        'maintenance',
+        'leases',
+        'propertyUpdates',
+        'approvals',
+        'guestPasses',
+        'announcements',
+      ]);
     });
   });
 

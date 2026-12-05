@@ -1,8 +1,10 @@
 import { Types } from 'mongoose';
 import { PropertyCache } from '@caching/property.cache';
+import { EventTypes } from '@interfaces/events.interface';
 import { ROLES } from '@shared/constants/roles.constants';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { PropertyService } from '@services/property/property.service';
+import { PermissionService } from '@services/permission/permission.service';
 import { PropertyApprovalStatusEnum } from '@interfaces/property.interface';
 import { PropertyStatsService } from '@services/property/propertyStats.service';
 import { mockQueueFactory, mockEventEmitter } from '@tests/setup/externalMocks';
@@ -30,9 +32,13 @@ const mockMediaUploadService = {
   handleMediaDeletion: jest.fn().mockResolvedValue(undefined),
   handleAvatarDeletion: jest.fn().mockResolvedValue(undefined),
   uploadFile: jest.fn().mockResolvedValue({ success: true }),
+  uploadRequestFiles: jest.fn().mockResolvedValue([]),
+  removeUploadedFiles: jest.fn().mockResolvedValue(undefined),
 } as any;
 
 const mockGeoCoderService = {
+  // Address lookups default to "provider down" — saves still go through without a location
+  parseLocation: jest.fn().mockResolvedValue({ success: false, data: null, reason: 'unavailable' }),
   geocode: jest.fn().mockResolvedValue({
     success: true,
     data: {
@@ -126,7 +132,11 @@ describe('PropertyService Integration Tests', () => {
 
     // Initialize real extracted services
     propertyApprovalService = new PropertyApprovalService({
+      geoCoderService: mockGeoCoderService as any,
+      leaseDAO,
       propertyDAO,
+      propertyUnitDAO,
+      mediaUploadService: mockMediaUploadService as any,
       propertyCache,
       notificationService: mockNotificationService,
     });
@@ -158,6 +168,7 @@ describe('PropertyService Integration Tests', () => {
       propertyApprovalService,
       propertyStatsService,
       notificationService: mockNotificationService,
+      permissionService: new PermissionService(),
       subscriptionDAO: {
         findFirst: jest.fn().mockResolvedValue({
           planName: 'growth',
@@ -275,6 +286,201 @@ describe('PropertyService Integration Tests', () => {
           }
           throw error;
         }
+      });
+
+      describe('ownership verification on creation', () => {
+        const propertyWithOwner = (ownerType: string, street: string) => ({
+          name: `Verification Property ${Date.now()}`,
+          propertyType: 'apartment' as const,
+          maxAllowedUnits: 10,
+          fullAddress: `${street}, New York, NY 10001`,
+          address: {
+            street,
+            city: 'New York',
+            state: 'NY',
+            postCode: '10001',
+            country: 'USA',
+            fullAddress: `${street}, New York, NY 10001`,
+          },
+          description: { text: 'Property for the ownership verification tests' },
+          specifications: { totalArea: 5000 },
+          fees: { rentAmount: '850', currency: 'USD' },
+          occupancyStatus: 'vacant' as const,
+          computedLocation: { type: 'Point', coordinates: [-74.006, 40.7128] },
+          owner: { type: ownerType },
+        });
+
+        it('verifies a company-owned property an admin adds, and records why', async () => {
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            propertyWithOwner('company_owned', '10 Verified Way') as any
+          );
+
+          const saved = await Property.findOne({ pid: result.data.pid })
+            .select('+verificationDetails')
+            .lean();
+          expect(saved!.verificationStatus).toBe('verified');
+          expect(saved!.verificationDetails).toEqual([
+            expect.objectContaining({
+              action: 'verified',
+              notes: expect.stringContaining('Auto-verified'),
+            }),
+          ]);
+          expect(String(saved!.verificationDetails![0].actor)).toBe(adminUser._id.toString());
+        });
+
+        it('leaves an externally owned property for an ownership review', async () => {
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            propertyWithOwner('external_owner', '20 Review Road') as any
+          );
+
+          const saved = await Property.findOne({ pid: result.data.pid })
+            .select('+verificationDetails')
+            .lean();
+          expect(saved!.verificationStatus).toBe('unverified');
+          expect(saved!.verificationDetails ?? []).toHaveLength(0);
+        });
+      });
+
+      describe('with uploaded files', () => {
+        const newPropertyData = () => ({
+          name: `Uploads Property ${Date.now()}`,
+          propertyType: 'apartment' as const,
+          maxAllowedUnits: 10,
+          fullAddress: `${Date.now()} Upload Ave, New York, NY 10001`,
+          address: {
+            street: 'Upload Ave',
+            city: 'New York',
+            state: 'NY',
+            postCode: '10001',
+            country: 'USA',
+            fullAddress: `${Date.now()} Upload Ave, New York, NY 10001`,
+          },
+          description: { text: 'Property created with photos and a deed' },
+          specifications: { totalArea: 5000 },
+          fees: { rentAmount: '850', currency: 'USD' },
+          occupancyStatus: 'vacant' as const,
+        });
+        const scannedFiles = [
+          { fieldName: 'images[0].file', path: '/tmp/front.png' },
+          { fieldName: 'documents[0].file', path: '/tmp/deed.pdf', documentType: 'deed' },
+        ] as any;
+        const uploadsFor = (pid: string) => [
+          {
+            fieldName: 'images[0]',
+            resourceId: pid,
+            resourceName: 'property',
+            publicuid: pid,
+            filename: 'front.png',
+            key: `property/${pid}/front.png`,
+            url: `https://s3.test/property/${pid}/front.png`,
+            mediatype: 'image' as const,
+          },
+          {
+            fieldName: 'documents[0]',
+            resourceId: pid,
+            resourceName: 'property',
+            publicuid: pid,
+            filename: 'deed.pdf',
+            documentType: 'deed',
+            key: `property/${pid}/deed.pdf`,
+            url: `https://s3.test/property/${pid}/deed.pdf`,
+            mediatype: 'document' as const,
+          },
+        ];
+
+        it('saves the uploaded media with the new property in one write', async () => {
+          mockMediaUploadService.uploadRequestFiles.mockImplementationOnce(
+            async (_req: any, resource: any) => uploadsFor(resource.resourceId)
+          );
+          (mockEventEmitter.emit as jest.Mock).mockClear();
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            newPropertyData() as any,
+            scannedFiles
+          );
+
+          const { pid } = result.data;
+          expect(mockMediaUploadService.uploadRequestFiles).toHaveBeenCalledWith(
+            { scannedFiles },
+            expect.objectContaining({ resourceName: 'property', resourceId: pid })
+          );
+          const saved = await Property.findOne({ pid }).lean();
+          expect(saved!.images).toEqual([
+            expect.objectContaining({ key: `property/${pid}/front.png`, filename: 'front.png' }),
+          ]);
+          expect(saved!.documents).toEqual([
+            expect.objectContaining({
+              key: `property/${pid}/deed.pdf`,
+              documentType: 'deed',
+              status: 'active',
+            }),
+          ]);
+          expect(result.data.images[0]).toEqual(
+            expect.objectContaining({ key: `property/${pid}/front.png`, url: expect.any(String) })
+          );
+          expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+            EventTypes.UPLOAD_COMPLETED,
+            expect.objectContaining({ resourceName: 'property', resourceId: pid })
+          );
+        });
+
+        it('removes the uploaded files when the property is not created', async () => {
+          const uploads = uploadsFor('PENDING');
+          mockMediaUploadService.uploadRequestFiles.mockResolvedValueOnce(uploads);
+          mockMediaUploadService.removeUploadedFiles.mockClear();
+          const createProperty = jest
+            .spyOn(PropertyDAO.prototype, 'createProperty')
+            .mockRejectedValueOnce(new Error('insert failed'));
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          try {
+            await expect(
+              propertyService.addProperty(ctx as any, newPropertyData() as any, scannedFiles)
+            ).rejects.toThrow('insert failed');
+          } finally {
+            createProperty.mockRestore();
+          }
+
+          expect(mockMediaUploadService.removeUploadedFiles).toHaveBeenCalledWith(uploads);
+        });
+      });
+
+      it("prices the property in the account's currency, not the one sent", async () => {
+        await Client.updateOne({ cuid: testClient.cuid }, { 'settings.defaultCurrency': 'CAD' });
+        const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+        const result = await propertyService.addProperty(
+          ctx as any,
+          {
+            name: `Toronto Property ${Date.now()}`,
+            propertyType: 'apartment',
+            maxAllowedUnits: 10,
+            fullAddress: '88 Kensington Ave, Toronto, ON M5T 2K2',
+            address: {
+              street: 'Kensington Ave',
+              city: 'Toronto',
+              state: 'ON',
+              postCode: 'M5T 2K2',
+              country: 'Canada',
+              fullAddress: '88 Kensington Ave, Toronto, ON M5T 2K2',
+            },
+            specifications: { totalArea: 5000 },
+            fees: { rentAmount: '1850', currency: 'USD' },
+            occupancyStatus: 'vacant',
+            computedLocation: { type: 'Point', coordinates: [-79.4013, 43.6547] },
+          } as any
+        );
+
+        const savedProperty = await Property.findOne({ pid: result.data.pid }).lean();
+        expect(savedProperty?.fees?.currency).toBe('CAD');
       });
 
       it('should create property requiring approval for staff user', async () => {
@@ -419,6 +625,117 @@ describe('PropertyService Integration Tests', () => {
         const properties = await Property.find({ cuid: testClient.cuid });
         expect(properties).toHaveLength(0);
       });
+
+      describe('assignedStaff and pending uploads', () => {
+        const buildHouse = (overrides: Record<string, unknown> = {}) => ({
+          name: `Staffed House ${Date.now()}`,
+          propertyType: 'house' as const,
+          maxAllowedUnits: 1,
+          address: {
+            street: '12 Elm St',
+            city: 'Austin',
+            state: 'TX',
+            postCode: '78701',
+            country: 'USA',
+            unitNumber: '4B',
+            fullAddress: '12 Elm St, Austin, TX 78701',
+          },
+          description: { text: 'House with staff assigned at creation' },
+          specifications: { bedrooms: 3, bathrooms: 2, totalArea: 1800 },
+          fees: { rentAmount: '950', currency: 'USD' },
+          occupancyStatus: 'vacant' as const,
+          computedLocation: { type: 'Point', coordinates: [-97.7431, 30.2672] },
+          ...overrides,
+        });
+
+        it('resolves manager and staff uids to ObjectIds, deduped and without the manager', async () => {
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+          const staffId = staffUser._id.toString();
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            buildHouse({
+              managedBy: adminUser.uid,
+              assignedStaff: [staffUser.uid, staffUser.uid, adminUser.uid],
+            }) as any
+          );
+
+          const saved = await Property.findOne({ pid: result.data.pid })
+            .select('+verificationDetails')
+            .lean();
+          expect(saved!.managedBy!.toString()).toBe(adminUser._id.toString());
+          expect(saved!.assignedStaff).toHaveLength(1);
+          expect(saved!.assignedStaff![0]).toBeInstanceOf(Types.ObjectId);
+          expect(saved!.assignedStaff![0].toString()).toBe(staffId);
+          expect(saved!.address.unitNumber).toBe('4B');
+        });
+
+        it('accepts rent and management fees above $1000/$500 and stores them in cents', async () => {
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            buildHouse({
+              fees: { rentAmount: '1200', managementFees: '750', currency: 'USD' },
+            }) as any
+          );
+
+          const saved = await Property.findOne({ pid: result.data.pid })
+            .select('+verificationDetails')
+            .lean();
+          expect(saved!.fees.rentAmount).toBe(120000);
+          expect(saved!.fees.managementFees).toBe(75000);
+        });
+
+        it('rejects a manager uid from another client', async () => {
+          const otherClient = await createTestClient();
+          const outsider = await createTestUser(otherClient.cuid, {
+            roles: [ROLES.MANAGER],
+            email: `outside-manager-${Date.now()}@test.com`,
+          });
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          await expect(
+            propertyService.addProperty(ctx as any, buildHouse({ managedBy: outsider.uid }) as any)
+          ).rejects.toThrow(BadRequestError);
+          expect(await Property.countDocuments({ cuid: testClient.cuid })).toBe(0);
+        });
+
+        it('rejects staff who are not connected to the client', async () => {
+          const otherClient = await createTestClient();
+          const outsider = await createTestUser(otherClient.cuid, {
+            roles: [ROLES.STAFF],
+            email: `outsider-${Date.now()}@test.com`,
+          });
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          await expect(
+            propertyService.addProperty(
+              ctx as any,
+              buildHouse({ assignedStaff: [outsider.uid] }) as any
+            )
+          ).rejects.toThrow(BadRequestError);
+          expect(await Property.countDocuments({ cuid: testClient.cuid })).toBe(0);
+        });
+
+        it('does not persist media entries that only describe a file being uploaded', async () => {
+          const ctx = createMockContext(testClient.cuid, adminUser._id.toString(), ROLES.ADMIN);
+
+          const result = await propertyService.addProperty(
+            ctx as any,
+            buildHouse({
+              documents: [{ documentType: 'deed', status: 'active', uploadedAt: new Date() }],
+              images: [{ status: 'active', uploadedAt: new Date() }],
+            }) as any
+          );
+
+          const saved = await Property.findOne({ pid: result.data.pid })
+            .select('+verificationDetails')
+            .lean();
+          expect(saved!.documents).toHaveLength(0);
+          expect(saved!.images).toHaveLength(0);
+        });
+      });
     }); // End addProperty
 
     describe('updateClientProperty', () => {
@@ -492,13 +809,171 @@ describe('PropertyService Integration Tests', () => {
 
         expect(result.success).toBe(true);
         expect(result.message).toContain('approval');
+        expect(result.data.heldForApproval).toEqual(['name']);
 
         // Verify pending changes exist
         const updatedProperty = await Property.findById(property._id);
         expect(updatedProperty!.name).toBe('Staff Update Test'); // Original name unchanged
         expect(updatedProperty!.pendingChanges).toBeDefined();
         expect((updatedProperty!.pendingChanges as any).name).toBe('Staff Updated Name');
-        expect(updatedProperty!.approvalStatus).toBe(PropertyApprovalStatusEnum.PENDING);
+        // A live property stays approved, so leasing isn't blocked while the edit waits
+        expect(updatedProperty!.approvalStatus).toBe(PropertyApprovalStatusEnum.APPROVED);
+      });
+
+      it('lets an admin override pending staff changes and records an overridden entry', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id, {
+          name: 'Override Target',
+          operationalStatus: 'available',
+        });
+        await Property.findByIdAndUpdate(property._id, {
+          approvalStatus: PropertyApprovalStatusEnum.PENDING,
+          pendingChanges: {
+            name: 'Staff Proposed Name',
+            updatedBy: staffUser._id,
+            updatedAt: new Date(),
+            displayName: 'Staff Member',
+          },
+        });
+
+        const result = await propertyService.updateClientProperty(
+          {
+            cuid: testClient.cuid,
+            pid: property.pid,
+            currentuser: {
+              sub: adminUser._id.toString(),
+              displayName: adminUser.firstName,
+              fullname: `${adminUser.firstName} ${adminUser.lastName}`,
+              client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+            },
+          } as any,
+          { name: 'Admin Name' }
+        );
+
+        expect(result.success).toBe(true);
+        const updated = await Property.findById(property._id).lean();
+        expect(updated!.name).toBe('Admin Name');
+        expect(updated!.pendingChanges).toBeNull();
+        expect(updated!.approvalDetails?.at(-1)).toMatchObject({ action: 'overridden' });
+      });
+
+      describe('image removal', () => {
+        const seedImages = (uploadedBy: any) => [
+          {
+            url: 'https://cdn.example.com/property/a.png',
+            key: 'property/a.png',
+            filename: 'a.png',
+            uploadedBy,
+          },
+          {
+            url: 'https://cdn.example.com/property/b.png',
+            key: 'property/b.png',
+            filename: 'b.png',
+            uploadedBy,
+          },
+        ];
+
+        const asUser = (user: any, role: string) =>
+          ({
+            sub: user._id.toString(),
+            displayName: user.firstName,
+            fullname: `${user.firstName} ${user.lastName}`,
+            client: { cuid: testClient.cuid, role },
+          }) as any;
+
+        const createPropertyWithImages = async () => {
+          const property = await createTestProperty(testClient.cuid, testClient._id, {
+            name: 'Property With Images',
+            operationalStatus: 'available',
+          });
+          await Property.findByIdAndUpdate(property._id, {
+            images: seedImages(adminUser._id),
+            approvalStatus: PropertyApprovalStatusEnum.APPROVED,
+          });
+          return (await Property.findById(property._id).lean())!;
+        };
+
+        beforeEach(() => {
+          mockMediaUploadService.handleMediaDeletion.mockClear();
+        });
+
+        it('clears every image when an admin removes all of them (empty array)', async () => {
+          const property = await createPropertyWithImages();
+
+          const result = await propertyService.updateClientProperty(
+            {
+              cuid: testClient.cuid,
+              pid: property.pid,
+              currentuser: asUser(adminUser, ROLES.ADMIN),
+            },
+            { images: [] } as any
+          );
+
+          expect(result.success).toBe(true);
+          const updated = await Property.findById(property._id).lean();
+          expect(updated!.images).toHaveLength(0);
+          expect(mockMediaUploadService.handleMediaDeletion).toHaveBeenCalledWith(
+            expect.arrayContaining([
+              expect.objectContaining({ key: 'property/a.png' }),
+              expect.objectContaining({ key: 'property/b.png' }),
+            ]),
+            [],
+            adminUser._id.toString(),
+            false
+          );
+        });
+
+        it('keeps the remaining images when an admin removes one', async () => {
+          const property = await createPropertyWithImages();
+          const remaining = [property.images![1]];
+
+          await propertyService.updateClientProperty(
+            {
+              cuid: testClient.cuid,
+              pid: property.pid,
+              currentuser: asUser(adminUser, ROLES.ADMIN),
+            },
+            { images: remaining } as any
+          );
+
+          const updated = await Property.findById(property._id).lean();
+          expect(updated!.images!.map((img: any) => img.key)).toEqual(['property/b.png']);
+          expect(mockMediaUploadService.handleMediaDeletion).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves images untouched when the update does not include them', async () => {
+          const property = await createPropertyWithImages();
+
+          await propertyService.updateClientProperty(
+            {
+              cuid: testClient.cuid,
+              pid: property.pid,
+              currentuser: asUser(adminUser, ROLES.ADMIN),
+            },
+            { name: 'Renamed Only' } as any
+          );
+
+          const updated = await Property.findById(property._id).lean();
+          expect(updated!.images).toHaveLength(2);
+          expect(mockMediaUploadService.handleMediaDeletion).not.toHaveBeenCalled();
+        });
+
+        it('applies a staff removal straight away — images need no approval', async () => {
+          const property = await createPropertyWithImages();
+
+          await propertyService.updateClientProperty(
+            {
+              cuid: testClient.cuid,
+              pid: property.pid,
+              currentuser: asUser(staffUser, ROLES.STAFF),
+            },
+            { images: [] } as any
+          );
+
+          const updated = await Property.findById(property._id).lean();
+          expect(updated!.images).toHaveLength(0);
+          expect(updated!.pendingChanges).toBeNull();
+          expect(mockMediaUploadService.handleMediaDeletion).toHaveBeenCalled();
+        });
       });
 
       it('should throw error when property not found', async () => {
@@ -520,6 +995,307 @@ describe('PropertyService Integration Tests', () => {
         ).rejects.toThrow(NotFoundError);
       });
     }); // End updateClientProperty
+
+    describe('address changes and staff approvals', () => {
+      const userFor = (user: any, role: string) =>
+        ({
+          sub: user._id.toString(),
+          displayName: user.firstName,
+          fullname: `${user.firstName} ${user.lastName}`,
+          client: { cuid: testClient.cuid, role },
+        }) as any;
+
+      const edit = (pid: string, user: any, role: string, updateData: Record<string, unknown>) =>
+        propertyService.updateClientProperty(
+          { cuid: testClient.cuid, pid, currentuser: userFor(user, role) },
+          updateData as any
+        );
+
+      const newAddress = {
+        fullAddress: '40 Oak Ave, Toronto, ON M5V 2T6, Canada',
+        streetNumber: '40',
+        street: 'Oak Ave',
+      };
+
+      const geocodeOnce = () =>
+        mockGeoCoderService.parseLocation.mockResolvedValueOnce({
+          success: true,
+          data: {
+            street: 'Oak Ave',
+            streetNumber: '40',
+            city: 'Toronto',
+            state: 'Ontario',
+            postCode: 'M5V 2T6',
+            country: 'Canada',
+            fullAddress: newAddress.fullAddress,
+            coordinates: [-79.39, 43.64],
+          },
+        });
+
+      const externallyOwned = async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+        await Property.findByIdAndUpdate(property._id, {
+          owner: { type: 'external_owner', name: 'Jo Owner' },
+          verificationGracePeriod: {
+            expiresAt: new Date(Date.now() + 86400000),
+            grantedBy: adminUser._id,
+          },
+        });
+        return property;
+      };
+
+      it('a manager move replaces the address, geocodes it and resets verification', async () => {
+        const property = await externallyOwned();
+        geocodeOnce();
+
+        await edit(property.pid, adminUser, ROLES.ADMIN, { address: newAddress });
+
+        const saved = await Property.findById(property._id)
+          .select('+verificationGracePeriod +verificationDetails')
+          .lean();
+        expect(saved!.address).toEqual({
+          ...newAddress,
+          city: 'Toronto',
+          state: 'Ontario',
+          postCode: 'M5V 2T6',
+          country: 'Canada',
+        });
+        expect(saved!.computedLocation!.coordinates).toEqual([-79.39, 43.64]);
+        expect(saved!.verificationStatus).toBe('unverified');
+        expect(saved!.verificationGracePeriod).toBeUndefined();
+        expect(saved!.verificationDetails!.at(-1)).toMatchObject({ action: 'reset' });
+      });
+
+      it('saves a move without a location when the geocoder is down', async () => {
+        const property = await externallyOwned();
+
+        await edit(property.pid, adminUser, ROLES.ADMIN, { address: newAddress });
+
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.address.fullAddress).toBe(newAddress.fullAddress);
+        expect(saved!.address.city).toBeUndefined(); // the old city doesn't survive the move
+        expect(saved!.computedLocation).toBeUndefined();
+      });
+
+      it('rejects a move onto another property address', async () => {
+        const other = await createTestProperty(testClient.cuid, testClient._id);
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+
+        await expect(
+          edit(property.pid, adminUser, ROLES.ADMIN, {
+            address: { fullAddress: other.address.fullAddress!.toUpperCase(), streetNumber: '1' },
+          })
+        ).rejects.toThrow('A property with this address already exists for this client');
+      });
+
+      it('holds a staff move for approval, then applies it in full', async () => {
+        const property = await externallyOwned();
+        const originalAddress = property.address.fullAddress;
+
+        const result = await edit(property.pid, staffUser, ROLES.STAFF, { address: newAddress });
+
+        expect(result.data.heldForApproval).toEqual(['address']);
+        let saved = await Property.findById(property._id).lean();
+        expect(saved!.address.fullAddress).toBe(originalAddress);
+        expect(saved!.approvalStatus).toBe('approved');
+        expect(saved!.verificationStatus).toBe('verified');
+
+        geocodeOnce();
+        await propertyService.approveProperty(
+          testClient.cuid,
+          property.pid,
+          userFor(adminUser, ROLES.ADMIN)
+        );
+
+        saved = await Property.findById(property._id).lean();
+        expect(saved!.address).toMatchObject({ ...newAddress, city: 'Toronto' });
+        expect(saved!.computedLocation!.coordinates).toEqual([-79.39, 43.64]);
+        expect(saved!.verificationStatus).toBe('unverified');
+        expect(saved!.pendingChanges).toBeNull();
+        expect(saved).not.toHaveProperty('displayName');
+      });
+
+      it('rejects a staff move onto another property address before it reaches a manager', async () => {
+        const other = await createTestProperty(testClient.cuid, testClient._id);
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+
+        await expect(
+          edit(property.pid, staffUser, ROLES.STAFF, {
+            address: { fullAddress: other.address.fullAddress, streetNumber: '1' },
+          })
+        ).rejects.toThrow('A property with this address already exists for this client');
+      });
+
+      it('saves operational staff fields now and holds the rest', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id, {
+          name: 'Before',
+        });
+
+        const result = await edit(property.pid, staffUser, ROLES.STAFF, {
+          name: 'After',
+          description: { text: 'Freshly painted' },
+          utilities: { water: true },
+        });
+
+        expect(result.data.heldForApproval).toEqual(['name']);
+        expect(result.message).toBe(
+          'Property updated. Some changes are waiting for manager approval.'
+        );
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.description?.text).toBe('Freshly painted');
+        expect(saved!.utilities!.water).toBe(true);
+        expect(saved!.name).toBe('Before');
+        expect((saved!.pendingChanges as any).name).toBe('After');
+      });
+
+      it('saves an operational-only staff edit with nothing pending', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+
+        const result = await edit(property.pid, staffUser, ROLES.STAFF, {
+          description: { text: 'New text' },
+        });
+
+        expect(result.data.heldForApproval).toEqual([]);
+        expect(mockNotificationService.handlePropertyUpdateNotifications).not.toHaveBeenCalled();
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.pendingChanges).toBeNull();
+      });
+
+      it("lets staff save operational fields while someone else's changes wait", async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+        await Property.findByIdAndUpdate(property._id, {
+          pendingChanges: {
+            name: 'Other Staff Name',
+            updatedBy: adminUser._id,
+            updatedAt: new Date(),
+            displayName: 'Someone Else',
+          },
+        });
+
+        await edit(property.pid, staffUser, ROLES.STAFF, { description: { text: 'Allowed' } });
+        await expect(
+          edit(property.pid, staffUser, ROLES.STAFF, { name: 'Blocked' })
+        ).rejects.toThrow(BadRequestError);
+
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.description?.text).toBe('Allowed');
+        expect((saved!.pendingChanges as any).name).toBe('Other Staff Name');
+      });
+
+      it('adds a second staff submission to the first instead of replacing it', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+
+        await edit(property.pid, staffUser, ROLES.STAFF, { name: 'First' });
+        await edit(property.pid, staffUser, ROLES.STAFF, { operationalStatus: 'maintenance' });
+
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.pendingChanges).toMatchObject({
+          name: 'First',
+          operationalStatus: 'maintenance',
+        });
+      });
+
+      it("keeps the rent when a fees edit doesn't send it", async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+        await Property.findByIdAndUpdate(property._id, {
+          fees: { currency: 'USD', rentAmount: 150000, managementFees: 0, securityDeposit: 0 },
+        });
+
+        await edit(property.pid, adminUser, ROLES.ADMIN, { fees: { managementFees: 25 } });
+
+        const saved = await Property.findById(property._id).lean();
+        expect(saved!.fees.rentAmount).toBe(150000);
+        expect(saved!.fees.managementFees).toBe(2500);
+      });
+
+      describe('rejecting waiting changes', () => {
+        const stageStaffChanges = (approvalStatus: string, approvalDetails: any[] = []) =>
+          createTestProperty(testClient.cuid, testClient._id, { name: 'Original' }).then(
+            async (property) => {
+              await Property.findByIdAndUpdate(property._id, {
+                approvalStatus,
+                approvalDetails,
+                pendingChanges: {
+                  name: 'Staff Name',
+                  updatedBy: staffUser._id,
+                  updatedAt: new Date(),
+                  displayName: 'Staff Member',
+                },
+              });
+              return property;
+            }
+          );
+
+        const reject = (pid: string) =>
+          propertyService.rejectProperty(
+            testClient.cuid,
+            pid,
+            userFor(adminUser, ROLES.ADMIN),
+            'Not right'
+          );
+
+        it('rejects a property that was never approved instead of approving it', async () => {
+          const property = await stageStaffChanges('pending', [
+            { action: 'created', actor: staffUser._id, timestamp: new Date() },
+          ]);
+
+          const result = await reject(property.pid);
+
+          const saved = await Property.findById(property._id).lean();
+          expect(saved!.approvalStatus).toBe('rejected');
+          expect(saved!.pendingChanges).toBeNull();
+          expect(saved!.name).toBe('Original');
+          expect(result.message).toBe('Property rejected');
+        });
+
+        it('keeps a live property approved when only its changes are rejected', async () => {
+          const property = await stageStaffChanges('approved');
+
+          await reject(property.pid);
+
+          const saved = await Property.findById(property._id).lean();
+          expect(saved!.approvalStatus).toBe('approved');
+          expect(saved!.name).toBe('Original');
+        });
+
+        it('restores a live property an older staff edit switched to pending', async () => {
+          const property = await stageStaffChanges('pending', [
+            { action: 'approved', actor: adminUser._id, timestamp: new Date() },
+          ]);
+
+          await reject(property.pid);
+
+          const saved = await Property.findById(property._id).lean();
+          expect(saved!.approvalStatus).toBe('approved');
+        });
+      });
+
+      it('returns the duplicate address against the address field', async () => {
+        const other = await createTestProperty(testClient.cuid, testClient._id);
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+
+        await expect(
+          edit(property.pid, adminUser, ROLES.ADMIN, {
+            address: { fullAddress: other.address.fullAddress, streetNumber: '1' },
+          })
+        ).rejects.toMatchObject({
+          errorInfo: { 'address.fullAddress': [expect.stringContaining('already exists')] },
+        });
+      });
+
+      it('lists an approved property with waiting staff changes for approval', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+        await edit(property.pid, staffUser, ROLES.STAFF, { name: 'Needs review' });
+
+        const result = await propertyService.getPendingApprovals(
+          testClient.cuid,
+          userFor(adminUser, ROLES.ADMIN),
+          { page: 1, limit: 10 } as any
+        );
+
+        expect(result.data.items.map((item: any) => item.pid)).toContain(property.pid);
+      });
+    });
 
     describe('approveProperty', () => {
       it('should approve property and apply pending changes', async () => {
@@ -601,6 +1377,8 @@ describe('PropertyService Integration Tests', () => {
 
         await Property.findByIdAndUpdate(property._id, {
           approvalStatus: PropertyApprovalStatusEnum.PENDING,
+          // Live before the staff edit, which (in older data) switched it to pending
+          approvalDetails: [{ action: 'approved', actor: adminUser._id, timestamp: new Date() }],
           pendingChanges: {
             name: 'Rejected Name',
             updatedBy: staffUser._id,
@@ -626,9 +1404,12 @@ describe('PropertyService Integration Tests', () => {
         const rejectedProperty = await Property.findById(property._id);
         expect(rejectedProperty!.name).toBe('Property to Reject'); // Original name
         expect(rejectedProperty!.pendingChanges).toBeNull();
-        // Note: Service currently keeps status as 'pending' after rejecting pending changes
-        // This might be a bug - ideally it should revert to 'approved'
-        expect(rejectedProperty!.approvalStatus).toBe('pending');
+        // The live data is still the approved version, so it leaves the pending list
+        expect(rejectedProperty!.approvalStatus).toBe('approved');
+        expect(rejectedProperty!.approvalDetails?.at(-1)).toMatchObject({
+          action: 'rejected',
+          rejectionReason: 'Does not meet standards',
+        });
       });
 
       it('should reject new property creation', async () => {
@@ -673,6 +1454,159 @@ describe('PropertyService Integration Tests', () => {
         ).rejects.toThrow(BadRequestError);
       });
     }); // End rejectProperty
+
+    describe('bulk approval decisions', () => {
+      const adminCaller = () =>
+        ({
+          sub: adminUser._id.toString(),
+          displayName: adminUser.firstName,
+          client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+        }) as any;
+
+      const seedPendingEdit = async (name: string, proposedName: string) => {
+        const property = await createTestProperty(testClient.cuid, testClient._id, { name });
+        await Property.findByIdAndUpdate(property._id, {
+          approvalStatus: PropertyApprovalStatusEnum.PENDING,
+          // Live before the staff edit, which (in older data) switched it to pending
+          approvalDetails: [{ action: 'approved', actor: adminUser._id, timestamp: new Date() }],
+          pendingChanges: {
+            name: proposedName,
+            updatedBy: staffUser._id,
+            updatedAt: new Date(),
+            displayName: 'Staff Member',
+          },
+        });
+        return property;
+      };
+
+      it('bulk approve applies each pending change and records the approver', async () => {
+        const first = await seedPendingEdit('First', 'First Approved');
+        const second = await seedPendingEdit('Second', 'Second Approved');
+
+        const result = await propertyService.bulkApproveProperties(
+          testClient.cuid,
+          [first.pid, second.pid],
+          adminCaller()
+        );
+
+        expect(result.data).toMatchObject({ approved: 2, total: 2, failed: [] });
+        for (const [property, name] of [
+          [first, 'First Approved'],
+          [second, 'Second Approved'],
+        ] as const) {
+          const saved = await Property.findById(property._id).lean();
+          expect(saved!.name).toBe(name);
+          expect(saved!.pendingChanges).toBeNull();
+          expect(saved!.approvalStatus).toBe('approved');
+          expect(saved!.approvalDetails?.at(-1)).toMatchObject({ action: 'approved' });
+          expect(saved!.approvalDetails?.at(-1)?.actor.toString()).toBe(adminUser._id.toString());
+        }
+      });
+
+      it('bulk approve reports properties that could not be approved', async () => {
+        const pending = await seedPendingEdit('Pending', 'Pending Approved');
+
+        const result = await propertyService.bulkApproveProperties(
+          testClient.cuid,
+          [pending.pid, 'missing-pid'],
+          adminCaller()
+        );
+
+        expect(result.data.approved).toBe(1);
+        expect(result.data.total).toBe(2);
+        expect(result.data.failed).toEqual([
+          expect.objectContaining({ pid: 'missing-pid', error: expect.any(String) }),
+        ]);
+      });
+
+      it('bulk reject discards pending changes and records the reason', async () => {
+        const edited = await seedPendingEdit('Edited', 'Edited Rejected');
+        const newProperty = await createTestProperty(testClient.cuid, testClient._id, {
+          name: 'Brand New',
+        });
+        await Property.findByIdAndUpdate(newProperty._id, {
+          approvalStatus: PropertyApprovalStatusEnum.PENDING,
+        });
+
+        const result = await propertyService.bulkRejectProperties(
+          testClient.cuid,
+          [edited.pid, newProperty.pid],
+          adminCaller(),
+          'Incomplete details'
+        );
+
+        expect(result.data).toMatchObject({ rejected: 2, total: 2, failed: [] });
+
+        const savedEdit = await Property.findById(edited._id).lean();
+        expect(savedEdit!.name).toBe('Edited');
+        expect(savedEdit!.pendingChanges).toBeNull();
+        expect(savedEdit!.approvalStatus).toBe('approved');
+        expect(savedEdit!.approvalDetails?.at(-1)).toMatchObject({
+          action: 'rejected',
+          rejectionReason: 'Incomplete details',
+        });
+
+        const savedNew = await Property.findById(newProperty._id).lean();
+        expect(savedNew!.approvalStatus).toBe('rejected');
+      });
+
+      it('bulk reject leaves live approved properties without pending changes alone', async () => {
+        const live = await createTestProperty(testClient.cuid, testClient._id, { name: 'Live' });
+        await Property.findByIdAndUpdate(live._id, {
+          approvalStatus: PropertyApprovalStatusEnum.APPROVED,
+        });
+
+        const result = await propertyService.bulkRejectProperties(
+          testClient.cuid,
+          [live.pid],
+          adminCaller(),
+          'Not needed'
+        );
+
+        expect(result.data.rejected).toBe(0);
+        expect(result.data.failed).toHaveLength(1);
+        const saved = await Property.findById(live._id).lean();
+        expect(saved!.approvalStatus).toBe('approved');
+      });
+    });
+
+    describe('unarchiveClientProperty', () => {
+      const archiveOne = async (name: string) => {
+        const property = await createTestProperty(testClient.cuid, testClient._id, { name });
+        await Property.findByIdAndUpdate(property._id, { deletedAt: new Date() });
+        return property;
+      };
+
+      it('restores an archived property on an unlimited (enterprise) plan', async () => {
+        const archived = await archiveOne('Archived Enterprise');
+        await createTestProperty(testClient.cuid, testClient._id, { name: 'Active One' });
+        (propertyService as any).subscriptionDAO.findFirst.mockResolvedValueOnce({
+          planName: 'enterprise',
+          resourceTracker: { propertyCount: 2, unitCount: 0, seatCount: 0 },
+        });
+
+        const result = await propertyService.unarchiveClientProperty(testClient.cuid, archived.pid);
+
+        expect(result.success).toBe(true);
+        const restored = await Property.findById(archived._id).lean();
+        expect(restored!.deletedAt).toBeNull();
+      });
+
+      it('blocks unarchiving when the active count has reached a finite plan limit', async () => {
+        const archived = await archiveOne('Archived Essential');
+        for (let i = 0; i < 3; i++) {
+          await createTestProperty(testClient.cuid, testClient._id, { name: `Active ${i}` });
+        }
+        (propertyService as any).subscriptionDAO.findFirst.mockResolvedValueOnce({
+          planName: 'essential',
+          resourceTracker: { propertyCount: 4, unitCount: 0, seatCount: 0 },
+        });
+
+        await expect(
+          propertyService.unarchiveClientProperty(testClient.cuid, archived.pid)
+        ).rejects.toThrow(BadRequestError);
+      });
+    });
 
     describe('archiveClientProperty', () => {
       it('should archive property without active leases', async () => {
@@ -1136,6 +2070,67 @@ describe('PropertyService Integration Tests', () => {
         expect(result.data.property).toBeDefined();
         expect(result.data.unitInfo).toBeDefined();
       });
+
+      describe('jurisdiction compliance', () => {
+        const asAdmin = () =>
+          ({
+            sub: adminUser._id.toString(),
+            client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+          }) as any;
+
+        it('includes supported compliance for an Ontario property', async () => {
+          const prop = await createTestProperty(testClient.cuid, testClient._id);
+          await Property.updateOne({ pid: prop.pid }, { 'address.state': 'Ontario' });
+
+          const result = await propertyService.getClientProperty(
+            testClient.cuid,
+            prop.pid,
+            asAdmin()
+          );
+
+          expect(result.data.compliance?.isSupported).toBe(true);
+          expect(result.data.compliance?.jurisdiction?.code).toBe('ON');
+          expect(result.data.compliance?.rentIncreaseRules?.noticeForm).toBe('N1');
+          expect(result.data.compliance?.forms.length).toBeGreaterThan(0);
+        });
+
+        it('marks compliance unsupported for a US-state property', async () => {
+          const prop = await createTestProperty(testClient.cuid, testClient._id);
+          await Property.updateOne({ pid: prop.pid }, { 'address.state': 'Texas' });
+
+          const result = await propertyService.getClientProperty(
+            testClient.cuid,
+            prop.pid,
+            asAdmin()
+          );
+
+          expect(result.data.compliance?.isSupported).toBe(false);
+          expect(result.data.compliance?.jurisdiction).toBeNull();
+        });
+
+        it('returns unsupported compliance when the property has no state', async () => {
+          const prop = await createTestProperty(testClient.cuid, testClient._id);
+          await Property.updateOne({ pid: prop.pid }, { $unset: { 'address.state': '' } });
+
+          const result = await propertyService.getClientProperty(
+            testClient.cuid,
+            prop.pid,
+            asAdmin()
+          );
+
+          expect(result.data.compliance?.isSupported).toBe(false);
+          expect(result.data.compliance?.jurisdiction).toBeNull();
+        });
+
+        it('getComplianceByState resolves a province without a saved property', async () => {
+          const ontario = await propertyService.getComplianceByState(testClient.cuid, 'Ontario');
+          expect(ontario.data.compliance.isSupported).toBe(true);
+          expect(ontario.data.compliance.jurisdiction?.code).toBe('ON');
+
+          const texas = await propertyService.getComplianceByState(testClient.cuid, 'Texas');
+          expect(texas.data.compliance.isSupported).toBe(false);
+        });
+      });
     }); // End getClientProperty
 
     describe('getPendingApprovals', () => {
@@ -1216,6 +2211,63 @@ describe('PropertyService Integration Tests', () => {
         expect(result.success).toBe(true);
         expect(result.data.items.length).toBeGreaterThan(0);
         expect(result.data.metadata).toBeDefined();
+      });
+
+      it('flags properties that fail the leasing ownership checks, reading the hidden fields', async () => {
+        // The test factory gives every property an active agreement; each case sets its own
+        const blockedReasonOf = async (overrides: Record<string, unknown>) => {
+          const property = await createTestProperty(testClient.cuid, testClient._id, {
+            propertyType: 'house',
+            operationalStatus: 'available',
+          });
+          await Property.collection.updateOne(
+            { _id: property._id },
+            { $unset: { authorization: '' } }
+          );
+          await Property.collection.updateOne({ _id: property._id }, { $set: overrides });
+
+          const result = await propertyService.getLeaseableProperties(
+            testClient.cuid,
+            {
+              sub: adminUser._id.toString(),
+              client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+            } as any,
+            false
+          );
+          return result.data.items.find((item: any) => item.pid === property.pid)
+            ?.leasingBlockedReason;
+        };
+        const future = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+        // imported (or new) and not yet reviewed
+        expect(
+          await blockedReasonOf({
+            verificationStatus: 'unverified',
+            owner: { type: 'company_owned' },
+          })
+        ).toBe('ownership_unverified');
+        // an active grace period is enough
+        expect(
+          await blockedReasonOf({
+            verificationStatus: 'unverified',
+            owner: { type: 'company_owned' },
+            verificationGracePeriod: { expiresAt: future, grantedBy: adminUser._id },
+          })
+        ).toBeNull();
+        // external owner with no management agreement
+        expect(
+          await blockedReasonOf({
+            verificationStatus: 'verified',
+            owner: { type: 'external_owner', name: 'Owner' },
+          })
+        ).toBe('management_not_authorized');
+        expect(
+          await blockedReasonOf({
+            verificationStatus: 'verified',
+            owner: { type: 'external_owner', name: 'Owner' },
+            authorization: { isActive: true, expiresAt: future },
+          })
+        ).toBeNull();
       });
 
       it('should include units when fetchUnits is true', async () => {

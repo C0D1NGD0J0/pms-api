@@ -1,4 +1,4 @@
-import type { QueryFilter } from 'mongoose';
+import type { QueryFilter, Types } from 'mongoose';
 import { IUserRoleType } from '@shared/constants/roles.constants';
 import { ListResultWithPagination } from '@interfaces/utils.interface';
 import { IInvitationDocument } from '@interfaces/invitation.interface';
@@ -12,19 +12,6 @@ import {
 import { IFindOptions, dynamic } from './baseDAO.interface';
 
 export interface IUserDAO {
-  createBulkUserWithDefaults(
-    client: { cuid: string; displayName?: string; id: string },
-    userData: {
-      email: string;
-      firstName: string;
-      lastName: string;
-      phoneNumber?: string;
-      role: IUserRoleType;
-      defaultPassword: string;
-    },
-    linkedVendorUid?: string,
-    session?: any
-  ): Promise<IUserDocument>;
   createUserFromInvitation(
     client: { cuid: string; displayName?: string },
     invitationData: IInvitationDocument,
@@ -38,6 +25,16 @@ export interface IUserDAO {
     client: { cuid: string; displayName?: string; id: string },
     linkedVendorUid?: string,
     session?: any
+  ): Promise<IUserDocument | null>;
+  getLinkedVendorUsers(
+    vuid: string,
+    cuid: string,
+    opts?: IFindOptions,
+    primaryAccountHolderUserId?: string | Types.ObjectId
+  ): Promise<ListResultWithPagination<IUserDocument[]>>;
+  setPendingEmail(
+    userId: string,
+    pendingChange: { pendingEmail: string; tokenHash: string; expiresAt: Date; requestedBy: string }
   ): Promise<IUserDocument | null>;
   getUsersByFilteredType(
     cuid: string,
@@ -54,11 +51,6 @@ export interface IUserDAO {
     filters?: ITenantFilterOptions,
     pagination?: IFindOptions
   ): Promise<IPaginatedResult<IUserDocument[]>>;
-  getLinkedVendorUsers(
-    primaryVendorId: string,
-    cuid: string,
-    opts?: IFindOptions
-  ): Promise<ListResultWithPagination<IUserDocument[]>>;
   getClientTenantDetails(
     cuid: string,
     tenantUid: string
@@ -86,9 +78,11 @@ export interface IUserDAO {
   getUserByUId(uid: string, opts?: dynamic): Promise<IUserDocument | null>;
   searchUsers(query: string, clientId: string): Promise<IUserDocument[]>;
   createPasswordResetToken(email: string): Promise<IUserDocument | null>;
+  isEmailTaken(email: string, excludeUserId?: string): Promise<boolean>;
+  confirmPendingEmail(tokenHash: string): Promise<IUserDocument | null>;
   clearOnboardingFlag(userId: string, cuid: string): Promise<void>;
+  clearPendingEmail(userId: string): Promise<IUserDocument | null>;
   getUserClientAssociations(userId: string): Promise<any[]>;
-  isEmailUnique(email: string): Promise<boolean>;
 }
 
 export interface IUserFilterOptions {

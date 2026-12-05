@@ -3,8 +3,8 @@ import { PaymentDAO } from '@dao/index';
 import { PdfQueue } from '@queues/index';
 import { createLogger } from '@utils/index';
 import { QueueFactory } from '@services/queue';
-import { MoneyUtils } from '@utils/money.utils';
 import { EventEmitterService } from '@services/index';
+import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { ResourceContext } from '@interfaces/utils.interface';
 import { IPaymentPopulated } from '@interfaces/payments.interface';
@@ -34,6 +34,7 @@ export interface InvoiceTemplateData {
   description?: string;
   companyName?: string;
   paymentType: string;
+  tenantFee?: number; // cents
   tenantName: string;
   baseAmount: number; // cents
   currency: string;
@@ -96,7 +97,6 @@ export class InvoiceService {
     this.sseService = sseService;
     this.queueFactory = queueFactory;
     this.paymentDAO = paymentDAO;
-    this.setupEventListeners();
   }
 
   /**
@@ -107,12 +107,13 @@ export class InvoiceService {
    * with their own `InvoiceRenderData`.
    */
   async buildInvoiceHtml(data: InvoiceTemplateData): Promise<string> {
-    const fmt = (cents: number) => `${data.currency} ${MoneyUtils.centsToDisplay(cents)}`;
+    const fmt = (cents: number) => `${data.currency} ${FinancialCalculator.centsToDisplay(cents)}`;
     const fmtDate = (d: Date) =>
       d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
     const titleCase = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
-    const total = data.baseAmount + (data.processingFee ?? 0);
+    const tenantFee = FinancialCalculator.tenantProcessingFee(data);
+    const total = FinancialCalculator.paymentTotal(data);
 
     const referenceEntries: { key: string; value: string }[] = [];
     if (data.leaseNumber) referenceEntries.push({ key: 'Lease', value: data.leaseNumber });
@@ -132,14 +133,11 @@ export class InvoiceService {
     if (data.description) details.push({ key: 'Notes', value: data.description });
 
     const lineItems = [{ description: titleCase(data.paymentType), amount: fmt(data.baseAmount) }];
-    if (data.processingFee && data.processingFee > 0) {
-      lineItems.push({ description: 'Processing Fee', amount: fmt(data.processingFee) });
+    if (tenantFee > 0) {
+      lineItems.push({ description: 'Processing Fee', amount: fmt(tenantFee) });
     }
 
-    const subtotals =
-      data.processingFee && data.processingFee > 0
-        ? [{ label: 'Subtotal', amount: fmt(data.baseAmount) }]
-        : [];
+    const subtotals = tenantFee > 0 ? [{ label: 'Subtotal', amount: fmt(data.baseAmount) }] : [];
 
     const renderData: InvoiceRenderData = {
       companyName: data.companyName ?? 'Property Management',
@@ -213,9 +211,8 @@ export class InvoiceService {
    * Register event handlers. Only activates in the worker process — Puppeteer
    * must not run inside the main API process.
    */
-  private setupEventListeners(): void {
-    if (process.env.PROCESS_TYPE !== 'worker') return;
-
+  /** Registered in the worker process only (see SERVICE_EVENT_LISTENERS). */
+  registerEventListeners(): void {
     this.emitterService.on(
       EventTypes.PDF_GENERATION_REQUESTED,
       this.handlePdfGenerationRequest.bind(this)
@@ -277,6 +274,7 @@ export class InvoiceService {
         paidAt: payment.paidAt,
         baseAmount: payment.baseAmount,
         processingFee: payment.processingFee,
+        tenantFee: payment.tenantFee,
         currency: payment.currency,
         description: payment.description,
       });
@@ -350,10 +348,11 @@ export class InvoiceService {
         }
       );
 
-      if (updatedPayment?.cuid && payload.actorId) {
+      // Payments have no read cache. The job's actor is 'system', so the event goes to the
+      // whole client rather than to a user.
+      if (updatedPayment?.cuid) {
         try {
-          await this.sseService.sendToUser(
-            payload.actorId,
+          await this.sseService.broadcastToClient(
             updatedPayment.cuid,
             { resource: 'invoice', action: 'document-attached', resourceUId: pytuid },
             'resource-event'
@@ -366,7 +365,7 @@ export class InvoiceService {
       this.emitterService.emit(EventTypes.INVOICE_GENERATED, {
         jobId: 'upload-completed',
         pytuid,
-        cuid: '',
+        cuid: updatedPayment?.cuid ?? '',
         invoiceUrl: pdfResult.url,
         s3Key: pdfResult.key ?? '',
         fileSize: pdfResult.size,
@@ -382,7 +381,7 @@ export class InvoiceService {
   };
 
   private handleUploadFailed = (payload: UploadFailedPayload): void => {
-    if (payload.resourceType !== RESOURCE_NAME) return;
+    if (payload.resourceName !== RESOURCE_NAME) return;
     this.log.error('Invoice PDF upload failed', { resourceId: payload.resourceId });
   };
 }

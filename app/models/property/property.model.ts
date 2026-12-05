@@ -1,10 +1,8 @@
 import { Schema, Types, model } from 'mongoose';
-import { generateShortUID, createLogger } from '@utils/index';
-import {
-  VerificationStatusEnum,
-  IPropertyDocument,
-  OwnershipType,
-} from '@interfaces/property.interface';
+import { FinancialCalculator } from '@utils/financial';
+import { MAX_ASSIGNED_STAFF, generateShortUID, createLogger } from '@utils/index';
+import { VerificationStatusEnum, IPropertyDocument } from '@interfaces/property.interface';
+import { isManagementAuthorizedFor, isVerifiedForLeasingFor } from '@utils/propertyLeasing';
 
 const logger = createLogger('PropertyModel');
 
@@ -160,8 +158,8 @@ const PropertySchema = new Schema<IPropertyDocument>(
       type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
       default: [],
       validate: {
-        validator: (v: Types.ObjectId[]) => v.length <= 10,
-        message: 'Cannot assign more than 10 staff members to a property',
+        validator: (v: Types.ObjectId[]) => v.length <= MAX_ASSIGNED_STAFF,
+        message: `Cannot assign more than ${MAX_ASSIGNED_STAFF} staff members to a property`,
       },
     },
     yearBuilt: {
@@ -213,10 +211,11 @@ const PropertySchema = new Schema<IPropertyDocument>(
     specifications: SpecificationsSchema,
     utilities: UtilitiesSchema,
     description: {
+      // Optional (CSV imports and the form both allow it); '' when not provided
       text: {
-        required: true,
         type: String,
         trim: true,
+        default: '',
       },
       html: {
         type: String,
@@ -373,7 +372,7 @@ const PropertySchema = new Schema<IPropertyDocument>(
       {
         action: {
           type: String,
-          enum: ['created', 'updated', 'approved', 'rejected'],
+          enum: ['created', 'updated', 'approved', 'rejected', 'overridden'],
           required: true,
         },
         actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -408,7 +407,7 @@ const PropertySchema = new Schema<IPropertyDocument>(
         {
           action: {
             type: String,
-            enum: ['submitted', 'verified', 'rejected', 'grace_granted'],
+            enum: ['submitted', 'verified', 'rejected', 'grace_granted', 'reset'],
             required: true,
           },
           actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -491,18 +490,7 @@ PropertySchema.virtual('maintenanceRequests', {
  * For external owners, checks authorization status and expiry
  */
 PropertySchema.methods.isManagementAuthorized = function (this: IPropertyDocument): boolean {
-  if (this.owner?.type === OwnershipType.COMPANY_OWNED) {
-    return true;
-  }
-  if (!this.authorization || !this.authorization.isActive) {
-    return false;
-  }
-
-  if (this.authorization.expiresAt && new Date(this.authorization.expiresAt) < new Date()) {
-    return false;
-  }
-
-  return true;
+  return isManagementAuthorizedFor(this);
 };
 
 /**
@@ -510,12 +498,7 @@ PropertySchema.methods.isManagementAuthorized = function (this: IPropertyDocumen
  * Returns true if verified, or if an active grace period covers the current date.
  */
 PropertySchema.methods.isVerifiedForLeasing = function (this: IPropertyDocument): boolean {
-  if (this.verificationStatus === VerificationStatusEnum.VERIFIED) return true;
-
-  const grace = this.verificationGracePeriod;
-  if (grace?.expiresAt && new Date(grace.expiresAt) > new Date()) return true;
-
-  return false;
+  return isVerifiedForLeasingFor(this);
 };
 
 /**
@@ -584,43 +567,15 @@ PropertySchema.methods.getAuthorizationStatus = function (this: IPropertyDocumen
  * @example
  * const fees = property.calculateFees();
  * // {
- * //   monthly: { rental: 200000, management: 17000, tax: 15000, total: 232000 },
- * //   annual: { total: 2784000 },
+ * //   monthly: { rental: 200000, management: 17000, total: 217000 },
+ * //   annual: { total: 2604000 },
  * //   deposits: { security: 400000 },
  * //   analysis: { managementFeePercentage: "8.50" },
  * //   currency: "USD"
  * // }
  */
 PropertySchema.methods.calculateFees = function () {
-  // Monthly fees (in cents - stored values)
-  const rentAmount = this.fees?.rentAmount || 0;
-  const managementFees = this.fees?.managementFees || 0;
-  const totalMonthly = rentAmount + managementFees;
-
-  // Annual calculation
-  const totalAnnual = totalMonthly * 12;
-
-  // Management fee percentage (if rental amount exists)
-  const managementFeePercentage =
-    rentAmount > 0 ? ((managementFees / rentAmount) * 100).toFixed(2) : '0.00';
-
-  return {
-    monthly: {
-      rental: rentAmount, // cents
-      management: managementFees, // cents
-      total: totalMonthly, // cents
-    },
-    annual: {
-      total: totalAnnual, // cents
-    },
-    deposits: {
-      security: this.fees?.securityDeposit || 0, // cents
-    },
-    analysis: {
-      managementFeePercentage, // string (e.g., "8.50")
-    },
-    currency: this.fees?.currency || 'USD',
-  };
+  return FinancialCalculator.propertyFeeBreakdown(this.fees);
 };
 
 // hook to prevent duplicate properties
@@ -666,6 +621,4 @@ PropertySchema.pre('validate', async function () {
 
 const PropertyModel = model<IPropertyDocument>('Property', PropertySchema);
 PropertyModel.cleanIndexes();
-PropertyModel.syncIndexes();
-
 export default PropertyModel;

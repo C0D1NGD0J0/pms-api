@@ -37,15 +37,17 @@
       "clientNotVerified": "Votre compte doit être vérifié avant d'effectuer cette action. Veuillez compléter la vérification du compte.",
       "superAdminRequired": "Des privilèges de super administrateur sont requis pour effectuer cette action",
       "subscriptionInactive": "Votre abonnement n'est pas actif. Veuillez renouveler votre plan pour continuer.",
-      "unsupportedCountry": "[FR] We're not yet available in {{country}}. Our payment processor does not support this country. Please contact support if you believe this is an error.",
+      "unsupportedCountry": "Nous ne sommes pas encore offerts dans ce pays : {{country}}. Notre processeur de paiement ne prend pas en charge ce pays. Veuillez communiquer avec le soutien si vous croyez qu'il s'agit d'une erreur.",
       "subscriptionCreationFailed": "[FR] Encountered an error while creating subscription",
-      "tenantOnlyPaymentSetup": "[FR] Only tenants can set up a payment method.",
-      "tenantOnlyViewPaymentMethods": "[FR] Only tenants can view payment methods.",
-      "tenantOnlyRemovePaymentMethods": "[FR] Only tenants can remove payment methods.",
-      "noPaymentMethodOnFile": "[FR] No payment method on file.",
-      "mustKeepOnePaymentMethod": "[FR] You must keep at least one payment method on file.",
-      "noPaymentMethodForManager": "[FR] No payment method found for this property manager.",
-      "tenantOnlyFirstPayment": "[FR] Only tenants can initiate a first payment."
+      "tenantOnlyPaymentSetup": "Seuls les locataires peuvent configurer un mode de paiement.",
+      "tenantOnlyViewPaymentMethods": "Seuls les locataires peuvent consulter les modes de paiement.",
+      "tenantOnlyRemovePaymentMethods": "Seuls les locataires peuvent supprimer des modes de paiement.",
+      "noPaymentMethodOnFile": "Aucun mode de paiement enregistré.",
+      "mustKeepOnePaymentMethod": "Vous devez conserver au moins un mode de paiement enregistré.",
+      "noPaymentMethodForManager": "Aucun mode de paiement trouvé pour ce gestionnaire immobilier.",
+      "tenantOnlyFirstPayment": "Seuls les locataires peuvent effectuer un premier paiement.",
+      "insufficientRole": "Votre rôle ne permet pas cette action",
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
     },
     "success": {
       "tokenRefreshed": "Jeton rafraîchi avec succès",
@@ -56,8 +58,11 @@
       "accountActivated": "Compte activé avec succès.",
       "activationEmailSent": "Vérifiez votre email ({{email}}) pour un lien d'activation afin de vérifier votre compte. Si vous ne le voyez pas, vérifiez votre dossier de spam.",
       "passwordResetEmailSent": "Email de réinitialisation de mot de passe envoyé à {{email}}",
+      "otpRequested": "Si la connexion par SMS est configurée pour ce compte, nous avons envoyé un code de vérification à son téléphone.",
       "logoutSuccessful": "Déconnexion réussie.",
-      "onboardingCompleted": "Intégration complétée avec succès."
+      "onboardingCompleted": "Intégration complétée avec succès.",
+      "loginTypeResolved": "Veuillez saisir votre mot de passe.",
+      "activationLinkSent": "Le lien d’activation a été envoyé à {{email}}."
     }
   },
   "connection": {
@@ -107,7 +112,13 @@
       "invalidDepartment": "[FR] Invalid department value.",
       "departmentEmployeeOnly": "[FR] Departments can only be assigned to employee roles.",
       "verificationFailed": "[FR] Failed to verify account.",
-      "noTenantFeaturesProvided": "[FR] At least one tenant feature must be provided."
+      "noTenantFeaturesProvided": "[FR] At least one tenant feature must be provided.",
+      "immutableFieldLocked": "Ce champ est verrouillé et ne peut pas être modifié. Veuillez contacter le support si une mise à jour est nécessaire.",
+      "restrictedFieldsRequireSuperAdmin": "Seul un super-administrateur peut modifier : {{fields}}.",
+      "fetchFailed": "Impossible de charger les informations du compte",
+      "missingParameters": "Des informations de compte obligatoires sont manquantes",
+      "cannotArchiveSelf": "Vous ne pouvez pas archiver votre propre compte",
+      "userNotFoundInClient": "Utilisateur introuvable dans ce compte"
     },
     "success": {
       "roleAssigned": "Rôle {{role}} assigné avec succès",
@@ -115,7 +126,19 @@
       "departmentAssigned": "[FR] Department '{{department}}' assigned successfully"
     },
     "logging": {
-      "validationCompleted": "Validation client terminée"
+      "validationCompleted": "Validation client terminée",
+      "validationFailed": "La mise à jour du compte n’a pas passé la validation",
+      "updateFailed": "Échec de la mise à jour des informations du compte",
+      "missingParameters": "Paramètres obligatoires manquants dans la demande de compte",
+      "detailsNotFound": "Informations du compte introuvables",
+      "roleAssigned": "Rôle attribué à l’utilisateur",
+      "roleRemoved": "Rôle retiré de l’utilisateur",
+      "userDisconnected": "Utilisateur déconnecté du compte",
+      "userReconnected": "Utilisateur reconnecté au compte"
+    },
+    "validation": {
+      "invalidEmailFormat": "Saisissez une adresse courriel valide",
+      "displayNameEmpty": "Le nom affiché ne peut pas être vide"
     }
   },
   "property": {
@@ -123,7 +146,10 @@
       "cleaningUp": "Nettoyage des ressources de propriété et des écouteurs d'événements",
       "eventListenersRemoved": "Écouteurs d'événements de propriété supprimés avec succès",
       "ignoringUploadEvent": "Ignorer l'événement de téléchargement pour une ressource non-propriété",
-      "eventListenersInitialized": "Écouteurs d'événements de propriété initialisés"
+      "eventListenersInitialized": "Écouteurs d'événements de propriété initialisés",
+      "receivedUploadFailedEvent": "Événement d’échec de téléversement reçu",
+      "processedUploadFailedEvent": "Événement d’échec de téléversement traité",
+      "errorProcessingUploadFailed": "Erreur lors du traitement de l’échec de téléversement"
     },
     "errors": {
       "noCsvFileUploaded": "Aucun fichier CSV téléchargé",
@@ -145,11 +171,24 @@
       "singleUnitCannotBePartiallyOccupied": "Les propriétés à unité unique ne peuvent pas être partiellement occupées",
       "occupancyStatusValidationFailed": "La validation du changement de statut d'occupation a échoué",
       "csvFilePathMissing": "Chemin de fichier CSV manquant",
-      "csvValidationFailed": "Impossible de valider le csv pour ce compte."
+      "csvValidationFailed": "Impossible de valider le csv pour ce compte.",
+      "pendingChangesUpdated": "Ces modifications ont été changées après leur ouverture. Consultez la dernière version et réessayez.",
+      "structuralFieldsLocked": "Impossible de modifier les champs structurels d'une propriété qui a ou a eu un bail",
+      "lockedByLeaseHistory": "Ce champ ne peut plus changer une fois que la propriété a eu un bail",
+      "notApproved": "Cette propriété n'a pas encore été approuvée",
+      "inactive": "Cette propriété est inactive",
+      "noCsvFile": "Aucun fichier CSV n’a été fourni",
+      "noCsvUploaded": "Téléversez un fichier CSV pour continuer",
+      "unableToValidateCsv": "Impossible de valider le fichier CSV",
+      "fileTooLarge": "Le fichier est trop volumineux. La taille maximale est de 10 Mo",
+      "unknownError": "Une erreur s’est produite. Veuillez réessayer",
+      "notPropertyOwner": "Vous ne pouvez archiver que les propriétés que vous avez créées"
     },
     "success": {
       "csvImportStarted": "Tâche d'importation CSV démarrée",
-      "csvValidationStarted": "Processus de validation CSV démarré."
+      "csvValidationStarted": "Processus de validation CSV démarré.",
+      "changesSubmittedForApproval": "Modifications de la propriété soumises pour approbation",
+      "savedWithChangesForApproval": "Propriété mise à jour. Certaines modifications attendent l'approbation d'un gestionnaire."
     }
   },
   "propertyUnit": {
@@ -175,14 +214,24 @@
       "duplicateUnitNumbers": "Numéros d'unité en double trouvés dans le lot: {{unitNumbers}}",
       "patternInconsistency": "Incohérence de modèle détectée: {{recommendation}}",
       "unitNumberAlreadyExists": "Une unité avec le numéro '{{unitNumber}}' existe déjà pour cette propriété",
-      "unitSuggestion": "Numéro d'unité suggéré: {{suggestion}}"
+      "noPendingChanges": "Cette unité n'a aucune modification en attente à examiner",
+      "pendingChangesModified": "Les modifications en attente ont été mises à jour pendant votre examen. Rechargez l'unité et examinez-les à nouveau.",
+      "unableToUpdate": "Impossible de mettre à jour le logement",
+      "requiredFieldsMissing": "Des champs obligatoires du logement sont manquants",
+      "noCsvUploaded": "Téléversez un fichier CSV pour continuer",
+      "fileTooLarge": "Le fichier est trop volumineux. La taille maximale est de 10 Mo",
+      "csvValidationFailed": "Le fichier CSV des logements n’a pas passé la validation",
+      "csvImportFailed": "Échec de l’importation des logements depuis le fichier CSV"
     },
     "success": {
       "unitCreationQueued": "Tâche de création d'unité mise en file d'attente avec succès",
       "unitsCreated": "{{created}} unités créées avec succès, {{failed}} ont échoué",
       "allUnitsCreated": "Toutes les {{count}} unités créées avec succès",
       "csvValidated": "Fichier CSV des unités de propriété validé avec succès",
-      "csvImported": "Unités de propriété importées avec succès depuis le fichier CSV"
+      "csvImported": "Unités de propriété importées avec succès depuis le fichier CSV",
+      "changesApproved": "Modifications de l'unité approuvées et appliquées",
+      "changesRejected": "Modifications de l'unité refusées. L'unité conserve ses informations actuelles.",
+      "jobQueued": "Importation des logements lancée. Vous serez averti une fois terminée"
     }
   },
   "validation": {
@@ -422,7 +471,6 @@
     "success": {
       "sent": "Invitation envoyée à {{email}}",
       "resent": "Rappel d'invitation envoyé à {{email}}",
-      "reactivated": "Invitation réactivée et envoyée à {{email}}",
       "revoked": "Invitation révoquée avec succès",
       "accepted": "Invitation acceptée avec succès",
       "declined": "Invitation déclinée avec succès",
@@ -439,7 +487,8 @@
       "pendingProcessed": "{{processed}} invitations sur {{total}} en attente traitées"
     },
     "info": {
-      "noPendingFound": "Aucune invitation en attente trouvée"
+      "noPendingFound": "Aucune invitation en attente trouvée",
+      "notFound": "Invitation introuvable"
     },
     "errors": {
       "notFound": "Invitation introuvable",
@@ -448,12 +497,49 @@
       "cannotResend": "Impossible de renvoyer cette invitation",
       "expired": "L'invitation a expiré",
       "noCsvFileUploaded": "Aucun fichier CSV téléchargé. Veuillez sélectionner un fichier pour continuer.",
-      "pendingInvitationExists": "Une invitation active existe déjà pour cette adresse email"
+      "pendingInvitationExists": "Une invitation active existe déjà pour cette adresse email",
+      "emailNotQueued": "L'e-mail d'invitation à {{email}} n'a pas pu être envoyé. Il a été enregistré comme brouillon — veuillez le renvoyer depuis la liste des invitations.",
+      "cannotInviteYourself": "Vous ne pouvez pas vous envoyer une invitation",
+      "userAlreadyHasAccess": "Cet utilisateur a déjà accès à ce compte",
+      "fileTooLarge": "Le fichier est trop volumineux. La taille maximale est de 10 Mo.",
+      "clientNotFound": "Compte introuvable",
+      "insufficientPermissions": "Vous n'avez pas la permission d'envoyer des invitations",
+      "roleNotInvitable": "Le rôle {{role}} ne peut pas être attribué par invitation",
+      "adminInviteRequiresAdmin": "Seuls les administrateurs peuvent inviter d'autres administrateurs",
+      "unverifiedTenantLimit": "Les comptes non vérifiés sont limités à 5 invitations de locataires en attente. Vérifiez votre compte pour en inviter davantage.",
+      "seatLimitReached": "Limite de places atteinte. Votre forfait permet {{total}} places.",
+      "missingParams": "Des informations d’invitation obligatoires sont manquantes",
+      "canOnlyEditDraft": "Seules les invitations en brouillon peuvent être modifiées",
+      "updateFailed": "Échec de la mise à jour de l’invitation",
+      "cannotRevoke": "Cette invitation ne peut pas être révoquée",
+      "cannotDecline": "Cette invitation ne peut pas être refusée",
+      "declineFailed": "Échec du refus de l’invitation",
+      "reactivationFailed": "Échec de la réactivation de l’invitation"
+    },
+    "csv": {
+      "noValidRows": "Aucune ligne valide trouvée dans le fichier CSV",
+      "validationFailed": "Le fichier CSV n'a pas pu être validé : {{error}}",
+      "importFailed": "L'importation CSV n'a pas pu être terminée : {{error}}",
+      "seatCheckFailed": "Impossible de vérifier les places disponibles. Veuillez réessayer.",
+      "missingColumns": "Colonnes obligatoires manquantes : {{columns}}",
+      "duplicateEmailInFile": "Ce courriel figure aussi à la ligne {{row}}",
+      "duplicateRegistrationNumber": "Numéro d'enregistrement en double dans ce fichier : {{value}}",
+      "vendorNotFound": "Le fournisseur {{vuid}} est introuvable",
+      "vendorNotConnected": "Le fournisseur {{vuid}} n'est pas connecté à ce compte",
+      "vendorCompanyRequired": "Le nom de l'entreprise est obligatoire pour un nouveau fournisseur",
+      "validationCompleted": "{{valid}} lignes sur {{total}} sont prêtes à être invitées",
+      "importCompleted": "{{created}} invitations créées"
     }
   },
   "profile": {
     "success": {
-      "roleInitialized": "Rôle utilisateur initialisé avec succès"
+      "roleInitialized": "Rôle utilisateur initialisé avec succès",
+      "employeeInfoUpdated": "Informations de l’employé mises à jour",
+      "vendorInfoUpdated": "Informations du fournisseur mises à jour",
+      "tenantInfoUpdated": "Informations du locataire mises à jour"
+    },
+    "errors": {
+      "invalidParameters": "Informations de profil non valides"
     }
   },
   "vendor": {
@@ -467,7 +553,9 @@
       "onlyPrimaryCanUpdate": "[FR] You do not have permission to update this information.",
       "notConnectedToClient": "[FR] Vendor is not connected to this account.",
       "cannotChangeOwnStatus": "[FR] You cannot change your own active status.",
-      "payoutAccountNotFound": "[FR] Payout account not found."
+      "payoutAccountNotFound": "Compte de paiement introuvable.",
+      "notOwnPayoutAccount": "Les fournisseurs ne peuvent gérer que le compte de versement de leur propre organisation",
+      "notAssociatedWithClient": "Ce fournisseur n'est pas associé à votre compte"
     }
   },
   "tenant": {
@@ -476,13 +564,13 @@
       "profileUpdated": "Profil du locataire mis à jour avec succès"
     },
     "errors": {
-      "notFound": "Locataire introuvable"
+      "notFound": "Locataire introuvable",
+      "notTenant": "Cet utilisateur n'est pas un locataire"
     }
   },
   "user": {
     "errors": {
       "notFound": "[FR] User not found.",
-      "canOnlyUpdateOwnAccount": "[FR] You can only update your own account information.",
       "cannotArchiveTenantWithActiveLeases": "[FR] Cannot archive tenant. This user has {{count}} active lease(s). Please terminate the lease(s) before archiving.",
       "cannotArchiveManagerWithActiveLeases": "[FR] Cannot archive user. They manage properties with {{count}} active lease(s). Reassign properties or terminate leases first.",
       "notATenant": "[FR] This action is only available for tenant accounts.",
@@ -491,6 +579,20 @@
     },
     "success": {
       "tenantDeactivated": "[FR] Tenant deactivated successfully."
+    },
+    "emailChange": {
+      "requested": "Nous avons envoyé un lien de confirmation à {{email}}. L'adresse de connexion sera modifiée dès sa confirmation.",
+      "resent": "Nous avons envoyé un nouveau lien de confirmation à {{email}}.",
+      "cancelled": "La modification d'adresse courriel en attente a été annulée.",
+      "confirmed": "Votre adresse courriel de connexion a été mise à jour. Veuillez vous connecter avec votre nouvelle adresse.",
+      "sameAsCurrent": "La nouvelle adresse courriel est identique à l'adresse actuelle.",
+      "emailTaken": "Cette adresse courriel est déjà utilisée.",
+      "noPendingChange": "Aucune modification d'adresse courriel n'est en attente pour ce compte.",
+      "invalidToken": "Ce lien de confirmation est invalide ou a expiré.",
+      "tenantOnly": "Vous ne pouvez modifier l'adresse courriel que d'un locataire de ce compte.",
+      "verifySubject": "Confirmez votre nouvelle adresse courriel",
+      "noticeSubject": "Votre adresse courriel de connexion est en cours de modification",
+      "completedSubject": "Votre adresse courriel de connexion a été modifiée"
     }
   },
   "subscription": {
@@ -517,12 +619,25 @@
   },
   "payment": {
     "errors": {
-      "paymentMethodFailed": "[FR] Payment could not be processed. Please try again or use a different payment method.",
-      "paymentFailedRetried": "[FR] Payment method failed. We are retrying with an alternate method.",
-      "paymentMethodFailedCardRequired": "[FR] Payment could not be processed. An alternate payment method is required.",
-      "paymentFailedNoFallback": "[FR] Payment failed and no alternate payment method is on file.",
-      "retryFailedMissingInfo": "[FR] Payment retry failed. Please update your account information.",
-      "paymentFailedAddPaymentMethod": "[FR] Payment failed. Please add a payment method to complete payment."
+      "paymentMethodFailed": "Le paiement n'a pas pu être traité. Veuillez réessayer ou utiliser un autre mode de paiement.",
+      "paymentFailedRetried": "Le mode de paiement a échoué. Nous réessayons avec un autre mode de paiement.",
+      "paymentMethodFailedCardRequired": "Le paiement n'a pas pu être traité. Un autre mode de paiement est requis.",
+      "paymentFailedNoFallback": "Le paiement a échoué et aucun autre mode de paiement n'est enregistré.",
+      "retryFailedMissingInfo": "La nouvelle tentative de paiement a échoué. Veuillez mettre à jour les renseignements de votre compte.",
+      "paymentFailedAddPaymentMethod": "Le paiement a échoué. Veuillez ajouter un mode de paiement pour effectuer le paiement.",
+      "instantPayoutUnavailable": "Le versement instantané n'est pas disponible : {{reason}}"
+    },
+    "success": {
+      "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes."
+    },
+    "instantPayoutReasons": {
+      "country_not_supported": "les versements instantanés ne sont pas offerts dans le pays de votre compte de versement",
+      "payouts_not_enabled": "les versements ne sont pas encore activés pour ce compte",
+      "payouts_blocked": "les versements sont bloqués sur ce compte",
+      "payouts_paused": "les versements sont suspendus jusqu'à ce que votre abonnement soit actif",
+      "open_disputes": "ce compte a un litige de paiement en cours",
+      "no_instant_balance": "aucun solde n'est admissible au versement instantané, ou aucune carte de débit n'est liée",
+      "pricing_unavailable": "les versements instantanés sont temporairement indisponibles"
     }
   },
   "sms": {
@@ -532,7 +647,8 @@
       "recipientOptedOut": "[FR] Recipient has not opted in to SMS notifications.",
       "phoneNumberMismatch": "[FR] Please update your profile phone number before verifying.",
       "cooldownActive": "[FR] A verification code was recently sent. Please wait before requesting a new one.",
-      "invalidCode": "[FR] The verification code entered is incorrect. Please try again."
+      "invalidCode": "[FR] The verification code entered is incorrect. Please try again.",
+      "phoneNotVerified": "Vérifiez votre numéro de téléphone avant d’utiliser les SMS"
     },
     "success": {
       "otpSent": "[FR] Verification code sent successfully.",
@@ -549,8 +665,31 @@
       "overlappingLease": "Les dates du bail chevauchent un bail actif existant pour cette unité",
       "cannotCreateOwnLease": "Impossible de créer un bail pour vous-même en tant que locataire - conflit d'intérêts",
       "cannotUpdateOwnLease": "Impossible de mettre à jour vos propres informations de bail - conflit d'intérêts",
-      "propertyUnderMaintenance": "[FR] Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first."
-    }
+      "propertyUnderMaintenance": "[FR] Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "Terminez la configuration des paiements avant de créer un bail à prélèvement automatique. Vous pouvez toujours créer des baux payés en espèces, par chèque ou par virement Interac.",
+      "immutableFields": "Impossible de modifier des champs immuables",
+      "lifecycleManagedFields": "Le statut, l'approbation et les signatures du bail ne peuvent changer que via les actions du bail",
+      "fieldNotEditable": "Le champ '{{field}}' ne peut pas être modifié par une mise à jour du bail",
+      "propertyNotApproved": "Cette propriété est toujours en attente d'approbation. Approuvez-la avant de créer ou de renouveler des baux.",
+      "managementNotAuthorized": "Aucun mandat de gestion actif n'est enregistré pour cette propriété. Téléversez le mandat de gestion du propriétaire avant de créer ou de renouveler des baux.",
+      "ownershipUnverified": "La vérification de la propriété est requise avant de louer ce bien. Téléversez les documents de vérification ou demandez un délai de grâce à votre administrateur.",
+      "renewalAlreadyExists": "Un renouvellement annulé existe encore pour ce bail. Supprimez-le, puis approuvez à nouveau la demande.",
+      "rentFrequencyLocked": "La fréquence de paiement du loyer ne peut plus changer une fois le bail actif",
+      "annualRentRequired": "Indiquez le loyer annuel pour un bail payé une fois par an",
+      "annualLateFeeMustBeFixed": "Un bail payé une fois par an ne peut avoir que des frais de retard fixes",
+      "annualRequiresFixedTerm": "Les baux payés à l'année doivent être à durée déterminée",
+      "annualMinimumTerm": "Les baux payés à l'année durent au moins 12 mois — la date de fin doit être au moins un an après le début",
+      "annualRentNotAvailable": "Le loyer annuel n'est pas disponible pour les propriétés de ce pays",
+      "endDateMustBeAfterStartDate": "La date de fin doit être postérieure à la date de début",
+      "moveInDateMustBeOnOrAfterStartDate": "La date d’emménagement ne peut pas précéder la date de début",
+      "rentMustBePositive": "Le loyer doit être supérieur à 0",
+      "depositCannotBeNegative": "Le dépôt de garantie ne peut pas être négatif",
+      "rentDueDayMustBeBetween1And31": "Le jour d’échéance du loyer doit être compris entre 1 et 31"
+    },
+    "warnings": {
+      "rentGuidelineExceeded": "Le loyer proposé dépasse la ligne directrice de {{guidelinePercentage}} % ({{jurisdiction}}) pour {{year}} (maximum {{maxAllowedRent}}). Des exceptions prévues par la loi peuvent s’appliquer."
+    },
+    "updateSubmittedForApproval": "Modifications du bail soumises pour approbation"
   },
   "common": {
     "errors": {
@@ -565,14 +704,17 @@
       "alreadyInState": "{{resource}} est déjà {{state}}.",
       "tryAgainLater": "Un problème est survenu. Veuillez réessayer plus tard.",
       "invalidUserRole": "Rôle utilisateur invalide spécifié.",
-      "featureNotAvailable": "Cette fonctionnalité n'est pas disponible sur votre forfait actuel."
+      "featureNotAvailable": "Cette fonctionnalité n'est pas disponible sur votre forfait actuel.",
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
     },
     "success": {
       "retrieved": "{{resource}} récupéré(e) avec succès.",
       "updated": "{{resource}} mis(e) à jour avec succès.",
       "created": "{{resource}} créé(e) avec succès.",
       "deleted": "{{resource}} supprimé(e) avec succès.",
-      "archived": "{{resource}} archivé(e) avec succès."
+      "archived": "{{resource}} archivé(e) avec succès.",
+      "approved": "{{resource}} approuvé(e) avec succès.",
+      "rejected": "{{resource}} rejeté(e) avec succès."
     }
   },
   "maintenance": {
@@ -614,10 +756,10 @@
       "workOrderSubmitted": "[FR] Work order submitted successfully",
       "workOrderApproved": "[FR] Work order approved",
       "workOrderRejected": "[FR] Work order rejected",
-      "feedbackSubmitted": "[FR] Thank you for your feedback"
+      "feedbackSubmitted": "[FR] Thank you for your feedback",
+      "released": "Affectation libérée"
     }
   },
-
   "notifications": {
     "property": {
       "approvalRequired": {
@@ -767,6 +909,22 @@
       "workOrderRejected": {
         "title": "Bon de travail rejeté",
         "message": "Votre bon de travail pour la demande {{mruid}} a été rejeté"
+      },
+      "chargeCreated": {
+        "title": "Frais de maintenance ajoutés",
+        "message": "Des frais de maintenance de {{amount}} ont été ajoutés à votre compte pour la demande {{mruid}}. Échéance : {{dueDate}} — payez maintenant pour éviter le prélèvement automatique."
+      },
+      "chargeCreatedManual": {
+        "title": "Frais de maintenance ajoutés",
+        "message": "Des frais de maintenance de {{amount}} ont été ajoutés à votre compte pour la demande {{mruid}}. Veuillez payer d'ici le {{dueDate}}."
+      },
+      "chargeSkipped": {
+        "title": "Locataire non facturé — action requise",
+        "message": "La facture approuvée pour la demande de maintenance {{mruid}} ({{amount}}) n'a pas pu être facturée automatiquement au locataire, car {{reasonText}}. Veuillez facturer le locataire manuellement."
+      },
+      "autoVendorPaid": {
+        "title": "Prestataire payé automatiquement",
+        "message": "{{vendorName}} a reçu automatiquement {{amount}} pour la demande de maintenance {{mruid}}. La période d'examen de 5 jours s'est écoulée sans intervention manuelle."
       }
     },
     "lease": {
@@ -807,7 +965,100 @@
       "refunded": {
         "title": "Paiement remboursé",
         "message": "Un remboursement de {{amount}} a été émis"
+      },
+      "requested": {
+        "title": "Demande de paiement reçue",
+        "message": "Un paiement ({{paymentLabel}}) de {{amount}} est dû le {{dueDate}}. Payez à l'avance, sinon votre mode de paiement lié sera débité automatiquement à la date d'échéance ou après."
+      },
+      "requestedManual": {
+        "title": "Demande de paiement reçue",
+        "message": "Un paiement ({{paymentLabel}}) de {{amount}} est dû le {{dueDate}}. Veuillez payer d'ici la date d'échéance."
+      },
+      "overdue": {
+        "title": "Paiement en retard : {{paymentTitle}}",
+        "message": "Un paiement ({{paymentLabel}}) de {{amount}} dû le {{dueDate}} est maintenant en retard"
+      },
+      "overdueTenant": {
+        "title": "Paiement en retard : {{paymentTitle}}",
+        "message": "Votre paiement ({{paymentLabel}}) de {{amount}} était dû le {{dueDate}} et est maintenant en retard. Veuillez effectuer votre paiement dès que possible."
+      },
+      "failedTenant": {
+        "title": "Le paiement n'a pas pu être traité",
+        "message": "Votre paiement de {{amount}} n'a pas pu être traité. Veuillez utiliser le lien de paiement fourni ou ajouter une carte pour effectuer votre paiement."
+      },
+      "failedTenantWithReason": {
+        "title": "Le paiement n'a pas pu être traité",
+        "message": "Votre paiement de {{amount}} n'a pas pu être traité ({{reason}}). Veuillez utiliser le lien de paiement fourni ou ajouter une carte pour effectuer votre paiement."
+      },
+      "refundedTenant": {
+        "title": "Remboursement émis",
+        "message": "Un remboursement {{refundKind}} de {{amount}} a été émis pour le paiement {{pytuid}}."
+      },
+      "retriedWithCard": {
+        "title": "Prélèvement bancaire repris sur carte",
+        "message": "Un prélèvement bancaire de {{amount}} pour le paiement {{pytuid}} a échoué et le montant a plutôt été porté à la carte enregistrée du locataire."
+      },
+      "retriedWithCardTenant": {
+        "title": "Échec du prélèvement bancaire — carte débitée",
+        "message": "Votre prélèvement bancaire de {{amount}} n'a pas pu être effectué; nous avons donc porté le montant à {{cardDescription}}."
+      },
+      "depositRefundFailed": {
+        "title": "Échec du remboursement du dépôt de garantie",
+        "message": "Le remboursement du dépôt de garantie de {{amount}} pour le paiement {{pytuid}} n'a pas pu être traité. Motif : {{reason}}. Veuillez vérifier la situation et rembourser le locataire autrement au besoin."
+      },
+      "accountPayoutPaid": {
+        "title": "Versement déposé",
+        "message": "Votre versement de {{amount}} a été déposé dans votre compte bancaire"
+      },
+      "accountInstantPayoutPaid": {
+        "title": "Versement instantané reçu",
+        "message": "Votre versement instantané de {{amount}} est arrivé dans votre compte"
+      },
+      "accountPayoutFailed": {
+        "title": "Échec du versement",
+        "message": "Un versement de {{amount}} vers votre compte bancaire a échoué. Raison : {{reason}}"
+      },
+      "accountInstantPayoutFailed": {
+        "title": "Échec du versement instantané",
+        "message": "Votre versement instantané de {{amount}} a échoué et les fonds ont été remis dans votre solde; les frais de versement instantané sont remboursés. Raison : {{reason}}"
       }
+    },
+    "fragments": {
+      "paymentTypes": {
+        "rent": "Loyer",
+        "maintenance": "Maintenance",
+        "late_fee": "Frais de retard",
+        "security_deposit": "Dépôt de garantie",
+        "deposit_refund": "Remboursement du dépôt de garantie",
+        "default": "Paiement"
+      },
+      "refundKinds": {
+        "partial": "partiel",
+        "full": "total"
+      },
+      "cardDescriptions": {
+        "endingIn": "votre carte se terminant par {{cardLast4}}",
+        "onFile": "votre carte enregistrée"
+      },
+      "chargeSkippedReasons": {
+        "tenant_profile_not_found": "le profil du locataire est introuvable",
+        "no_tenant": "la demande n'est associée à aucun locataire",
+        "default": "le locataire est introuvable"
+      },
+      "unknownError": "erreur inconnue"
+    }
+  },
+  "report": {
+    "errors": {
+      "tooManyEmailRecipients": "Votre forfait autorise jusqu'à {{max}} destinataires de courriel"
+    }
+  },
+  "notification": {
+    "success": {
+      "marked_as_read": "Notification marquée comme lue",
+      "all_marked_as_read": "Toutes les notifications ont été marquées comme lues",
+      "archived": "Notification archivée",
+      "all_read_archived": "Toutes les notifications lues ont été archivées"
     }
   }
 }

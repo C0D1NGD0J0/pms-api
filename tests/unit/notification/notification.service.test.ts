@@ -100,6 +100,7 @@ describe('NotificationService - New Methods', () => {
       sseService: mockSSEService,
       profileService: mockProfileService,
     } as any);
+    notificationService.registerEventListeners();
 
     // Mock createNotification to avoid database calls
     jest.spyOn(notificationService, 'createNotification').mockReturnValue(
@@ -268,6 +269,67 @@ describe('NotificationService - New Methods', () => {
       await notificationService.notifyLeaseLifecycleEvent(params);
 
       expect(notificationService.createNotification).not.toHaveBeenCalled();
+    });
+
+    describe('renewal request templates', () => {
+      const renewalLease = {
+        luid: 'LEASE-123',
+        leaseNumber: 'L-2025-001',
+        cuid: 'client-123',
+        tenantId: 'tenant-123',
+        propertyAddress: '123 Main St',
+        endDate: new Date('2026-12-31'),
+      };
+
+      const sentTo = (recipient: string) =>
+        (notificationService.createNotification as jest.Mock).mock.calls.find(
+          ([, , data]) => data.recipient === recipient
+        )?.[2];
+
+      it('should tell the manager the tenant requested a renewal and link to the lease', async () => {
+        await notificationService.notifyLeaseLifecycleEvent({
+          eventType: 'renewal_requested',
+          lease: renewalLease,
+          recipients: { propertyManager: 'manager-123' },
+          metadata: { luid: 'LEASE-123', requestedTermMonths: 12 },
+        });
+
+        const data = sentTo('manager-123');
+        expect(data.title).toBe('Renewal Requested');
+        expect(data.message).toContain('L-2025-001');
+        expect(data.message).toContain('12-month term');
+        expect(data.priority).toBe(NotificationPriorityEnum.HIGH);
+        expect(data.metadata).toEqual(
+          expect.objectContaining({ luid: 'LEASE-123', leaseId: 'LEASE-123' })
+        );
+      });
+
+      it('should include the rejection reason for the tenant', async () => {
+        await notificationService.notifyLeaseLifecycleEvent({
+          eventType: 'renewal_rejected',
+          lease: renewalLease,
+          recipients: { tenant: true },
+          metadata: { rejectionReason: 'Owner is selling the unit' },
+        });
+
+        const data = sentTo('tenant-123');
+        expect(data.title).toBe('Renewal Request Declined');
+        expect(data.message).toContain('Reason: Owner is selling the unit');
+      });
+
+      it.each(['renewal_hold_urgent', 'renewal_auto_rejected'] as const)(
+        'should use a dedicated template for %s',
+        async (eventType) => {
+          await notificationService.notifyLeaseLifecycleEvent({
+            eventType,
+            lease: renewalLease,
+            recipients: { tenant: true, propertyManager: 'manager-123' },
+          });
+
+          expect(sentTo('tenant-123').title).not.toBe('Lease Update');
+          expect(sentTo('manager-123').title).not.toBe('Lease Update');
+        }
+      );
     });
 
     it('should not duplicate notifications to same user', async () => {
@@ -550,6 +612,7 @@ describe('NotificationService — Announcement Read Tracking', () => {
       sseService: mockSSEService,
       profileService: mockProfileService,
     } as any);
+    notificationService.registerEventListeners();
 
     jest.spyOn(notificationService['log'], 'error').mockImplementation(() => undefined);
     jest.spyOn(notificationService['log'], 'info').mockImplementation(() => undefined);
@@ -656,6 +719,7 @@ describe('NotificationService - MR event handlers', () => {
         category: 'plumbing',
         priority: 'high',
         tenantId: 'tid1',
+        propertyId: new Types.ObjectId(),
         invoice: { amount: 50000, currency: 'USD' },
         workOrder: {
           estimatedCostInCents: 20000,
@@ -706,11 +770,16 @@ describe('NotificationService - MR event handlers', () => {
       emailQueue: mockEmailQueue,
       profileDAO: { findFirst: jest.fn() } as any,
       clientDAO: { findByCuid: jest.fn() } as any,
+      // The property's manager receives invoice / work order / declined emails
+      propertyDAO: {
+        findFirst: jest.fn().mockResolvedValue({ managedBy: new Types.ObjectId() }),
+      } as any,
       userDAO: mockUserDAOMR,
       userService: { getUsersByRole: jest.fn() } as any,
       sseService: { sendToUser: jest.fn(), broadcastToClient: jest.fn() } as any,
       profileService: { getProfile: jest.fn() } as any,
     } as any);
+    service.registerEventListeners();
 
     jest
       .spyOn(service, 'createNotification')
@@ -786,7 +855,7 @@ describe('NotificationService - MR event handlers', () => {
 
     expect(mockEmailQueue.addToEmailQueue).toHaveBeenCalledWith(
       'maintenanceRequestDeclined',
-      expect.objectContaining({ to: '' })
+      expect.objectContaining({ to: 'user@test.com' })
     );
   });
 
@@ -1332,6 +1401,15 @@ describe('NotificationService - MR event handlers', () => {
 // Rent payment notification gaps
 // ===========================================================================
 
+const TENANT_USER_ID = new Types.ObjectId().toString();
+const tenantUserDAO = () => ({
+  findFirst: jest
+    .fn()
+    .mockReturnValue(
+      Promise.resolve({ _id: new Types.ObjectId(TENANT_USER_ID), email: 'tenant@example.com' })
+    ),
+});
+
 describe('NotificationService - handlePaymentFailed', () => {
   let mockCtx: any;
 
@@ -1340,7 +1418,7 @@ describe('NotificationService - handlePaymentFailed', () => {
     pytuid: 'PYT001',
     invoiceId: 'inv_123',
     amount: 150000,
-    tenantId: 'tenant-user-id',
+    tenantId: TENANT_USER_ID,
   };
 
   beforeEach(() => {
@@ -1349,6 +1427,8 @@ describe('NotificationService - handlePaymentFailed', () => {
       createNotification: jest
         .fn()
         .mockReturnValue(Promise.resolve({ success: true, data: { nuid: 'nuid-1' } })),
+      emailQueue: { addToEmailQueue: jest.fn() },
+      userDAO: tenantUserDAO(),
       log: { info: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn() },
     };
   });
@@ -1374,7 +1454,7 @@ describe('NotificationService - handlePaymentFailed', () => {
       'CLIENT001',
       NotificationTypeEnum.PAYMENT,
       expect.objectContaining({
-        recipient: 'tenant-user-id',
+        recipient: TENANT_USER_ID,
         recipientType: RecipientTypeEnum.INDIVIDUAL,
         priority: NotificationPriorityEnum.HIGH,
       })
@@ -1410,7 +1490,7 @@ describe('NotificationService - handlePaymentOverdue', () => {
     amount: 150000,
     dueDate: new Date('2026-05-01'),
     paymentType: 'rent',
-    tenantId: 'tenant-user-id',
+    tenantId: TENANT_USER_ID,
   };
 
   beforeEach(() => {
@@ -1419,6 +1499,8 @@ describe('NotificationService - handlePaymentOverdue', () => {
       createNotification: jest
         .fn()
         .mockReturnValue(Promise.resolve({ success: true, data: { nuid: 'nuid-1' } })),
+      emailQueue: { addToEmailQueue: jest.fn() },
+      userDAO: tenantUserDAO(),
       log: { info: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn() },
     };
   });
@@ -1444,7 +1526,7 @@ describe('NotificationService - handlePaymentOverdue', () => {
       'CLIENT001',
       NotificationTypeEnum.PAYMENT,
       expect.objectContaining({
-        recipient: 'tenant-user-id',
+        recipient: TENANT_USER_ID,
         recipientType: RecipientTypeEnum.INDIVIDUAL,
         priority: NotificationPriorityEnum.HIGH,
       })
@@ -1524,6 +1606,7 @@ describe('NotificationService - handlePaymentSucceeded', () => {
 
     mockCtx.userDAO.findFirst.mockReturnValue(
       Promise.resolve({
+        _id: new Types.ObjectId(tenantId),
         email: 'tenant@example.com',
         fullname: 'Jane Doe',
         profile: { personalInfo: { firstName: 'Jane' } },

@@ -1,26 +1,40 @@
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
 import { t } from '@shared/languages';
+import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UserCache } from '@caching/user.cache';
 import { EmailQueue, UserQueue } from '@queues/index';
 import { IVendor } from '@interfaces/vendor.interface';
 import { LeaseStatus } from '@interfaces/lease.interface';
+import { IAnnouncementTargeting } from '@dao/notificationDAO';
 import { IFindOptions } from '@dao/interfaces/baseDAO.interface';
 import { PaymentRecordType } from '@interfaces/payments.interface';
 import { InspectionStatus } from '@interfaces/inspection.interface';
 import { EventEmitterService, VendorService } from '@services/index';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { SHORT_UID_REGEX } from '@shared/validations/UtilsValidation';
 import { IClientUserConnections } from '@interfaces/client.interface';
 import { IUserFilterOptions } from '@dao/interfaces/userDAO.interface';
+import { resolveConnectedUserId } from '@services/property/propertyHelpers';
 import { PermissionService } from '@services/permission/permission.service';
 import { LeaseExpiredPayload, IProfileDocument, EventTypes } from '@interfaces/index';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors/index';
 import { IUserRoleType, ROLE_GROUPS, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import {
-  assertRecordOwnership,
+  BadRequestError,
+  ForbiddenError,
+  ConflictError,
+  NotFoundError,
+} from '@shared/customErrors/index';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  getDisabledCategories,
+} from '@services/notification/notificationPolicy';
+import {
   calcDaysElapsed,
+  hashGenerator,
   createLogger,
+  hashToken,
   JOB_NAME,
   daysInMs,
 } from '@utils/index';
@@ -59,6 +73,17 @@ import {
   ICurrentUser,
   IUserStats,
 } from '@interfaces/user.interface';
+
+const EMAIL_CHANGE_TTL_HOURS = 24;
+const OBJECT_ID_HEX_REGEX = /^[0-9a-f]{24}$/i;
+const SUPERVISOR_NOT_EMPLOYEE_MESSAGE = 'Supervisor must be an active employee of this account';
+
+export interface IEmailChangeStatus {
+  pendingEmail: string | null;
+  expiresAt: Date | null;
+  email: string;
+  uid: string;
+}
 
 interface IConstructor {
   maintenanceRequestDAO: MaintenanceRequestDAO;
@@ -133,8 +158,6 @@ export class UserService implements ICronProvider {
     this.log = createLogger('UserService');
     this.permissionService = permissionService;
     this.queueFactory = queueFactory;
-
-    this.setupEventListeners();
   }
 
   getCronJobs(): ICronJob[] {
@@ -532,6 +555,7 @@ export class UserService implements ICronProvider {
         avatar: personalInfo.avatar || '',
         phoneNumber: personalInfo.phoneNumber || contactInfo.phoneNumber || '',
         email: user.email,
+        pendingEmail: user.pendingEmail || null,
         roles: roles,
         uid: user.uid,
         id: user.id,
@@ -613,46 +637,16 @@ export class UserService implements ICronProvider {
     const hireDate = employeeInfo.startDate || user.createdAt;
     const tenure = this.calculateTenure(hireDate);
 
-    // Resolve supervisor name + uid from reportsTo (ObjectId or uid string).
-    // Always validates that the supervisor belongs to the same client (cuid)
-    // to prevent cross-tenant data leakage.
+    // Responses name the supervisor by uid; only a supervisor of this client is exposed.
     let directManager = '';
     let supervisorUid = '';
-    const reportsToId = employeeInfo.reportsTo;
-    if (reportsToId) {
-      const idStr = reportsToId.toString();
-      if (Types.ObjectId.isValid(idStr)) {
-        // Legacy path: stored as MongoDB ObjectId
-        const [supervisorProfile, supervisorUser] = await Promise.all([
-          this.profileDAO.findFirst({ user: new Types.ObjectId(idStr) }),
-          this.userDAO.getUserById(idStr),
-        ]);
-        // Verify supervisor belongs to the same client before exposing their info.
-        const belongsToClient = supervisorUser?.cuids?.some((c: any) => c.cuid === cuid);
-        if (belongsToClient) {
-          if (supervisorProfile?.personalInfo) {
-            const { firstName, lastName, displayName } = supervisorProfile.personalInfo;
-            directManager = displayName || `${firstName || ''} ${lastName || ''}`.trim();
-          }
-          if (supervisorUser?.uid) {
-            supervisorUid = supervisorUser.uid;
-          }
-        }
-      } else {
-        // New path: stored as uid string
-        const supervisorUser = await this.userDAO.getUserByUId(idStr);
-        // Verify supervisor belongs to the same client before exposing their info.
-        const belongsToClient = supervisorUser?.cuids?.some((c: any) => c.cuid === cuid);
-        if (supervisorUser && belongsToClient) {
-          supervisorUid = idStr;
-          const supervisorProfile = await this.profileDAO.findFirst({
-            user: supervisorUser._id,
-          });
-          if (supervisorProfile?.personalInfo) {
-            const { firstName, lastName, displayName } = supervisorProfile.personalInfo;
-            directManager = displayName || `${firstName || ''} ${lastName || ''}`.trim();
-          }
-        }
+    const supervisorUser = await this.findSupervisor(employeeInfo.reportsTo, cuid);
+    if (supervisorUser) {
+      supervisorUid = supervisorUser.uid;
+      const supervisorProfile = await this.profileDAO.findFirst({ user: supervisorUser._id });
+      if (supervisorProfile?.personalInfo) {
+        const { firstName, lastName, displayName } = supervisorProfile.personalInfo;
+        directManager = displayName || `${firstName || ''} ${lastName || ''}`.trim();
       }
     }
 
@@ -791,9 +785,9 @@ export class UserService implements ICronProvider {
 
     // get linked users if this is a primary vendor
     let linkedUsers: any[] = [];
-    if (!clientConnection.linkedVendorUid) {
+    if (!clientConnection.linkedVendorUid && vendor?.vuid) {
       try {
-        const linkedUsersResult = await this.userDAO.getLinkedVendorUsers(userid, cuid);
+        const linkedUsersResult = await this.userDAO.getLinkedVendorUsers(vendor.vuid, cuid);
         linkedUsers = linkedUsersResult.items.map((linkedUser: any) => {
           const personalInfo = linkedUser.profile?.personalInfo || {};
           return {
@@ -1159,18 +1153,7 @@ export class UserService implements ICronProvider {
         timeZone: userData.timeZone || 'UTC',
         theme: 'light',
         loginType: 'password',
-        notifications: {
-          emailNotifications: true,
-          inAppNotifications: true,
-          emailFrequency: 'daily',
-          propertyUpdates: true,
-          announcements: true,
-          maintenance: true,
-          comments: true,
-          messages: true,
-          payments: true,
-          system: true,
-        },
+        notifications: { ...DEFAULT_NOTIFICATION_SETTINGS },
         gdprSettings: {
           dataRetentionPolicy: 'standard',
           dataProcessingConsent: false,
@@ -1179,6 +1162,11 @@ export class UserService implements ICronProvider {
       },
       policies: {
         tos: {
+          accepted: userData.termsAccepted || false,
+          acceptedOn: userData.termsAccepted ? new Date() : null,
+        },
+        // The account-setup checkbox covers both the Terms of Service and the Privacy Policy
+        privacy: {
           accepted: userData.termsAccepted || false,
           acceptedOn: userData.termsAccepted ? new Date() : null,
         },
@@ -1259,25 +1247,64 @@ export class UserService implements ICronProvider {
         return null;
       }
 
-      const supervisorId = user.profile.employeeInfo.reportsTo;
-
-      // Validate supervisor exists and belongs to same client
-      const supervisor = await this.getUserWithClientContext(supervisorId, cuid);
+      const reportsTo = user.profile.employeeInfo.reportsTo;
+      const supervisor = await this.findSupervisor(reportsTo, cuid);
 
       if (!supervisor) {
         this.log.warn('Supervisor not found or not in same client', {
           userId,
-          supervisorId,
+          reportsTo: String(reportsTo),
           cuid,
         });
         return null;
       }
 
-      return supervisorId;
+      return supervisor._id.toString();
     } catch (error) {
       this.log.error('Failed to find user supervisor', { error, userId, cuid });
       return null;
     }
+  }
+
+  /**
+   * Resolves the supervisor uid a request names to that user's ObjectId (what
+   * employeeInfo.reportsTo stores). Throws unless the uid is an active employee of this
+   * client — a uid from another client is rejected — and is not the employee themselves.
+   */
+  async resolveSupervisorId(
+    cuid: string,
+    supervisorUid: string,
+    employeeUserId?: string
+  ): Promise<Types.ObjectId> {
+    const supervisorId = await resolveConnectedUserId(
+      this.userDAO,
+      cuid,
+      supervisorUid,
+      SUPERVISOR_NOT_EMPLOYEE_MESSAGE,
+      ROLE_GROUPS.EMPLOYEE_ROLES
+    );
+    if (employeeUserId && supervisorId.toString() === employeeUserId) {
+      throw new BadRequestError({ message: 'An employee cannot report to themselves' });
+    }
+    return supervisorId;
+  }
+
+  /**
+   * Finds the user a stored reportsTo points at, when they belong to this client. Profiles
+   * store the supervisor's ObjectId; a uid (invitation metadata, legacy values) also resolves.
+   */
+  async findSupervisor(reportsTo: unknown, cuid: string): Promise<IUserDocument | null> {
+    if (!reportsTo || !cuid) return null;
+
+    const ref = String(reportsTo);
+    const supervisorFilter = SHORT_UID_REGEX.test(ref)
+      ? { uid: ref }
+      : OBJECT_ID_HEX_REGEX.test(ref)
+        ? { _id: new Types.ObjectId(ref) }
+        : null;
+    if (!supervisorFilter) return null;
+
+    return this.userDAO.findFirst({ ...supervisorFilter, deletedAt: null, 'cuids.cuid': cuid });
   }
 
   async getUserDisplayName(userId: string, cuid: string): Promise<string> {
@@ -1298,10 +1325,7 @@ export class UserService implements ICronProvider {
     }
   }
 
-  async getUserAnnouncementFilters(
-    userId: string,
-    cuid: string
-  ): Promise<{ roles: string[]; vendorId?: string; department?: string }> {
+  async getUserAnnouncementFilters(userId: string, cuid: string): Promise<IAnnouncementTargeting> {
     try {
       const user = await this.getUserWithClientContext(userId, cuid, {
         populate: 'profile',
@@ -1344,83 +1368,221 @@ export class UserService implements ICronProvider {
         vendorId = user.profile.vendorInfo.linkedVendorUid;
       }
 
-      return { roles, vendorId, department };
+      const notificationPrefs = user.profile?.settings?.notifications;
+      return {
+        roles,
+        vendorId,
+        department,
+        seesAllDepartments: roles.some((role: string) =>
+          (ROLE_GROUPS.MANAGEMENT_ROLES as readonly string[]).includes(role)
+        ),
+        disabledCategories: getDisabledCategories(notificationPrefs, { roles, department }),
+        inAppDisabled: notificationPrefs?.inAppNotifications === false,
+      };
     } catch (error) {
       this.log.error('Error getting user announcement filters', { userId, cuid, error });
       return { roles: [] };
     }
   }
 
-  async updateUserInfo(
-    userId: string,
-    userInfo: { email?: string },
-    currentuser: ICurrentUser
-  ): Promise<ISuccessReturnData<any>> {
-    try {
-      if (!userId) {
-        throw new BadRequestError({ message: t('common.errors.required', { field: 'User ID' }) });
-      }
+  /**
+   * Starts a login-email change. The address only becomes the login email once the link sent to
+   * it is confirmed (AuthService.confirmEmailChange). Self-service, or staff acting on a tenant.
+   * Requesting the address already pending re-sends the confirmation link.
+   */
+  async requestEmailChange(
+    cuid: string,
+    actor: ICurrentUser,
+    targetUser: string | IUserDocument,
+    newEmail: string
+  ): Promise<ISuccessReturnData<IEmailChangeStatus>> {
+    const pendingEmail = newEmail.trim().toLowerCase();
+    const target = await this.getEmailChangeTarget(cuid, actor, targetUser);
 
-      // Check if user exists
-      const existingUser = await this.userDAO.findFirst({ uid: userId });
-      if (!existingUser) {
-        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'User' }) });
-      }
-
-      // Ownership: currentuser.sub is the MongoDB _id; compare against the fetched user's _id
-      assertRecordOwnership(currentuser, existingUser._id, {
-        bypassRoles: ROLE_GROUPS.MANAGEMENT_ROLES,
-        errorMessage: t('user.errors.canOnlyUpdateOwnAccount'),
-      });
-
-      // If email is being updated, check for uniqueness
-      if (userInfo.email && userInfo.email !== existingUser.email) {
-        const emailExists = await this.userDAO.findFirst({ email: userInfo.email });
-        if (emailExists) {
-          throw new BadRequestError({
-            message: t('common.errors.alreadyExists', { resource: 'Email' }),
-          });
-        }
-
-        // ── Immutable field guard: block email change while subscription with billing exists ──
-        const cuids = existingUser.cuids?.map((c: any) => c.cuid) ?? [];
-        if (cuids.length > 0) {
-          const subscription = await this.subscriptionDAO.findFirst({
-            cuid: { $in: cuids },
-            'billing.customerId': { $exists: true, $ne: '' },
-          });
-          if (subscription) {
-            throw new BadRequestError({
-              message: t('client.errors.immutableFieldLocked'),
-            });
-          }
-        }
-      }
-
-      // Update user information
-      const updatedUser = await this.userDAO.updateById(existingUser._id.toString(), userInfo);
-
-      if (!updatedUser) {
-        throw new NotFoundError({
-          message: t('common.errors.operationFailed', { action: 'update user' }),
-        });
-      }
-
-      this.log.info(`User info updated for user ${userId}`, { userInfo });
-
-      return {
-        success: true,
-        data: {
-          uid: updatedUser.uid,
-          email: updatedUser.email,
-          isActive: updatedUser.isActive,
-        },
-        message: t('common.success.updated', { resource: 'User information' }),
-      };
-    } catch (error) {
-      this.log.error(`Error updating user info for ${userId}:`, error);
-      throw error;
+    if (pendingEmail === target.email.trim().toLowerCase()) {
+      throw new BadRequestError({ message: t('user.emailChange.sameAsCurrent') });
     }
+    await Promise.all([
+      this.assertEmailAvailable(pendingEmail, target),
+      this.assertEmailNotBillingLocked(target),
+    ]);
+
+    const isResend = pendingEmail === target.pendingEmail;
+    const status = await this.issueEmailChangeToken(target, pendingEmail, actor, cuid);
+    if (!isResend) {
+      this.queueEmailChangeNotice(target, pendingEmail, actor);
+    }
+
+    return {
+      success: true,
+      data: status,
+      message: t(isResend ? 'user.emailChange.resent' : 'user.emailChange.requested', {
+        email: pendingEmail,
+      }),
+    };
+  }
+
+  async cancelEmailChange(
+    cuid: string,
+    actor: ICurrentUser,
+    targetUid: string
+  ): Promise<ISuccessReturnData<IEmailChangeStatus>> {
+    const target = await this.getEmailChangeTarget(cuid, actor, targetUid);
+    if (!target.pendingEmail) {
+      throw new BadRequestError({ message: t('user.emailChange.noPendingChange') });
+    }
+
+    await this.userDAO.clearPendingEmail(target._id.toString());
+    await this.invalidateUserDetailEverywhere(target);
+    this.log.info('Email change cancelled', { uid: target.uid, cancelledBy: actor.uid });
+
+    return {
+      success: true,
+      data: { uid: target.uid, email: target.email, pendingEmail: null, expiresAt: null },
+      message: t('user.emailChange.cancelled'),
+    };
+  }
+
+  /**
+   * Self-service is always allowed. Otherwise the actor needs USER update rights in `cuid` and the
+   * target must be a connected tenant there holding no staff/vendor role anywhere — a privileged
+   * login must never be re-pointed by someone else.
+   */
+  private async getEmailChangeTarget(
+    cuid: string,
+    actor: ICurrentUser,
+    targetUser: string | IUserDocument
+  ): Promise<IUserDocument> {
+    const target =
+      typeof targetUser === 'string'
+        ? await this.userDAO.findFirst(
+            { uid: targetUser, deletedAt: null },
+            { populate: 'profile' }
+          )
+        : targetUser;
+    if (!target || target.deletedAt) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'User' }) });
+    }
+    if (target.uid === actor.uid) {
+      return target;
+    }
+
+    const connection = target.cuids?.find((c) => c.cuid === cuid);
+    if (actor.client?.cuid !== cuid || !connection?.isConnected) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'User' }) });
+    }
+
+    const holdsOnlyTenantRoles = (target.cuids ?? []).every((c) =>
+      (c.roles ?? []).every((role) => role === ROLES.TENANT)
+    );
+    if (!connection.roles.includes(ROLES.TENANT) || !holdsOnlyTenantRoles) {
+      throw new ForbiddenError({ message: t('user.emailChange.tenantOnly') });
+    }
+
+    const canUpdate = await this.permissionService.canAccessResource(
+      actor,
+      PermissionResource.USER,
+      PermissionAction.UPDATE,
+      target
+    );
+    if (!canUpdate) {
+      throw new ForbiddenError({
+        message: t('common.errors.insufficientPermissions', { action: 'update', resource: 'user' }),
+      });
+    }
+    return target;
+  }
+
+  private async assertEmailAvailable(email: string, target: IUserDocument): Promise<void> {
+    if (await this.userDAO.isEmailTaken(email, target._id.toString())) {
+      throw new ConflictError({ message: t('user.emailChange.emailTaken') });
+    }
+  }
+
+  /** The account owner's email is the billing contact, so it is frozen once billing exists. */
+  private async assertEmailNotBillingLocked(target: IUserDocument): Promise<void> {
+    const ownedClients = await this.clientDAO.aggregate([
+      { $match: { accountAdmin: target._id } },
+      { $project: { cuid: 1 } },
+    ]);
+    if (!ownedClients.length) return;
+
+    const billedSubscription = await this.subscriptionDAO.findFirst({
+      cuid: { $in: ownedClients.map((client) => client.cuid) },
+      'billing.customerId': { $exists: true, $ne: '' },
+    });
+    if (billedSubscription) {
+      throw new BadRequestError({ message: t('client.errors.immutableFieldLocked') });
+    }
+  }
+
+  private async issueEmailChangeToken(
+    target: IUserDocument,
+    pendingEmail: string,
+    actor: ICurrentUser,
+    cuid: string
+  ): Promise<IEmailChangeStatus> {
+    const plainToken = hashGenerator({ byteLength: 32 });
+    const expiresAt = new Date(Date.now() + EMAIL_CHANGE_TTL_HOURS * 60 * 60 * 1000);
+
+    await this.userDAO.setPendingEmail(target._id.toString(), {
+      pendingEmail,
+      tokenHash: hashToken(plainToken),
+      expiresAt,
+      requestedBy: actor.uid,
+    });
+    await this.invalidateUserDetailEverywhere(target);
+
+    const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
+    emailQueue.addToEmailQueue(JOB_NAME.ACCOUNT_ACTIVATION_JOB, {
+      to: pendingEmail,
+      subject: t('user.emailChange.verifySubject'),
+      emailType: MailType.EMAIL_CHANGE_VERIFICATION,
+      data: {
+        fullname: target.profile?.fullname || target.email,
+        newEmail: pendingEmail,
+        requestedByName: this.getEmailChangeRequesterName(target, actor),
+        confirmUrl: `${envVariables.FRONTEND.URL}/email_change/confirm?t=${plainToken}`,
+        expiresInHours: EMAIL_CHANGE_TTL_HOURS,
+      },
+    });
+    this.log.info('Email change requested', { uid: target.uid, requestedBy: actor.uid, cuid });
+
+    return { uid: target.uid, email: target.email, pendingEmail, expiresAt };
+  }
+
+  private queueEmailChangeNotice(
+    target: IUserDocument,
+    pendingEmail: string,
+    actor: ICurrentUser
+  ): void {
+    const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
+    emailQueue.addToEmailQueue(JOB_NAME.ACCOUNT_ACTIVATION_JOB, {
+      to: target.email,
+      subject: t('user.emailChange.noticeSubject'),
+      emailType: MailType.EMAIL_CHANGE_NOTICE,
+      data: {
+        fullname: target.profile?.fullname || target.email,
+        newEmail: pendingEmail,
+        requestedByName: this.getEmailChangeRequesterName(target, actor),
+        stage: 'requested',
+      },
+    });
+  }
+
+  private getEmailChangeRequesterName(target: IUserDocument, actor: ICurrentUser): string {
+    if (target.uid === actor.uid) return '';
+    return actor.fullname || actor.displayName || '';
+  }
+
+  private async invalidateUserDetailEverywhere(user: IUserDocument): Promise<void> {
+    await Promise.all(
+      (user.cuids ?? []).map((connection) =>
+        this.userCache.invalidateUserDetail(connection.cuid, user.uid).catch((error: unknown) => {
+          this.log.warn('Failed to invalidate user detail cache', { uid: user.uid, error });
+        })
+      )
+    );
   }
 
   /**
@@ -1438,7 +1600,7 @@ export class UserService implements ICronProvider {
   async getAvailableTenantsForLease(cuid: string): Promise<
     ISuccessReturnData<
       Array<{
-        id: string;
+        uid: string;
         email: string;
         fullName: string;
         phoneNumber?: string;
@@ -1481,8 +1643,9 @@ export class UserService implements ICronProvider {
         .map((tenant: any) => {
           const personalInfo = tenant.profile?.personalInfo || {};
 
+          // The lease form sends this uid back as tenantInfo.uid
           return {
-            id: tenant._id,
+            uid: tenant.uid,
             email: tenant.email,
             fullName:
               `${personalInfo.firstName || ''} ${personalInfo.lastName || ''}`.trim() ||
@@ -1801,6 +1964,7 @@ export class UserService implements ICronProvider {
           avatar: (rawTenantDetails as any).avatar?.url || (rawTenantDetails as any).avatar || '',
           phoneNumber: (rawTenantDetails as any).phoneNumber || '',
           email: (rawTenantDetails as any).email || '',
+          pendingEmail: (rawTenantDetails as any).pendingEmail || null,
           location: (rawTenantDetails as any).location || '',
           dob: (rawTenantDetails as any).dob || null,
           headline: (rawTenantDetails as any).headline || '',
@@ -1958,7 +2122,7 @@ export class UserService implements ICronProvider {
       const canAccess = await this.permissionService.canAccessResource(
         currentUser,
         PermissionResource.USER,
-        PermissionAction.READ,
+        PermissionAction.UPDATE,
         user
       );
       if (!canAccess) {
@@ -1970,24 +2134,16 @@ export class UserService implements ICronProvider {
         });
       }
 
-      // ── Immutable field guard: individual accounts use personalInfo.location for provider routing ──
-      if (updateData.personalInfo?.location !== undefined) {
-        const client = await this.clientDAO.getClientByCuid(cuid);
-        if (client?.accountType?.category === 'individual') {
-          const processor = await this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null });
-          if (processor) {
-            throw new BadRequestError({
-              message: t('client.errors.immutableFieldLocked'),
-            });
-          }
-        }
-      }
+      // No location lock here: only the account owner's location routes payments, and the
+      // owner is never the tenant being edited.
 
       // Update profile data
       const profileUpdateFields: Record<string, any> = {};
 
       if (updateData.personalInfo) {
-        for (const [key, value] of Object.entries(updateData.personalInfo)) {
+        // Login email changes go through requestEmailChange (verified), never through this edit
+        const { email: _ignoredEmail, ...personalInfo } = updateData.personalInfo;
+        for (const [key, value] of Object.entries(personalInfo)) {
           profileUpdateFields[`personalInfo.${key}`] = value;
         }
       }
@@ -2006,40 +2162,10 @@ export class UserService implements ICronProvider {
         }
       }
 
-      if (updateData.settings?.notifications) {
-        for (const [key, value] of Object.entries(updateData.settings.notifications)) {
-          profileUpdateFields[`settings.notifications.${key}`] = value;
-        }
-      }
-
       if (Object.keys(profileUpdateFields).length > 0 && user.profile) {
         await this.profileDAO.updateById(user.profile._id.toString(), {
           $set: profileUpdateFields,
         });
-      }
-
-      // Update user email if provided
-      if (updateData.email && updateData.email !== user.email) {
-        // Check if email is already in use
-        const emailExists = await this.userDAO.findFirst({ email: updateData.email });
-        if (emailExists && emailExists.uid !== uid) {
-          throw new BadRequestError({
-            message: t('common.errors.alreadyExists', { resource: 'Email' }),
-          });
-        }
-
-        // ── Immutable field guard: block email change while subscription with billing exists ──
-        const subscription = await this.subscriptionDAO.findFirst({
-          cuid,
-          'billing.customerId': { $exists: true, $ne: '' },
-        });
-        if (subscription) {
-          throw new BadRequestError({
-            message: t('client.errors.immutableFieldLocked'),
-          });
-        }
-
-        await this.userDAO.updateById(user._id.toString(), { email: updateData.email });
       }
 
       // Invalidate caches
@@ -2281,7 +2407,7 @@ export class UserService implements ICronProvider {
 
           if (vendor && vendor.vuid) {
             // Get all linked vendor users
-            const linkedUsers = await this.userDAO.getLinkedVendorUsers(user._id.toString(), cuid);
+            const linkedUsers = await this.userDAO.getLinkedVendorUsers(vendor.vuid, cuid);
 
             if (linkedUsers.items.length > 0) {
               this.log.info('Queueing background disconnect for linked vendor team members', {
@@ -2298,6 +2424,7 @@ export class UserService implements ICronProvider {
               const userQueue = this.queueFactory.getQueue('userQueue') as UserQueue;
               await userQueue.addVendorTeamDisconnectJob({
                 primaryVendorUserId: user._id.toString(),
+                vuid: vendor.vuid,
                 vendorId: vendor._id.toString(),
                 cuid,
                 clientId: client._id.toString(),
@@ -2613,7 +2740,7 @@ export class UserService implements ICronProvider {
     }
   }
 
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.LEASE_EXPIRED, this.handleLeaseExpired.bind(this));
   }
 

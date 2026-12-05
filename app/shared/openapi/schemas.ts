@@ -113,6 +113,40 @@ export const PropertyDetailSchema = PropertySummarySchema.extend({
   .passthrough()
   .openapi('PropertyDetail');
 
+// Mirrors IPropertyCompliance in app/services/jurisdiction/jurisdiction.types.ts
+export const PropertyComplianceSchema = z
+  .object({
+    isSupported: z.boolean(),
+    jurisdiction: z
+      .object({ code: z.string(), name: z.string(), legislation: z.string() })
+      .nullable(),
+    rentGuideline: z
+      .object({
+        year: z.number(),
+        guidelinePercentage: z.number(),
+        source: z.string().optional(),
+      })
+      .nullable(),
+    rentIncreaseRules: z
+      .object({
+        noticePeriodDays: z.number(),
+        noticeForm: z.string(),
+        minMonthsBetweenIncreases: z.number(),
+        exemptionNote: z.string().optional(),
+      })
+      .nullable(),
+    forms: z.array(
+      z.object({
+        code: z.string(),
+        name: z.string(),
+        url: z.string(),
+        context: z.string(),
+        description: z.string(),
+      })
+    ),
+  })
+  .openapi('PropertyCompliance');
+
 // ─── Property Units ───────────────────────────────────────────────────
 
 export const PropertyUnitSummarySchema = z
@@ -142,7 +176,6 @@ const leaseStatuses = [
   'terminated',
   'cancelled',
   'completed',
-  'renewed',
   'ready_for_signature',
   'pending_signature',
   'draft_renewal',
@@ -248,7 +281,7 @@ export const VendorDetailSchema = z
         companyName: z.string().optional(),
         businessType: z.string().optional(),
         yearsInBusiness: z.number().optional(),
-        servicesOffered: z.record(z.boolean()).optional(),
+        servicesOffered: z.record(z.string(), z.boolean()).optional(),
         contactPerson: z
           .object({
             name: z.string().optional(),
@@ -383,6 +416,7 @@ export const MaintenanceRequestDetailSchema = MaintenanceRequestSummarySchema.ex
     .optional(),
   assignedTechnician: z
     .object({
+      uid: z.string().optional(),
       name: z.string(),
       phone: z.string().optional(),
       email: z.string().optional(),

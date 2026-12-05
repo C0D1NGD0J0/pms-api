@@ -4,10 +4,17 @@ import { Response, Request } from 'express';
 import { createLogger } from '@utils/index';
 import { envVariables } from '@shared/config';
 import { createSession, Session } from 'better-sse';
+import {
+  ISSEAnnouncementPreferences,
+  ISSEBroadcastDelivery,
+  IResourceEvent,
+  SSEChannelType,
+  SSEEventName,
+  ISSEService,
+} from '@interfaces/sse.interface';
 
 interface IConstructor {}
-
-export class SSEService {
+export class SSEService implements ISSEService {
   private readonly log: Logger;
   private readonly activeSessions: Map<string, Session[]> = new Map();
   private readonly redisPub: Redis;
@@ -38,7 +45,8 @@ export class SSEService {
             msg.eventType,
             msg.eventId,
             msg.targetRoles,
-            msg.targetDepartments
+            msg.targetDepartments,
+            msg.delivery
           );
         }
       } catch (err) {
@@ -52,9 +60,10 @@ export class SSEService {
     res: Response,
     userId: string,
     cuid: string,
-    channelType: 'individual' | 'announcement',
+    channelType: SSEChannelType,
     userRole?: string,
-    userDepartment?: string
+    userDepartment?: string,
+    preferences?: ISSEAnnouncementPreferences
   ): Promise<Session> {
     try {
       const session = await createSession(req, res);
@@ -65,6 +74,7 @@ export class SSEService {
         connectedAt: new Date(),
         userRole,
         userDepartment,
+        ...preferences,
       };
 
       const sessionKey = this.getSessionKey(userId, cuid, channelType);
@@ -85,26 +95,58 @@ export class SSEService {
   async sendToUser(
     userId: string,
     cuid: string,
-    data: any,
-    eventType: string = 'notification',
+    data: IResourceEvent,
+    eventType: 'resource-event',
     eventId?: string
-  ): Promise<boolean> {
+  ): Promise<void>;
+  async sendToUser(
+    userId: string,
+    cuid: string,
+    data: unknown,
+    eventType: Exclude<SSEEventName, 'resource-event'>,
+    eventId?: string
+  ): Promise<void>;
+  async sendToUser(
+    userId: string,
+    cuid: string,
+    data: any,
+    eventType: SSEEventName,
+    eventId?: string
+  ): Promise<void> {
     const plainData = data?.toObject ? data.toObject() : data;
     await this.redisPub.publish(
       'pms:sse:events',
       JSON.stringify({ type: 'user', userId, cuid, data: plainData, eventType, eventId })
     );
-    return true;
   }
 
   async broadcastToClient(
     cuid: string,
-    data: any,
-    eventType: string = 'announcement',
+    data: IResourceEvent,
+    eventType: 'resource-event',
     eventId?: string,
     targetRoles?: string[],
-    targetDepartments?: string[]
-  ): Promise<number> {
+    targetDepartments?: string[],
+    delivery?: ISSEBroadcastDelivery
+  ): Promise<void>;
+  async broadcastToClient(
+    cuid: string,
+    data: unknown,
+    eventType: Exclude<SSEEventName, 'resource-event'>,
+    eventId?: string,
+    targetRoles?: string[],
+    targetDepartments?: string[],
+    delivery?: ISSEBroadcastDelivery
+  ): Promise<void>;
+  async broadcastToClient(
+    cuid: string,
+    data: any,
+    eventType: SSEEventName,
+    eventId?: string,
+    targetRoles?: string[],
+    targetDepartments?: string[],
+    delivery?: ISSEBroadcastDelivery
+  ): Promise<void> {
     const plainData = data?.toObject ? data.toObject() : data;
     await this.redisPub.publish(
       'pms:sse:events',
@@ -116,9 +158,9 @@ export class SSEService {
         eventId,
         targetRoles,
         targetDepartments,
+        delivery,
       })
     );
-    return 1;
   }
 
   private _localSendToUser(
@@ -173,7 +215,8 @@ export class SSEService {
     eventType: string,
     eventId?: string,
     targetRoles?: string[],
-    targetDepartments?: string[]
+    targetDepartments?: string[],
+    delivery?: ISSEBroadcastDelivery
   ): void {
     try {
       let sentCount = 0;
@@ -185,9 +228,19 @@ export class SSEService {
               const sessionRole = (session.state as any)?.userRole;
               if (!sessionRole || !targetRoles.includes(sessionRole)) continue;
             }
-            if (targetDepartments?.length) {
-              const sessionDept = (session.state as any)?.userDepartment;
-              if (!sessionDept || !targetDepartments.includes(sessionDept)) continue;
+            const state = (session.state ?? {}) as {
+              userDepartment?: string;
+            } & ISSEAnnouncementPreferences;
+            if (targetDepartments?.length && !state.seesAllDepartments) {
+              if (!state.userDepartment || !targetDepartments.includes(state.userDepartment)) {
+                continue;
+              }
+            }
+            if (!delivery?.required) {
+              if (state.inAppDisabled) continue;
+              if (delivery?.category && state.disabledCategories?.includes(delivery.category)) {
+                continue;
+              }
             }
             if (eventId) {
               session.push(data, eventType, eventId);
@@ -209,11 +262,7 @@ export class SSEService {
     }
   }
 
-  getActiveSessionCount(
-    userId: string,
-    cuid: string,
-    channelType: 'individual' | 'announcement'
-  ): number {
+  getActiveSessionCount(userId: string, cuid: string, channelType: SSEChannelType): number {
     const sessionKey = this.getSessionKey(userId, cuid, channelType);
     const sessions = this.activeSessions.get(sessionKey) || [];
     return sessions.filter((s) => s.isConnected).length;

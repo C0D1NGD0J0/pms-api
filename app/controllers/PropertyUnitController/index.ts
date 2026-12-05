@@ -1,19 +1,23 @@
 import { Response } from 'express';
 import { t } from '@shared/languages';
-import { httpStatusCodes } from '@utils/index';
 import { PropertyUnitService } from '@services/property';
+import { MediaUploadService } from '@services/mediaUpload';
 import { IPropertyFilterQuery } from '@interfaces/property.interface';
+import { parseColumnMappingField, httpStatusCodes } from '@utils/index';
 import { ExtractedMediaFile, AppRequest } from '@interfaces/utils.interface';
 
 interface IConstructor {
   propertyUnitService: PropertyUnitService;
+  mediaUploadService: MediaUploadService;
 }
 
 export class PropertyUnitController {
   private readonly propertyUnitService: PropertyUnitService;
+  private readonly mediaUploadService: MediaUploadService;
 
-  constructor({ propertyUnitService }: IConstructor) {
+  constructor({ propertyUnitService, mediaUploadService }: IConstructor) {
     this.propertyUnitService = propertyUnitService;
+    this.mediaUploadService = mediaUploadService;
   }
 
   addUnit = async (req: AppRequest, res: Response) => {
@@ -58,6 +62,16 @@ export class PropertyUnitController {
     res.status(httpStatusCodes.OK).json(result);
   };
 
+  approveUnitChanges = async (req: AppRequest, res: Response) => {
+    const result = await this.propertyUnitService.approveUnitChanges(req.context, req.body.notes);
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
+  rejectUnitChanges = async (req: AppRequest, res: Response) => {
+    const result = await this.propertyUnitService.rejectUnitChanges(req.context, req.body.reason);
+    res.status(httpStatusCodes.OK).json(result);
+  };
+
   archiveUnit = async (req: AppRequest, res: Response) => {
     const result = await this.propertyUnitService.archiveUnit(req.context);
     res.status(httpStatusCodes.OK).json(result);
@@ -69,13 +83,19 @@ export class PropertyUnitController {
   };
 
   addDocumentToUnit = async (req: AppRequest, res: Response) => {
-    if (!req.scannedFiles) {
+    const photos = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'property-unit',
+      resourceId: req.params.puid,
+      fieldName: 'photos',
+      actorId: req.context.currentuser!.sub,
+    });
+    if (photos.length === 0) {
       return res.status(httpStatusCodes.BAD_REQUEST).json({
         success: false,
         message: t('propertyUnit.errors.noDocumentFileUploaded'),
       });
     }
-    const result = await this.propertyUnitService.addDocumentToUnit(req.context, req.scannedFiles);
+    const result = await this.propertyUnitService.addDocumentToUnit(req.context, photos);
     res.status(httpStatusCodes.OK).json(result);
   };
 
@@ -94,6 +114,18 @@ export class PropertyUnitController {
     res.status(httpStatusCodes.OK).json(result);
   };
 
+  getCsvTemplate = async (_req: AppRequest, res: Response) => {
+    const csv = this.propertyUnitService.getCsvTemplate();
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', 'attachment; filename="unit-import-template.csv"');
+    res.status(httpStatusCodes.OK).send(csv);
+  };
+
+  getCsvImportFields = async (_req: AppRequest, res: Response) => {
+    const data = this.propertyUnitService.getCsvImportFields();
+    res.status(httpStatusCodes.OK).json({ success: true, data });
+  };
+
   validateUnitsCsv = async (req: AppRequest, res: Response) => {
     if (!req.scannedFiles || !req.scannedFiles.length) {
       return res.status(httpStatusCodes.BAD_REQUEST).json({
@@ -103,7 +135,11 @@ export class PropertyUnitController {
     }
 
     const csvFile: ExtractedMediaFile = req.scannedFiles[0];
-    const result = await this.propertyUnitService.validateUnitsCsv(req.context, csvFile);
+    const result = await this.propertyUnitService.validateUnitsCsv(
+      req.context,
+      csvFile,
+      parseColumnMappingField(req.body?.columnMapping)
+    );
     res.status(httpStatusCodes.OK).json(result);
   };
 
@@ -116,7 +152,11 @@ export class PropertyUnitController {
     }
 
     const csvFile: ExtractedMediaFile = req.scannedFiles[0];
-    const result = await this.propertyUnitService.importUnitsFromCsv(req.context, csvFile);
+    const result = await this.propertyUnitService.importUnitsFromCsv(
+      req.context,
+      csvFile,
+      parseColumnMappingField(req.body?.columnMapping)
+    );
     res.status(httpStatusCodes.OK).json(result);
   };
 }

@@ -1,18 +1,25 @@
 import { Types } from 'mongoose';
 import { UserService } from '@services/user/user.service';
 import { ROLES } from '@shared/constants/roles.constants';
+import { EventTypes } from '@interfaces/events.interface';
 import { LeaseService } from '@services/lease/lease.service';
+import { ValidationRequestError } from '@shared/customErrors';
 import { VendorService } from '@services/vendor/vendor.service';
 import { LeasePdfService } from '@services/lease/leasePdf.service';
 import { LeaseRenewalService } from '@services/lease/leaseRenewal.service';
 import { PermissionService } from '@services/permission/permission.service';
 import { InvitationService } from '@services/invitation/invitation.service';
 import { LeaseDocumentService } from '@services/lease/leaseDocument.service';
-import { mockQueueFactory, mockEmailQueue } from '@tests/setup/externalMocks';
 import { LeaseSignatureService } from '@services/lease/leaseSignature.service';
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
 import { PropertyUnit, Property, Profile, Client, Vendor, Lease, User } from '@models/index';
 import { ILeaseESignatureStatusEnum, LeaseStatus, LeaseType } from '@interfaces/lease.interface';
+import {
+  mockSubscriptionService,
+  mockQueueFactory,
+  mockEmailQueue,
+  mockQueue,
+} from '@tests/setup/externalMocks';
 import {
   PropertyUnitDAO,
   InvitationDAO,
@@ -38,6 +45,22 @@ import {
   SeededTestData,
   seedTestData,
 } from '../../helpers';
+
+const daysFromToday = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+// The multipart 'signedDocument' file as scanFile hands it to the service
+const signedLeaseFile = (originalFileName = 'signed-lease.pdf') =>
+  ({
+    fieldName: 'signedDocument',
+    mimeType: 'application/pdf',
+    path: `/tmp/${originalFileName}`,
+    originalFileName,
+    filename: originalFileName,
+    fileSize: 2048,
+    uploadedBy: '',
+    status: 'pending',
+    uploadedAt: new Date(),
+  }) as any;
 
 const setupServices = () => {
   const userDAO = new UserDAO({ userModel: User });
@@ -73,6 +96,7 @@ const setupServices = () => {
     trackEvent: jest.fn().mockResolvedValue(undefined),
     getEventLog: jest.fn().mockResolvedValue([]),
     registerEvent: jest.fn().mockResolvedValue(undefined),
+    registerEvents: jest.fn().mockResolvedValue(undefined),
   } as any;
 
   const emitterService = new EventEmitterService({ eventsRegistry });
@@ -128,6 +152,20 @@ const setupServices = () => {
     uploadFile: jest
       .fn()
       .mockResolvedValue({ success: true, data: { url: 'https://test.com/file.pdf' } }),
+    // Echoes each scanned file back as an S3 upload result
+    uploadRequestFiles: jest.fn(async (req: { scannedFiles?: any[] }, resource: any) =>
+      (req.scannedFiles ?? []).map((file, index) => ({
+        resourceId: resource.resourceId,
+        fieldName: resource.fieldName,
+        publicuid: resource.resourceId,
+        filename: file.originalFileName,
+        key: `lease/${file.originalFileName}|||${resource.resourceId}|||_${Date.now()}${index}.pdf`,
+        url: `https://s3.test/${file.originalFileName}`,
+        mimeType: file.mimeType,
+        size: file.fileSize,
+      }))
+    ),
+    removeUploadedFiles: jest.fn().mockResolvedValue(undefined),
   } as any;
 
   const boldSignService = {
@@ -159,13 +197,15 @@ const setupServices = () => {
     leaseDAO,
     userDAO,
     leaseCache,
-  });
+    queueFactory: mockQueueFactory as any,
+  } as any);
 
   const leaseDocumentService = new LeaseDocumentService({
     leaseDAO,
   } as any);
 
   const leasePdfService = new LeasePdfService({
+    subscriptionService: mockSubscriptionService as any,
     leaseDAO,
     clientDAO,
     profileDAO,
@@ -193,6 +233,7 @@ const setupServices = () => {
   });
 
   const leaseService = new LeaseService({
+    subscriptionService: mockSubscriptionService as any,
     s3Service: {
       signFileUrls: jest.fn(async (items: any[]) => {
         items.forEach((item) => {
@@ -225,12 +266,16 @@ const setupServices = () => {
     leaseSignatureService,
     paymentDAO: {
       findByLease: jest.fn().mockResolvedValue({ items: [], pagination: {} }),
+      list: jest.fn().mockResolvedValue({ items: [], pagination: {} }),
       updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
     } as any,
   } as any);
 
   return {
     leaseService,
+    leaseRenewalService,
+    mediaUploadService,
+    emitterService,
     leaseDAO,
     userDAO,
     clientDAO,
@@ -279,10 +324,10 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
       const leaseData = {
         tenantInfo: {
-          id: tenant._id.toString(),
+          uid: tenant.uid,
         },
         property: {
-          id: property._id.toString(),
+          pid: property.pid,
           address: property.address.fullAddress,
         },
         duration: {
@@ -325,6 +370,121 @@ describe('LeaseService Integration Tests - Write Operations', () => {
       expect(savedLease!.tenantId.toString()).toBe(tenant._id.toString());
     });
 
+    describe('yearly rent', () => {
+      // Rent paid yearly is a Nigerian-market option (MARKET_RULES)
+      const createYearly = async (fees: Record<string, unknown>, country = 'Nigeria') => {
+        const client = await createTestClient();
+        const manager = await createTestManagerUser(client.cuid, client._id);
+        const tenant = await createTestTenantUser(client.cuid, client._id);
+        const property = await createTestProperty(client.cuid, client._id, {
+          propertyType: 'house',
+        });
+        await Property.findByIdAndUpdate(property._id, {
+          approvalStatus: 'approved',
+          owner: { type: 'company_owned' },
+          authorization: { isActive: true },
+          'address.country': country,
+        });
+
+        return leaseService.createLease(
+          client.cuid,
+          {
+            tenantInfo: { uid: tenant.uid },
+            property: { pid: property.pid, address: property.address.fullAddress },
+            duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+            // Money input is in major units, like the lease form sends it
+            fees: {
+              rentAmount: 1,
+              securityDeposit: 0,
+              rentDueDay: 1,
+              currency: 'USD',
+              acceptedPaymentMethod: 'bank-transfer',
+              paymentFrequency: 'annual',
+              annualRentAmount: 24000,
+              paymentInstructions: 'Wire to account 0123456789',
+              ...fees,
+            },
+            type: LeaseType.FIXED_TERM,
+          } as any,
+          {
+            currentuser: {
+              uid: manager.uid,
+              sub: manager._id.toString(),
+              client: { cuid: client.cuid, role: ROLES.MANAGER },
+            },
+          } as any
+        );
+      };
+
+      it('stores the annual rent and sets the monthly rent to annual / 12', async () => {
+        const result = await createYearly({});
+
+        const saved = await Lease.findOne({ luid: result.data.luid }).lean();
+        expect(saved!.fees.paymentFrequency).toBe('annual');
+        expect(saved!.fees.annualRentAmount).toBe(2_400_000);
+        expect(saved!.fees.rentAmount).toBe(200_000);
+        expect(saved!.fees.acceptedPaymentMethod).toBe('bank-transfer');
+        expect(saved!.fees.paymentInstructions).toBe('Wire to account 0123456789');
+      });
+
+      it('rejects rent paid yearly for a property outside those markets', async () => {
+        await expect(createYearly({}, 'Canada')).rejects.toMatchObject({
+          errorInfo: { 'fees.paymentFrequency': expect.any(Array) },
+        });
+      });
+
+      it('rejects a percentage late fee on a yearly lease', async () => {
+        await expect(
+          createYearly({ lateFeeType: 'percentage', lateFeePercentage: 5 })
+        ).rejects.toMatchObject({ errorInfo: { 'fees.lateFeeType': expect.any(Array) } });
+      });
+    });
+
+    it('should store pet fees in cents (input in major units, like fees)', async () => {
+      const client = await createTestClient();
+      const manager = await createTestManagerUser(client.cuid, client._id);
+      const tenant = await createTestTenantUser(client.cuid, client._id);
+      const property = await createTestProperty(client.cuid, client._id, {
+        propertyType: 'house',
+      });
+      await Property.findByIdAndUpdate(property._id, {
+        approvalStatus: 'approved',
+        owner: { type: 'company_owned' },
+        authorization: { isActive: true },
+      });
+
+      const result = await leaseService.createLease(
+        client.cuid,
+        {
+          tenantInfo: { uid: tenant.uid },
+          property: { pid: property.pid, address: property.address.fullAddress },
+          duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+          fees: {
+            rentAmount: 1500,
+            securityDeposit: 3000,
+            rentDueDay: 1,
+            currency: 'USD',
+            acceptedPaymentMethod: 'e-transfer',
+          },
+          petPolicy: { allowed: true, maxPets: 1, deposit: 400, monthlyFee: 50 },
+          type: LeaseType.FIXED_TERM,
+          leaseNumber: `LEASE-PETCREATE-${Date.now()}`,
+        } as any,
+        {
+          currentuser: {
+            uid: manager.uid,
+            sub: manager._id.toString(),
+            client: { cuid: client.cuid, role: ROLES.MANAGER },
+          },
+        } as any
+      );
+
+      const savedLease = await Lease.findOne({ luid: result.data.luid });
+      expect(savedLease!.fees.rentAmount).toBe(150000);
+      expect(savedLease!.petPolicy?.deposit).toBe(40000);
+      expect(savedLease!.petPolicy?.monthlyFee).toBe(5000);
+    });
+
     it('should require unitId for apartment properties', async () => {
       const client = await createTestClient();
       const manager = await createTestManagerUser(client.cuid, client._id);
@@ -343,12 +503,12 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
       const leaseData = {
         tenantInfo: {
-          id: tenant._id.toString(),
+          uid: tenant.uid,
         },
         property: {
-          id: property._id.toString(),
+          pid: property.pid,
           address: property.address.fullAddress,
-          // Missing unitId
+          // Missing unit puid
         },
         duration: {
           startDate: new Date('2025-01-01'),
@@ -404,11 +564,11 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
       const leaseData = {
         tenantInfo: {
-          id: tenant._id.toString(),
+          uid: tenant.uid,
         },
         property: {
-          id: property._id.toString(),
-          unitId: unit._id.toString(),
+          pid: property.pid,
+          puid: unit.puid,
           address: property.address.fullAddress,
         },
         duration: {
@@ -461,10 +621,10 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
       const leaseData = {
         tenantInfo: {
-          id: tenant._id.toString(),
+          uid: tenant.uid,
         },
         property: {
-          id: property._id.toString(),
+          pid: property.pid,
           address: property.address.fullAddress,
         },
         duration: {
@@ -507,10 +667,10 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
       const leaseData = {
         tenantInfo: {
-          id: tenant._id.toString(),
+          uid: tenant.uid,
         },
         property: {
-          id: new Types.ObjectId().toString(), // Non-existent property
+          pid: 'MISSINGPROP1', // Non-existent property
           address: '123 Fake St',
         },
         duration: {
@@ -622,6 +782,124 @@ describe('LeaseService Integration Tests - Write Operations', () => {
       // Verify in database
       const updatedLease = await Lease.findOne({ luid: lease.luid });
       expect(updatedLease?.fees.rentAmount).toBe(175000);
+    });
+
+    it('should convert pet fees from major units to cents on update', async () => {
+      const client = await createTestClient();
+      const manager = await createTestManagerUser(client.cuid, client._id);
+      const tenant = await createTestTenantUser(client.cuid, client._id);
+      const property = await createTestProperty(client.cuid, client._id, {
+        propertyType: 'house',
+      });
+
+      const lease = await Lease.create({
+        luid: `lease-pet-${Date.now()}`,
+        cuid: client.cuid,
+        tenantId: tenant._id,
+        property: { id: property._id, address: property.address.fullAddress },
+        duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+        fees: {
+          rentAmount: 150000,
+          securityDeposit: 300000,
+          rentDueDay: 1,
+          currency: 'USD',
+          acceptedPaymentMethod: 'e-transfer',
+        },
+        status: LeaseStatus.DRAFT,
+        approvalStatus: 'approved',
+        type: LeaseType.FIXED_TERM,
+        leaseNumber: `LEASE-PET-${Date.now()}`,
+        createdBy: manager._id,
+      } as any);
+
+      const mockContext = {
+        request: { params: { cuid: client.cuid } },
+        currentuser: {
+          uid: manager.uid,
+          sub: manager._id.toString(),
+          client: { cuid: client.cuid, role: ROLES.MANAGER },
+        },
+      } as any;
+
+      await leaseService.updateLease(mockContext, lease.luid, {
+        petPolicy: { allowed: true, maxPets: 1, deposit: 250, monthlyFee: 35.5 },
+      } as any);
+
+      const updatedLease = await Lease.findOne({ luid: lease.luid });
+      expect(updatedLease?.petPolicy?.deposit).toBe(25000);
+      expect(updatedLease?.petPolicy?.monthlyFee).toBe(3550);
+    });
+
+    describe('lifecycle-managed fields', () => {
+      const setupDraftLease = async () => {
+        const client = await createTestClient();
+        const admin = await createTestAdminUser(client.cuid, client._id);
+        const tenant = await createTestTenantUser(client.cuid, client._id);
+        const property = await createTestProperty(client.cuid, client._id, {
+          propertyType: 'house',
+        });
+
+        const lease = await Lease.create({
+          luid: `lease-lifecycle-${Date.now()}`,
+          cuid: client.cuid,
+          tenantId: tenant._id,
+          property: { id: property._id, address: property.address.fullAddress },
+          duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+          fees: {
+            rentAmount: 150000,
+            securityDeposit: 300000,
+            rentDueDay: 1,
+            currency: 'USD',
+            acceptedPaymentMethod: 'e-transfer',
+          },
+          status: LeaseStatus.DRAFT,
+          approvalStatus: 'approved',
+          type: LeaseType.FIXED_TERM,
+          leaseNumber: `LEASE-LC-${Date.now()}`,
+          createdBy: admin._id,
+        } as any);
+
+        const adminContext = {
+          request: { params: { cuid: client.cuid } },
+          currentuser: {
+            uid: admin.uid,
+            sub: admin._id.toString(),
+            client: { cuid: client.cuid, role: ROLES.ADMIN },
+          },
+        } as any;
+
+        return { lease, adminContext };
+      };
+
+      it('should not let an admin move a draft lease to active through the generic update', async () => {
+        const { lease, adminContext } = await setupDraftLease();
+
+        await expect(
+          leaseService.updateLease(adminContext, lease.luid, { status: LeaseStatus.ACTIVE } as any)
+        ).rejects.toThrow(ValidationRequestError);
+
+        const unchangedLease = await Lease.findOne({ luid: lease.luid });
+        expect(unchangedLease?.status).toBe(LeaseStatus.DRAFT);
+      });
+
+      it.each([
+        ['eSignature', { status: 'signed', envelopeId: 'forged-envelope' }],
+        ['signedDate', new Date()],
+        ['approvalStatus', 'rejected'],
+        ['signatures', [{ signatureMethod: 'manual', signedAt: new Date() }]],
+      ])('should reject %s on the generic update', async (field, value) => {
+        const { lease, adminContext } = await setupDraftLease();
+
+        await expect(
+          leaseService.updateLease(adminContext, lease.luid, { [field]: value } as any)
+        ).rejects.toThrow(ValidationRequestError);
+
+        const unchangedLease = (await Lease.findOne({ luid: lease.luid }).lean()) as any;
+        expect(unchangedLease.status).toBe(LeaseStatus.DRAFT);
+        expect(unchangedLease.approvalStatus).toBe('approved');
+        expect(unchangedLease.signedDate).toBeUndefined();
+        expect(unchangedLease.eSignature?.status).not.toBe('signed');
+      });
     });
 
     it('should block updates to immutable fields on active lease', async () => {
@@ -1295,9 +1573,10 @@ describe('LeaseService Integration Tests - Write Operations', () => {
           id: property._id,
           address: property.address.fullAddress,
         },
+        // Relative to today: termination rules reject past dates and dates after the lease ends
         duration: {
-          startDate: new Date('2025-01-01'),
-          endDate: new Date('2026-12-31'),
+          startDate: daysFromToday(-365),
+          endDate: daysFromToday(365),
         },
         fees: {
           rentAmount: 150000,
@@ -1349,8 +1628,9 @@ describe('LeaseService Integration Tests - Write Operations', () => {
       } as any;
 
       const terminationData = {
-        terminationDate: new Date('2026-10-15'), // Future mid-lease termination
-        terminationReason: 'mutual_agreement', // Reason that allows immediate termination
+        terminationDate: daysFromToday(30), // Future mid-lease termination
+        terminationReason: 'Both parties agreed to end the lease',
+        reasonCode: 'mutual_agreement', // Reason that allows immediate termination
       };
 
       const result = await leaseService.terminateLease(
@@ -1859,12 +2139,9 @@ describe('LeaseService Integration Tests - Read Operations', () => {
 
         expect(result.items).toBeInstanceOf(Array);
         result.items.forEach((lease: any) => {
-          expect([
-            LeaseStatus.ACTIVE,
-            LeaseStatus.EXPIRED,
-            LeaseStatus.TERMINATED,
-            LeaseStatus.RENEWED,
-          ]).toContain(lease.status);
+          expect([LeaseStatus.ACTIVE, LeaseStatus.EXPIRED, LeaseStatus.TERMINATED]).toContain(
+            lease.status
+          );
         });
       });
 
@@ -2012,7 +2289,7 @@ describe('LeaseService Integration Tests - Read Operations', () => {
         },
         renewalOptions: {
           autoRenew: true,
-          requireApproval: true,
+          autoApproveRenewal: false,
           renewalTermMonths: 12,
           noticePeriodDays: 30,
           daysBeforeExpiryToGenerateRenewal: 30,
@@ -2049,10 +2326,10 @@ describe('LeaseService Integration Tests - Read Operations', () => {
       });
     });
 
-    it('should auto-approve renewal when requireApproval is false', async () => {
-      // Update lease to have requireApproval: false
+    it('should auto-approve renewal when autoApproveRenewal is true', async () => {
+      // Update lease to have autoApproveRenewal: true
       await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
-        'renewalOptions.requireApproval': false,
+        'renewalOptions.autoApproveRenewal': true,
       });
 
       // Create renewal via system call (null context)
@@ -2070,15 +2347,80 @@ describe('LeaseService Integration Tests - Read Operations', () => {
       expect(result.data.previousLeaseId?.toString()).toBe(activeLeaseForRenewal._id.toString());
     });
 
-    it('should require approval when requireApproval is not false (default behavior)', async () => {
-      // FIXME: There's a bug where requireApproval logic isn't working correctly
-      // The code says: isSystemCall && requireApproval !== false ? 'pending' : 'approved'
-      // But it's returning 'approved' even when requireApproval is undefined
-      // For now, skipping this test - needs investigation
-
-      // Option 1: requireApproval = undefined (use schema default)
+    it('should return renewal form money in major units (dollars), not cents', async () => {
       await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
-        $unset: { 'renewalOptions.requireApproval': '' },
+        'fees.rentAmount': 210050,
+        'fees.securityDeposit': 300000,
+        petPolicy: { allowed: true, maxPets: 1, deposit: 25000, monthlyFee: 3500 },
+      });
+
+      const result = await leaseService.getRenewalFormData(
+        {
+          request: { params: { cuid: testClient.cuid } },
+          currentuser: { sub: testManager._id.toString(), client: { cuid: testClient.cuid } },
+        } as any,
+        activeLeaseForRenewal.luid
+      );
+
+      // the form sends these public ids back with the renewal
+      expect(result.data.property).toEqual(
+        expect.objectContaining({ pid: renewalProperty.pid, puid: '', managedBy: '' })
+      );
+      expect(result.data.property).not.toHaveProperty('id');
+      expect(result.data.tenantInfo).toEqual({ uid: renewalTenant.uid });
+      expect(result.data.fees.rentAmount).toBe(2100.5);
+      expect(result.data.fees.securityDeposit).toBe(3000);
+      expect(result.data.petPolicy).toEqual(
+        expect.objectContaining({ allowed: true, maxPets: 1, deposit: 250, monthlyFee: 35 })
+      );
+    });
+
+    it('should store renewal fee and pet fee edits (major units) in cents, keeping other fees', async () => {
+      await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
+        petPolicy: { allowed: true, maxPets: 2, deposit: 20000, monthlyFee: 2500 },
+      });
+
+      const result = await leaseService.createDraftLeaseRenewal(
+        testClient.cuid,
+        activeLeaseForRenewal.luid,
+        { fees: { rentAmount: 2100 }, petPolicy: { monthlyFee: 30 } } as any,
+        null
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.data.fees.rentAmount).toBe(210000);
+      expect(result.data.fees.securityDeposit).toBe(2000); // carried over unchanged (cents)
+      expect(result.data.fees.rentDueDay).toBe(1);
+      expect(result.data.petPolicy?.monthlyFee).toBe(3000);
+      expect(result.data.petPolicy?.deposit).toBe(20000);
+      expect(result.data.petPolicy?.maxPets).toBe(2);
+    });
+
+    it('should reject an invalid renewal duration with a 400 and its validation message', async () => {
+      await expect(
+        leaseService.createDraftLeaseRenewal(
+          testClient.cuid,
+          activeLeaseForRenewal.luid,
+          {
+            duration: { startDate: new Date('2026-12-31'), endDate: new Date('2026-01-01') },
+          } as any,
+          null
+        )
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Renewal start date must be before end date',
+      });
+
+      const renewalCount = await Lease.countDocuments({
+        previousLeaseId: activeLeaseForRenewal._id,
+      });
+      expect(renewalCount).toBe(0);
+    });
+
+    it('should require approval when autoApproveRenewal is not set (default behavior)', async () => {
+      // autoApproveRenewal = undefined (use schema default)
+      await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
+        $unset: { 'renewalOptions.autoApproveRenewal': '' },
       });
 
       const result = await leaseService.createDraftLeaseRenewal(
@@ -2090,9 +2432,7 @@ describe('LeaseService Integration Tests - Read Operations', () => {
 
       expect(result.success).toBe(true);
       expect(result.data.status).toBe('draft_renewal');
-      // FIXME: This should be 'pending' but currently returns 'approved'
-      // expect(result.data.approvalStatus).toBe('pending');
-      expect(result.data.approvalStatus).toBe('approved'); // Actual current behavior
+      expect(result.data.approvalStatus).toBe('pending');
     });
 
     it('should prevent duplicate renewal creation with unique index', async () => {
@@ -2124,7 +2464,7 @@ describe('LeaseService Integration Tests - Read Operations', () => {
       // Update lease to manual signing
       await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
         signingMethod: 'manual',
-        'renewalOptions.requireApproval': false,
+        'renewalOptions.autoApproveRenewal': true,
       });
 
       // Create auto-approved renewal
@@ -2150,15 +2490,12 @@ describe('LeaseService Integration Tests - Read Operations', () => {
       expect(updatedRenewal!.autoSendInfo?.failedAt).toBeUndefined();
     });
 
-    it('should skip auto-send for renewals without e-signature provider', async () => {
-      // Update lease to have no provider
+    it('should not flag renewals without a stored provider as no_provider (schema default applies)', async () => {
       await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, {
-        'renewalOptions.requireApproval': false,
+        'renewalOptions.autoApproveRenewal': true,
         'renewalOptions.enableAutoSendForSignature': true,
-        eSignature: undefined,
       });
 
-      // Create auto-approved renewal
       const renewalResult = await leaseService.createDraftLeaseRenewal(
         testClient.cuid,
         activeLeaseForRenewal.luid,
@@ -2166,19 +2503,649 @@ describe('LeaseService Integration Tests - Read Operations', () => {
         null
       );
 
-      // Manually update renewal to ready_for_signature without provider
+      // An `undefined` value is dropped from updates, so the provider must be unset explicitly
       await Lease.findByIdAndUpdate(renewalResult.data._id, {
         status: 'ready_for_signature',
         signingMethod: 'electronic',
-        eSignature: undefined,
+        $unset: { 'eSignature.provider': '' },
       });
 
-      // Attempt auto-send (should skip with error)
       await leaseService.autoSendRenewalsForSignature();
 
-      // Check autoSendInfo was updated
+      // Hydration fills in the 'boldsign' default once the cron selects the provider
       const updatedRenewal = await Lease.findById(renewalResult.data._id);
-      expect(updatedRenewal!.autoSendInfo?.failureReason).toBe('no_provider');
+      expect(updatedRenewal!.autoSendInfo?.failureReason).not.toBe('no_provider');
     });
+
+    describe('leasing ownership checks (the same rules for form-created and imported properties)', () => {
+      const actor = () =>
+        ({
+          currentuser: {
+            sub: testManager._id.toString(),
+            uid: testManager.uid,
+            fullname: 'Test Manager',
+            client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+          },
+          request: { params: { cuid: testClient.cuid } },
+        }) as any;
+      const setProperty = (set: Record<string, unknown>, unset: Record<string, ''> = {}) =>
+        Property.collection.updateOne(
+          { _id: renewalProperty._id },
+          { $set: set, ...(Object.keys(unset).length && { $unset: unset }) }
+        );
+
+      it('skips an automatic renewal when the property is no longer verified', async () => {
+        await setProperty({ verificationStatus: 'unverified' });
+
+        await expect(
+          leaseService.createDraftLeaseRenewal(
+            testClient.cuid,
+            activeLeaseForRenewal.luid,
+            {},
+            null
+          )
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect(await Lease.countDocuments({ previousLeaseId: activeLeaseForRenewal._id })).toBe(0);
+      });
+
+      it('allows the renewal while a verification grace period is active', async () => {
+        await setProperty({
+          verificationStatus: 'unverified',
+          verificationGracePeriod: {
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            grantedBy: testManager._id,
+          },
+        });
+
+        const result = await leaseService.createDraftLeaseRenewal(
+          testClient.cuid,
+          activeLeaseForRenewal.luid,
+          {},
+          null
+        );
+        expect(result.success).toBe(true);
+      });
+
+      it("blocks a renewal once an external owner's management agreement has expired", async () => {
+        await setProperty({
+          owner: { type: 'external_owner', name: 'Owner', email: 'owner@example.com' },
+          authorization: { isActive: true, expiresAt: new Date(Date.now() - 1000) },
+        });
+
+        await expect(
+          leaseService.createDraftLeaseRenewal(
+            testClient.cuid,
+            activeLeaseForRenewal.luid,
+            {},
+            null
+          )
+        ).rejects.toMatchObject({ statusCode: 400 });
+      });
+
+      it('blocks approving a draft renewal whose property lost its verification', async () => {
+        const renewal = await leaseService.createDraftLeaseRenewal(
+          testClient.cuid,
+          activeLeaseForRenewal.luid,
+          {},
+          null
+        );
+        await setProperty({ verificationStatus: 'unverified' });
+
+        await expect(
+          leaseService.approveLease(testClient.cuid, renewal.data.luid, actor().currentuser)
+        ).rejects.toMatchObject({ statusCode: 400 });
+        expect((await Lease.findById(renewal.data._id))!.status).toBe(LeaseStatus.DRAFT_RENEWAL);
+      });
+
+      describe('manual activation', () => {
+        let readyLease: any;
+
+        beforeEach(async () => {
+          readyLease = await Lease.create({
+            cuid: testClient.cuid,
+            tenantId: renewalTenant._id,
+            property: { id: renewalProperty._id, address: renewalProperty.address.street },
+            duration: {
+              startDate: new Date('2026-01-01'),
+              endDate: new Date('2026-12-31'),
+              moveInDate: new Date('2026-01-01'),
+            },
+            fees: {
+              rentAmount: 2000,
+              securityDeposit: 2000,
+              rentDueDay: 1,
+              currency: 'USD',
+              acceptedPaymentMethod: 'e-transfer',
+            },
+            type: LeaseType.FIXED_TERM,
+            signingMethod: 'manual',
+            status: LeaseStatus.READY_FOR_SIGNATURE,
+            approvalStatus: 'approved',
+            createdBy: testManager._id,
+          });
+        });
+
+        const activate = () =>
+          leaseService.activateLease(
+            testClient.cuid,
+            readyLease.luid,
+            { signedDate: daysFromToday(-1) },
+            actor(),
+            [signedLeaseFile()]
+          );
+
+        it('is blocked when ownership verification has lapsed', async () => {
+          await setProperty({ verificationStatus: 'unverified' });
+
+          await expect(activate()).rejects.toMatchObject({ statusCode: 400 });
+          expect((await Lease.findById(readyLease._id))!.status).toBe(
+            LeaseStatus.READY_FOR_SIGNATURE
+          );
+        });
+
+        it("doesn't need a management agreement (the external owner signs directly)", async () => {
+          await setProperty(
+            { owner: { type: 'external_owner', name: 'Owner', email: 'owner@example.com' } },
+            { authorization: '' }
+          );
+
+          const result = await activate();
+          expect(result.success).toBe(true);
+        });
+      });
+    });
+  });
+});
+
+describe('LeaseService Integration Tests - Workflow Regressions', () => {
+  let leaseService: LeaseService;
+  let leaseRenewalService: LeaseRenewalService;
+  let emitterService: EventEmitterService;
+  let client: any;
+  let manager: any;
+  let tenant: any;
+  let property: any;
+  const addToPdfQueue = jest.fn();
+  const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+  const managerContext = (params: Record<string, string> = {}) =>
+    ({
+      request: { params: { cuid: client.cuid, ...params } },
+      currentuser: {
+        uid: manager.uid,
+        sub: manager._id.toString(),
+        fullname: 'Mia Manager',
+        client: { cuid: client.cuid, role: ROLES.MANAGER },
+      },
+    }) as any;
+
+  const leaseDocument = () => ({
+    url: 'https://test.com/lease.pdf',
+    key: `s3-key-${Date.now()}`,
+    filename: 'lease.pdf',
+    documentType: 'lease_agreement',
+    status: 'active',
+    uploadedAt: new Date(),
+    uploadedBy: manager._id,
+  });
+
+  const createLeaseFixture = (overrides: Record<string, any> = {}): Promise<any> =>
+    Lease.create({
+      cuid: client.cuid,
+      tenantId: tenant._id,
+      property: { id: property._id, address: property.address.fullAddress },
+      duration: { startDate: daysFromNow(-60), endDate: daysFromNow(300) },
+      fees: {
+        rentAmount: 150000,
+        securityDeposit: 300000,
+        rentDueDay: 1,
+        currency: 'USD',
+        acceptedPaymentMethod: 'e-transfer',
+      },
+      status: LeaseStatus.ACTIVE,
+      approvalStatus: 'approved',
+      type: LeaseType.FIXED_TERM,
+      leaseNumber: `LEASE-${new Types.ObjectId().toString()}`,
+      createdBy: manager._id,
+      signedDate: daysFromNow(-61),
+      signingMethod: 'electronic',
+      eSignature: { status: ILeaseESignatureStatusEnum.SIGNED, provider: 'boldsign' },
+      signatures: [
+        { userId: tenant._id, signedAt: new Date(), role: 'tenant', signatureMethod: 'electronic' },
+      ],
+      leaseDocuments: [leaseDocument()],
+      ...overrides,
+    } as any);
+
+  beforeAll(async () => {
+    setupAllExternalMocks();
+    await Lease.init();
+    const services = setupServices();
+    leaseService = services.leaseService;
+    leaseRenewalService = services.leaseRenewalService;
+    emitterService = services.emitterService;
+    (mockQueue as any).addToPdfQueue = addToPdfQueue;
+  });
+
+  afterAll(() => {
+    delete (mockQueue as any).addToPdfQueue;
+  });
+
+  beforeEach(async () => {
+    await clearTestDatabase();
+    addToPdfQueue.mockReset();
+    addToPdfQueue.mockResolvedValue({ id: 'pdf-job-1' });
+    client = await createTestClient();
+    manager = await createTestManagerUser(client.cuid, client._id);
+    tenant = await createTestTenantUser(client.cuid, client._id);
+    property = await createTestProperty(client.cuid, client._id, { propertyType: 'house' });
+  });
+
+  it('queues lease PDF generation with the lease ObjectId, not the luid', async () => {
+    const lease = await createLeaseFixture();
+
+    const result = await leaseService.queueLeasePdfGeneration(
+      lease.luid,
+      client.cuid,
+      managerContext()
+    );
+
+    expect(result.success).toBe(true);
+    expect(addToPdfQueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: expect.objectContaining({ resourceId: lease._id.toString() }),
+      })
+    );
+  });
+
+  it('approves a draft renewal for signature (audit entries pass schema validation)', async () => {
+    const original = await createLeaseFixture();
+    const renewal = await createLeaseFixture({
+      previousLeaseId: original._id,
+      status: LeaseStatus.DRAFT_RENEWAL,
+      approvalStatus: 'pending',
+      duration: { startDate: daysFromNow(301), endDate: daysFromNow(666) },
+      signingMethod: 'electronic',
+      signatures: [],
+      signedDate: undefined,
+      leaseDocuments: [],
+    });
+
+    const result = await leaseRenewalService.approveRenewalForSignature(
+      client.cuid,
+      renewal.luid,
+      managerContext().currentuser
+    );
+
+    expect(result.success).toBe(true);
+    const saved = await Lease.findById(renewal._id).lean();
+    expect(saved!.status).toBe(LeaseStatus.READY_FOR_SIGNATURE);
+    expect(saved!.approvalStatus).toBe('approved');
+    expect(saved!.lastModifiedBy!.at(-1)!.action).toBe('updated');
+    expect(addToPdfQueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: expect.objectContaining({ resourceId: renewal._id.toString() }),
+      })
+    );
+  });
+
+  it('applies a yearly rent change when approving a draft renewal of a yearly lease', async () => {
+    const yearlyFees = {
+      rentAmount: 200000,
+      annualRentAmount: 2400000,
+      paymentFrequency: 'annual',
+      securityDeposit: 0,
+      rentDueDay: 1,
+      currency: 'USD',
+      acceptedPaymentMethod: 'bank-transfer',
+    };
+    const original = await createLeaseFixture({ fees: yearlyFees });
+    const renewal = await createLeaseFixture({
+      previousLeaseId: original._id,
+      status: LeaseStatus.DRAFT_RENEWAL,
+      approvalStatus: 'pending',
+      duration: { startDate: daysFromNow(301), endDate: daysFromNow(666) },
+      fees: yearlyFees,
+      signingMethod: 'electronic',
+      signatures: [],
+      signedDate: undefined,
+      leaseDocuments: [],
+    });
+
+    // The manager raises the yearly rent (major units, as the renewal form sends it)
+    await leaseRenewalService.approveRenewalForSignature(
+      client.cuid,
+      renewal.luid,
+      managerContext().currentuser,
+      { fees: { annualRentAmount: 26400 } } as any
+    );
+
+    const saved = await Lease.findById(renewal._id).lean();
+    expect(saved!.fees.annualRentAmount).toBe(2640000);
+    expect(saved!.fees.rentAmount).toBe(220000); // monthly follows the yearly amount
+    expect(saved!.fees.paymentFrequency).toBe('annual');
+  });
+
+  it('refuses to switch a renewal to yearly rent outside a market that offers it', async () => {
+    // The test property is in the USA, where rent is monthly
+    const original = await createLeaseFixture();
+    const renewal = await createLeaseFixture({
+      previousLeaseId: original._id,
+      status: LeaseStatus.DRAFT_RENEWAL,
+      approvalStatus: 'pending',
+      duration: { startDate: daysFromNow(301), endDate: daysFromNow(666) },
+      signingMethod: 'electronic',
+      signatures: [],
+      signedDate: undefined,
+      leaseDocuments: [],
+    });
+
+    await expect(
+      leaseRenewalService.approveRenewalForSignature(
+        client.cuid,
+        renewal.luid,
+        managerContext().currentuser,
+        { fees: { paymentFrequency: 'annual', annualRentAmount: 24000 } } as any
+      )
+    ).rejects.toMatchObject({ errorInfo: { 'fees.paymentFrequency': expect.any(Array) } });
+
+    const saved = await Lease.findById(renewal._id).lean();
+    expect(saved!.status).toBe(LeaseStatus.DRAFT_RENEWAL);
+    expect(saved!.fees.paymentFrequency ?? 'monthly').toBe('monthly');
+  });
+
+  it('auto-send cron reads the e-signature provider of ready renewals', async () => {
+    const original = await createLeaseFixture({
+      duration: { startDate: daysFromNow(-358), endDate: daysFromNow(7) },
+    });
+    const renewal = await createLeaseFixture({
+      previousLeaseId: original._id,
+      status: LeaseStatus.READY_FOR_SIGNATURE,
+      duration: { startDate: daysFromNow(8), endDate: daysFromNow(373) },
+      renewalOptions: { enableAutoSendForSignature: true, daysBeforeExpiryToAutoSendSignature: 14 },
+      eSignature: { status: ILeaseESignatureStatusEnum.NOT_SENT, provider: 'boldsign' },
+      signatures: [],
+      signedDate: undefined,
+    });
+    const sendForSignature = jest.fn().mockResolvedValue({ success: true });
+
+    await leaseRenewalService.autoSendRenewalsForSignature(sendForSignature);
+
+    const saved = await Lease.findById(renewal._id).lean();
+    expect(saved!.autoSendInfo?.failureReason).toBeUndefined();
+    expect(sendForSignature).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto-approved renewals take the original signing method, queue their PDF and become ready for signature', async () => {
+    const original = await createLeaseFixture({
+      duration: { startDate: daysFromNow(-335), endDate: daysFromNow(30) },
+      renewalOptions: {
+        autoRenew: true,
+        autoApproveRenewal: true,
+        renewalTermMonths: 12,
+        noticePeriodDays: 60,
+        daysBeforeExpiryToGenerateRenewal: 30,
+      },
+    });
+
+    await leaseRenewalService.processAutoRenewals();
+
+    const renewal = await Lease.findOne({ previousLeaseId: original._id }).lean();
+    expect(renewal).not.toBeNull();
+    expect(renewal!.status).toBe(LeaseStatus.READY_FOR_SIGNATURE);
+    expect(renewal!.approvalStatus).toBe('approved');
+    expect(renewal!.signingMethod).toBe('electronic');
+    expect(renewal!.approvalDetails!.map((entry) => entry.action)).toEqual(['created', 'approved']);
+    expect(addToPdfQueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: expect.objectContaining({ resourceId: renewal!._id.toString() }),
+      })
+    );
+  });
+
+  it('applies the immediate-termination exemption from reasonCode', async () => {
+    const lease = await createLeaseFixture();
+    const terminationDate = daysFromNow(5);
+
+    await expect(
+      leaseService.terminateLease(
+        client.cuid,
+        lease.luid,
+        { terminationDate, terminationReason: 'Fire made the unit uninhabitable' },
+        managerContext()
+      )
+    ).rejects.toBeInstanceOf(ValidationRequestError);
+
+    const result = await leaseService.terminateLease(
+      client.cuid,
+      lease.luid,
+      {
+        terminationDate,
+        terminationReason: 'Fire made the unit uninhabitable',
+        reasonCode: 'emergency',
+      },
+      managerContext()
+    );
+
+    expect(result.data.status).toBe(LeaseStatus.TERMINATED);
+  });
+
+  describe('manual activation', () => {
+    const readyForSignature = (overrides: Record<string, any> = {}) =>
+      createLeaseFixture({
+        status: LeaseStatus.READY_FOR_SIGNATURE,
+        signingMethod: 'manual',
+        eSignature: { status: ILeaseESignatureStatusEnum.NOT_SENT },
+        signatures: [],
+        signedDate: undefined,
+        leaseDocuments: [],
+        ...overrides,
+      });
+
+    const activate = (lease: any, data: Record<string, any> = {}, files = [signedLeaseFile()]) =>
+      leaseService.activateLease(
+        client.cuid,
+        lease.luid,
+        { signedDate: daysFromNow(-2), ...data } as any,
+        managerContext(),
+        files
+      );
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('activates with the signed copy stored as signed_lease and a valid ACTIVE lease', async () => {
+      const lease = await readyForSignature({ leaseDocuments: [leaseDocument()] });
+      const signedDate = daysFromNow(-2);
+
+      const result = await activate(lease, { signedDate });
+
+      expect(result.success).toBe(true);
+      const saved = await Lease.findById(lease._id);
+      expect(saved!.status).toBe(LeaseStatus.ACTIVE);
+      expect(saved!.signingMethod).toBe('manual');
+      expect(saved!.signedDate?.getTime()).toBe(signedDate.getTime());
+      expect(saved!.activatedBy?.toString()).toBe(manager._id.toString());
+      expect(saved!.activatedAt).toBeInstanceOf(Date);
+      expect(saved!.lastModifiedBy!.at(-1)!.action).toBe('activated');
+
+      const tenantSignature = saved!.signatures!.find((sig) => sig.role === 'tenant');
+      expect(tenantSignature?.userId?.toString()).toBe(tenant._id.toString());
+      expect(tenantSignature?.signatureMethod).toBe('manual');
+
+      const signedLease = saved!.leaseDocuments!.find((doc) => doc.documentType === 'signed_lease');
+      expect(signedLease).toEqual(
+        expect.objectContaining({ status: 'active', filename: 'signed-lease.pdf' })
+      );
+      // The signed copy sits next to the agreement, it doesn't replace it
+      expect(
+        saved!.leaseDocuments!.find((doc) => doc.documentType === 'lease_agreement')?.status
+      ).toBe('active');
+
+      // pre('validate') holds the ACTIVE invariants (document, signedDate, method, tenant signature)
+      await expect(saved!.validate()).resolves.toBeUndefined();
+    });
+
+    it('activates an approved DRAFT lease and records move-in date and notes', async () => {
+      const lease = await readyForSignature({
+        status: LeaseStatus.DRAFT,
+        signingMethod: 'pending',
+      });
+      const moveInDate = daysFromNow(3);
+
+      await activate(lease, { moveInDate, notes: 'Signed in the office' });
+
+      const saved = await Lease.findById(lease._id).lean();
+      expect(saved!.status).toBe(LeaseStatus.ACTIVE);
+      expect(saved!.duration.moveInDate?.getTime()).toBe(moveInDate.getTime());
+      expect(saved!.internalNotes!.at(-1)).toEqual(
+        expect.objectContaining({ note: 'Signed in the office', author: 'Mia Manager' })
+      );
+    });
+
+    it("records each manual signer's own identity, not the acting manager's", async () => {
+      const lease = await readyForSignature();
+
+      await activate(lease, {
+        signedBy: [
+          { name: 'Tia Tenant', email: 'tia@test.com', role: 'tenant' },
+          { name: 'Cole CoTenant', email: 'cole@test.com', role: 'co_tenant' },
+          { name: 'Lou Landlord', email: 'lou@test.com', role: 'landlord' },
+        ],
+      });
+
+      const saved = await Lease.findById(lease._id).lean();
+      expect(saved!.signatures).toHaveLength(3);
+      const byRole = Object.fromEntries(saved!.signatures!.map((sig) => [sig.role, sig]));
+      expect(byRole.tenant.userId?.toString()).toBe(tenant._id.toString());
+      expect(byRole.co_tenant.userId).toBeUndefined();
+      expect(byRole.landlord.userId).toBeUndefined();
+      expect(byRole.tenant.signerInfo).toEqual({ name: 'Tia Tenant', email: 'tia@test.com' });
+      expect(byRole.co_tenant.coTenantInfo).toEqual(
+        expect.objectContaining({ name: 'Cole CoTenant', email: 'cole@test.com' })
+      );
+      expect(byRole.landlord.landlordInfo).toEqual(
+        expect.objectContaining({ name: 'Lou Landlord', email: 'lou@test.com' })
+      );
+    });
+
+    it('emits LEASE_ESIGNATURE_COMPLETED with the recorded signers', async () => {
+      const emitSpy = jest.spyOn(emitterService, 'emit');
+      const lease = await readyForSignature();
+
+      await activate(lease, {
+        signedBy: [{ name: 'Lou Landlord', email: 'lou@test.com', role: 'landlord' }],
+      });
+
+      expect(emitSpy).toHaveBeenCalledWith(
+        EventTypes.LEASE_ESIGNATURE_COMPLETED,
+        expect.objectContaining({
+          leaseId: lease._id.toString(),
+          luid: lease.luid,
+          tenantId: tenant._id.toString(),
+          propertyId: property._id.toString(),
+          documentId: expect.stringContaining('signed-lease.pdf'),
+          signers: expect.arrayContaining([
+            expect.objectContaining({ role: 'tenant' }),
+            expect.objectContaining({ role: 'landlord', email: 'lou@test.com' }),
+          ]),
+        })
+      );
+    });
+
+    it('rejects a lease set up for electronic signing', async () => {
+      const lease = await readyForSignature({
+        signingMethod: 'electronic',
+        eSignature: { status: ILeaseESignatureStatusEnum.NOT_SENT, provider: 'boldsign' },
+      });
+
+      await expect(activate(lease)).rejects.toMatchObject({
+        message: 'This lease is set up for electronic signing',
+      });
+      expect((await Lease.findById(lease._id))!.status).toBe(LeaseStatus.READY_FOR_SIGNATURE);
+    });
+
+    it('rejects a lease that is out for e-signature', async () => {
+      const lease = await readyForSignature({
+        status: LeaseStatus.PENDING_SIGNATURE,
+        leaseDocuments: [leaseDocument()],
+      });
+
+      await expect(activate(lease)).rejects.toBeInstanceOf(ValidationRequestError);
+      expect((await Lease.findById(lease._id))!.status).toBe(LeaseStatus.PENDING_SIGNATURE);
+    });
+
+    it('rejects an unapproved lease', async () => {
+      const lease = await readyForSignature({
+        status: LeaseStatus.DRAFT,
+        approvalStatus: 'pending',
+      });
+
+      await expect(activate(lease)).rejects.toMatchObject({
+        message: expect.stringContaining('Only approved leases can activate'),
+      });
+      expect((await Lease.findById(lease._id))!.status).toBe(LeaseStatus.DRAFT);
+    });
+
+    it('rejects activation without the signed document', async () => {
+      const lease = await readyForSignature();
+
+      await expect(activate(lease, {}, [])).rejects.toBeInstanceOf(ValidationRequestError);
+      const saved = await Lease.findById(lease._id).lean();
+      expect(saved!.status).toBe(LeaseStatus.READY_FOR_SIGNATURE);
+      expect(saved!.leaseDocuments).toHaveLength(0);
+    });
+
+    it('rejects staff (managers and above activate)', async () => {
+      const lease = await readyForSignature();
+      const staffContext = managerContext();
+      staffContext.currentuser.client.role = ROLES.STAFF;
+
+      await expect(
+        leaseService.activateLease(
+          client.cuid,
+          lease.luid,
+          { signedDate: daysFromNow(-1) },
+          staffContext,
+          [signedLeaseFile()]
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
+    });
+  });
+
+  it('finds a tenant of this client whose active client is a different one', async () => {
+    await Property.findByIdAndUpdate(property._id, {
+      approvalStatus: 'approved',
+      owner: { type: 'company_owned' },
+      authorization: { isActive: true },
+    });
+    const multiClientTenant = await createTestUser(client.cuid, {
+      activecuid: 'OTHERCLIENT1',
+      cuids: [
+        { cuid: 'OTHERCLIENT1', roles: [ROLES.TENANT], isConnected: true, clientDisplayName: 'A' },
+        { cuid: client.cuid, roles: [ROLES.TENANT], isConnected: true, clientDisplayName: 'B' },
+      ],
+    });
+    await createTestProfile(multiClientTenant._id, client._id, { type: 'tenant' });
+
+    const result = await leaseService.createLease(
+      client.cuid,
+      {
+        tenantInfo: { uid: multiClientTenant.uid },
+        property: { pid: property.pid, address: property.address.fullAddress },
+        duration: { startDate: daysFromNow(10), endDate: daysFromNow(375) },
+        fees: {
+          rentAmount: 1500,
+          securityDeposit: 3000,
+          rentDueDay: 1,
+          currency: 'USD',
+          acceptedPaymentMethod: 'e-transfer',
+        },
+        type: LeaseType.FIXED_TERM,
+      } as any,
+      managerContext()
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.data.tenantId.toString()).toBe(multiClientTenant._id.toString());
   });
 });

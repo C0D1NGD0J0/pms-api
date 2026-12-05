@@ -22,8 +22,17 @@ export class PaymentWorker {
    * Arrow function to preserve `this` binding when passed as callback to processQueueJobs
    */
   handleCreateRentInvoice = async (job: Job<ICreateRentInvoiceJobData>) => {
-    const { cuid, leaseId, tenantId, period, dueDate, paymentType, description, requestId } =
-      job.data;
+    const {
+      cuid,
+      leaseId,
+      tenantId,
+      period,
+      dueDate,
+      paymentType,
+      description,
+      requestId,
+      daysLate,
+    } = job.data;
     const log = requestId ? this.log.child({ requestId }) : this.log;
     const startTime = Date.now();
 
@@ -44,9 +53,15 @@ export class PaymentWorker {
           dueDate: new Date(dueDate),
           period,
           description,
+          daysLate,
           notifyByEmail: true,
         },
-        { createStripeInvoice: true, paymentSource: 'cron' }
+        {
+          createStripeInvoice: true,
+          paymentSource: 'cron',
+          // Same key on every retry of this job, so Stripe replays instead of re-creating.
+          idempotencyKey: `rent-invoice-job:${job.id}`,
+        }
       );
 
       await job.progress(100);

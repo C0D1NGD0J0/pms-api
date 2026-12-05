@@ -4,16 +4,17 @@ import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { UserCache } from '@caching/user.cache';
+import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SMSService } from '@services/smsService/sms.service';
-import { MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import { IPromiseReturnedData } from '@interfaces/utils.interface';
-import { TenantPaymentStatus } from '@interfaces/invoice.interface';
 import { StripeService } from '@services/external/stripe/stripe.service';
+import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, SubscriptionDAO, PaymentDAO, ProfileDAO } from '@dao/index';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { TENANT_PROCESSING_FEE_LINE, MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
@@ -23,12 +24,44 @@ import {
   PaymentMethod,
 } from '@interfaces/index';
 
+export interface IStripePayoutWebhookData {
+  status: 'paid' | 'pending' | 'in_transit' | 'canceled' | 'failed';
+  /** Platform fee on an instant payout (Platform Pricing Tool), as an ApplicationFee id */
+  application_fee?: string | { id: string } | null;
+  method?: 'standard' | 'instant' | string;
+  application_fee_amount?: number | null;
+  failure_message?: string;
+  failure_reason?: string;
+  failure_code?: string;
+  arrival_date: number;
+  destination: string;
+  currency: string;
+  amount: number;
+  id: string;
+}
+
 /**
- * Fields available on the Stripe Invoice object in webhook payloads.
- * Since API v2025-03-31.basil, `charge`, `payment_intent`, `paid`, and
- * `latest_charge` were removed from the top-level — use
- * `stripeService.getInvoicePaymentDetails()` to retrieve those via the
- * `payments` sub-object expansion.
+ * Charge webhook payload. `invoice` exists on acacia endpoint versions only —
+ * basil+ payloads omit it, so the invoice is resolved via `payment_intent`.
+ */
+export interface IStripeChargeWebhookData {
+  refunds?: {
+    data?: Array<{ id: string; amount?: number; reason?: string | null }>;
+  };
+  payment_method_details?: { type?: string; card?: { last4?: string | null } } | null;
+  previous_attributes?: { amount_refunded?: number };
+  payment_intent?: string | { id?: string } | null;
+  invoice?: string | { id?: string } | null;
+  amount_refunded?: number;
+  refunded?: boolean;
+  currency?: string;
+  amount?: number;
+}
+
+/**
+ * Fields read from the Stripe Invoice object in webhook payloads. Charge and
+ * PaymentIntent ids are not read from the payload (they moved in basil+);
+ * use `paymentGatewayService.getChargeDetails()` instead.
  */
 export interface IStripeInvoiceWebhookData {
   metadata?: Record<string, string>;
@@ -45,6 +78,36 @@ export interface IStripeInvoiceWebhookData {
   id?: string;
 }
 
+export interface IStripeAccountWebhookData {
+  requirements?: {
+    currently_due?: string[];
+    eventually_due?: string[];
+    past_due?: string[];
+    disabled_reason?: string;
+  };
+  details_submitted?: boolean;
+  payouts_enabled?: boolean;
+  charges_enabled?: boolean;
+}
+
+export interface IStripeDisputeWebhookData {
+  evidence_details?: { due_by?: number };
+  charge?: string | { id: string };
+  currency: string;
+  reason?: string;
+  status?: string;
+  amount: number;
+}
+
+/** Fields read from the Stripe PaymentIntent object in webhook payloads. */
+export interface IStripePaymentIntentWebhookData {
+  metadata?: Record<string, string>;
+  payment_method?: string | null;
+  customer?: string | null;
+  currency?: string;
+  id: string;
+}
+
 interface IConstructor {
   subscriptionPlanConfig: SubscriptionPlanConfig;
   paymentGatewayService: PaymentGatewayService;
@@ -59,43 +122,24 @@ interface IConstructor {
   userCache: UserCache;
 }
 
-interface IStripePayoutWebhookData {
-  status: 'paid' | 'pending' | 'in_transit' | 'canceled' | 'failed';
-  failure_message?: string;
-  failure_reason?: string;
-  failure_code?: string;
-  arrival_date: number;
-  destination: string;
-  currency: string;
+const SETTLED_PAYMENT_STATUSES = new Set<PaymentRecordStatus>([
+  PaymentRecordStatus.PENDING_REFUND,
+  PaymentRecordStatus.CANCELLED,
+  PaymentRecordStatus.REFUNDED,
+  PaymentRecordStatus.PAID,
+]);
+
+const STRIPE_DISPUTE_STATUS_MAP: Record<string, 'needs_response' | 'under_review'> = {
+  warning_needs_response: 'needs_response',
+  warning_under_review: 'under_review',
+  needs_response: 'needs_response',
+  under_review: 'under_review',
+};
+
+interface ICardRetryResult {
+  cardLast4?: string;
+  retried: boolean;
   amount: number;
-  id: string;
-}
-
-interface IStripeAccountWebhookData {
-  requirements?: {
-    currently_due?: string[];
-    eventually_due?: string[];
-    past_due?: string[];
-    disabled_reason?: string;
-  };
-  details_submitted?: boolean;
-  payouts_enabled?: boolean;
-  charges_enabled?: boolean;
-}
-
-interface IStripeDisputeWebhookData {
-  evidence_details?: { due_by?: number };
-  charge?: string | { id: string };
-  currency: string;
-  reason?: string;
-  amount: number;
-}
-
-interface IStripeChargeWebhookData {
-  refunds?: {
-    data?: Array<{ id: string }>;
-  };
-  amount_refunded?: number;
 }
 
 export class PaymentWebhookService {
@@ -159,13 +203,27 @@ export class PaymentWebhookService {
         return { success: true, data: undefined, message: 'Payment already paid' };
       }
 
-      const paymentDetails = await this.stripeService.getInvoicePaymentDetails(invoiceId);
+      if (SETTLED_PAYMENT_STATUSES.has(payment.status)) {
+        this.log.error('Invoice paid for a payment that is no longer collectable — not updating', {
+          invoiceId,
+          pytuid: payment.pytuid,
+          status: payment.status,
+        });
+        return {
+          success: true,
+          data: undefined,
+          message: `Payment is ${payment.status} — status not changed`,
+        };
+      }
+
+      const paymentDetails = await this.fetchInvoicePaymentDetails(invoiceId);
       const chargeId = paymentDetails.chargeId;
       if (!chargeId) {
         this.log.warn('No charge ID found for invoice', { invoiceId });
       }
 
-      const hostedInvoiceUrl = invoiceData.hosted_invoice_url || null;
+      // Legacy invoices link their hosted page; PaymentIntent charges link the charge receipt.
+      const hostedInvoiceUrl = invoiceData.hosted_invoice_url || paymentDetails.receiptUrl || null;
 
       // Handle split invoice payments
       if (payment.splitInvoices?.length) {
@@ -257,29 +315,16 @@ export class PaymentWebhookService {
       // could have been collected via card (retry or tenant checkout).
       await this.reconcilePaymentFees(payment, paymentDetails.paymentMethodType);
 
-      // Look up tenant user ID from the Profile ref for receipt email
-      let tenantUserId: string | undefined;
-      if (payment.tenant) {
-        try {
-          const tenantProfile = await this.profileDAO.findFirst({
-            _id: new Types.ObjectId(payment.tenant.toString()),
-          });
-          if (tenantProfile?.user) {
-            tenantUserId = tenantProfile.user.toString();
-          }
-        } catch (err) {
-          this.log.warn(
-            { err, pytuid: payment.pytuid },
-            'Could not resolve tenant user ID for receipt'
-          );
-        }
-      }
+      const tenantUserId = await this.resolveTenantUserId(payment);
+      // What the tenant was charged, including any tenant-paid processing fee
+      const amountPaid = payment.baseAmount + (payment.tenantFee ?? 0);
 
       this.emitterService.emit(EventTypes.PAYMENT_SUCCEEDED, {
         cuid: payment.cuid,
         pytuid: payment.pytuid,
         invoiceId,
-        amount: payment.baseAmount,
+        amount: amountPaid,
+        currency: payment.currency,
         paidAt: dayjs().toDate(),
         tenantId: tenantUserId,
         receiptUrl: hostedInvoiceUrl ?? undefined,
@@ -292,7 +337,7 @@ export class PaymentWebhookService {
           .sendToUser(
             payment.cuid,
             tenantUserId,
-            `Payment of $${(payment.baseAmount / 100).toFixed(2)} received successfully.`,
+            `Payment of ${FinancialCalculator.formatCurrency(amountPaid, payment.currency || 'USD')} received successfully.`,
             SMSMessageType.SYSTEM
           )
           .catch((err: any) => {
@@ -328,6 +373,17 @@ export class PaymentWebhookService {
         return { success: false, data: undefined, message: 'Payment record not found' };
       }
 
+      const ignoreReason = this.getFailedInvoiceIgnoreReason(payment, invoiceId);
+      if (ignoreReason) {
+        this.log.warn('Ignoring invoice.payment_failed', {
+          invoiceId,
+          pytuid: payment.pytuid,
+          status: payment.status,
+          ignoreReason,
+        });
+        return { success: true, data: undefined, message: ignoreReason };
+      }
+
       // Mark the specific split invoice as failed if this is a split payment
       if (payment.splitInvoices?.length) {
         const splitIndex = payment.splitInvoices.findIndex((si) => si.invoiceId === invoiceId);
@@ -340,41 +396,36 @@ export class PaymentWebhookService {
       }
 
       // ── Detect bank-debit (ACSS) failure and attempt card retry ────────────────
-      // Check the invoice's default_payment_method type from Stripe. This is the
-      // only reliable signal — Stripe often rejects ACSS before creating a
-      // PaymentIntent, so PI-level error fields are unavailable.
-      let isAcssFailure = false;
-      let failureReason = 'Payment failed';
-
-      if (invoiceData.default_payment_method) {
-        try {
-          const pm = await this.stripeService.retrievePaymentMethod(
-            invoiceData.default_payment_method
-          );
-          isAcssFailure = pm.type === 'acss_debit';
-          if (isAcssFailure) {
-            failureReason = t('payment.errors.paymentMethodFailed');
-          }
-        } catch (err) {
-          this.log.warn({ err }, 'Could not retrieve payment method type');
-        }
-      }
+      // The invoice's default_payment_method type is the most reliable signal —
+      // Stripe often rejects ACSS before creating a PaymentIntent.
+      const { paymentMethodType, stripeFailureMessage } = await this.getInvoiceFailureDetails(
+        invoiceId,
+        invoiceData
+      );
+      const isAcssFailure = paymentMethodType === 'acss_debit';
+      const failureReason = isAcssFailure
+        ? t('payment.errors.paymentMethodFailed')
+        : (stripeFailureMessage ?? 'Payment failed');
+      const currency = payment.currency ?? invoiceData.currency?.toUpperCase();
+      const tenantUserId = await this.resolveTenantUserId(payment);
+      const tenantId = tenantUserId ?? payment.tenant?.toString();
 
       if (isAcssFailure) {
         this.log.warn(
           { pytuid: payment.pytuid, invoiceId },
           '[PaymentWebhookService] ACSS/bank-debit failure detected — attempting card retry'
         );
-        const retried = await this.retryPaymentWithCard(payment, invoiceId);
-        if (retried) {
-          // Notify tenant: bank debit failed, card was charged instead
-          this.emitterService.emit(EventTypes.PAYMENT_FAILED, {
+        const cardRetry = await this.attemptCardRetry(payment, invoiceId);
+        if (cardRetry.retried) {
+          // Not a failure from the PM's perspective — tell the tenant their card was used.
+          this.emitterService.emit(EventTypes.PAYMENT_RETRIED_WITH_CARD, {
             cuid: payment.cuid,
             pytuid: payment.pytuid,
-            invoiceId,
-            amount: payment.baseAmount,
-            tenantId: payment.tenant?.toString(),
-            hostedInvoiceUrl: invoiceData.hosted_invoice_url ?? payment.receipt?.url,
+            tenantId: tenantId ?? '',
+            amount: cardRetry.amount,
+            currency: currency ?? 'USD',
+            cardLast4: cardRetry.cardLast4,
+            failureReason,
           });
           return {
             success: true,
@@ -382,7 +433,8 @@ export class PaymentWebhookService {
             message: t('payment.errors.paymentFailedRetried'),
           };
         }
-        // No card available — mark failed with a clear reason for the PM
+        // Card retry not possible or failed — mark failed with a clear reason for the PM
+        const noFallbackReason = t('payment.errors.paymentMethodFailedCardRequired');
         await this.paymentDAO.update(
           { _id: payment._id, cuid: payment.cuid },
           {
@@ -391,7 +443,7 @@ export class PaymentWebhookService {
               'failure.lastFailedAt': dayjs().toDate(),
               'failure.pmNotifiedAt': dayjs().toDate(),
               'failure.retryCount': (payment.failure?.retryCount ?? 0) + 1,
-              'failure.reason': t('payment.errors.paymentMethodFailedCardRequired'),
+              'failure.reason': noFallbackReason,
             },
           }
         );
@@ -400,7 +452,9 @@ export class PaymentWebhookService {
           pytuid: payment.pytuid,
           invoiceId,
           amount: payment.baseAmount,
-          tenantId: payment.tenant?.toString(),
+          currency,
+          tenantId,
+          failureReason: noFallbackReason,
           hostedInvoiceUrl: invoiceData.hosted_invoice_url ?? payment.receipt?.url,
         });
         return {
@@ -410,10 +464,11 @@ export class PaymentWebhookService {
         };
       }
 
+      // Invoices are created with auto_advance:false, so Stripe never retries them —
+      // exhaustion is driven by our own retry counter (the auto-charge cron retries).
       const attemptCount = invoiceData.attempt_count || 0;
-      const stripeWillRetry = !!invoiceData.next_payment_attempt;
       const newRetryCount = (payment.failure?.retryCount ?? 0) + 1;
-      const exhausted = !stripeWillRetry || newRetryCount >= MAX_CHARGE_ATTEMPTS;
+      const exhausted = newRetryCount >= MAX_CHARGE_ATTEMPTS;
 
       if (!exhausted) {
         await this.paymentDAO.update(
@@ -424,7 +479,7 @@ export class PaymentWebhookService {
               'failure.reason': failureReason,
               'failure.lastFailedAt': dayjs().toDate(),
               'failure.retryCount': newRetryCount,
-              overdueAt: dayjs().toDate(),
+              overdueAt: payment.overdueAt ?? dayjs().toDate(),
             },
           }
         );
@@ -462,16 +517,18 @@ export class PaymentWebhookService {
         pytuid: payment.pytuid,
         invoiceId,
         amount: payment.baseAmount,
-        tenantId: payment.tenant?.toString(),
+        currency,
+        tenantId,
+        failureReason,
         hostedInvoiceUrl: invoiceData.hosted_invoice_url ?? payment.receipt?.url,
       });
 
       // SMS notification to tenant
-      if (payment.tenant) {
+      if (tenantId) {
         this.smsService
           .sendToUser(
             payment.cuid,
-            payment.tenant.toString(),
+            tenantId,
             'Your payment could not be processed. Please check your payment method.',
             SMSMessageType.SYSTEM
           )
@@ -493,7 +550,19 @@ export class PaymentWebhookService {
    * Returns true if the retry succeeded, false if no card was available or the retry failed.
    */
   async retryPaymentWithCard(payment: IPaymentDocument, failedInvoiceId: string): Promise<boolean> {
+    const { retried } = await this.attemptCardRetry(payment, failedInvoiceId);
+    return retried;
+  }
+
+  private async attemptCardRetry(
+    payment: IPaymentDocument,
+    failedInvoiceId: string
+  ): Promise<ICardRetryResult> {
     const { cuid } = payment;
+    // For split payments, scope the retry to only the failed split's amount
+    const failedSplit = payment.splitInvoices?.find((si) => si.invoiceId === failedInvoiceId);
+    const retryAmount = failedSplit?.amount ?? payment.baseAmount;
+    const notRetried: ICardRetryResult = { retried: false, amount: retryAmount };
 
     const markFailed = async (reason: string) => {
       await this.paymentDAO.update(
@@ -521,7 +590,7 @@ export class PaymentWebhookService {
 
     if (!tenantProfile || !processor?.accountId) {
       await markFailed(t('payment.errors.retryFailedMissingInfo'));
-      return false;
+      return notRetried;
     }
 
     // Check for a saved card first, then fall back to the primary payment method
@@ -530,7 +599,7 @@ export class PaymentWebhookService {
       tenantProfile.tenantInfo?.paymentMethods?.get(processor.accountId);
     if (!paymentMethodId) {
       await markFailed(t('payment.errors.paymentFailedAddPaymentMethod'));
-      return false;
+      return notRetried;
     }
 
     // Confirm this stored method is not itself ACSS (no fallback if it is)
@@ -540,7 +609,7 @@ export class PaymentWebhookService {
     );
     if (!pmResult.success || pmResult.data?.type === 'acss_debit') {
       await markFailed(t('payment.errors.paymentFailedAddPaymentMethod'));
-      return false;
+      return notRetried;
     }
 
     const tenantCustomerId = tenantProfile.tenantInfo?.paymentGatewayCustomers?.get('platform');
@@ -548,41 +617,35 @@ export class PaymentWebhookService {
       await markFailed(
         t('common.errors.operationFailedContact', { action: 'process payment retry' })
       );
-      return false;
+      return notRetried;
     }
 
-    // Void the failed ACSS invoice so Stripe stops retrying it
-    const voidResult = await this.paymentGatewayService.voidInvoice(
+    // Cancel the failed ACSS charge so it can't be confirmed again
+    const cancelResult = await this.paymentGatewayService.cancelCharge(
       IPaymentGatewayProvider.STRIPE,
       failedInvoiceId
     );
-    if (!voidResult.success) {
+    if (!cancelResult.success) {
       this.log.warn(
-        { pytuid: payment.pytuid, invoiceId: failedInvoiceId },
-        '[PaymentWebhookService] Could not void failed ACSS invoice — proceeding with card retry anyway'
+        { pytuid: payment.pytuid, chargeId: failedInvoiceId },
+        '[PaymentWebhookService] Could not cancel failed ACSS charge — proceeding with card retry anyway'
       );
     }
 
-    // For split payments, scope the retry to only the failed split's amount
-    const failedSplit = payment.splitInvoices?.find((si) => si.invoiceId === failedInvoiceId);
-    const retryAmount = failedSplit?.amount ?? payment.baseAmount;
-
     // Recalculate application fee for card rates since the original fee was
     // computed for ACH/ACSS. Card processing costs are higher (2.9% + $0.30 vs
-    // flat $0.80), so the platform needs a higher application fee to cover them.
-    // For split retries, only the fees split carries applicationFee; rent split has 0.
+    // a bank debit capped at $5), so the platform needs a higher application fee.
+    // For split retries, each split carries the fee computed from its own amount.
     let cardApplicationFee = failedSplit
-      ? failedSplit.category === 'fees'
-        ? (payment.applicationFee ?? 0)
-        : 0
+      ? (failedSplit.applicationFee ?? 0)
       : (payment.applicationFee ?? 0);
     try {
       const subscription = await this.subscriptionDAO.findFirst({ cuid });
       if (subscription?.planName) {
-        const cardTxFeePercent = this.subscriptionPlanConfig.getTransactionFeePercent(
-          subscription.planName
+        const recalculated = FinancialCalculator.percentOf(
+          retryAmount,
+          this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
         );
-        const recalculated = Math.round(retryAmount * (cardTxFeePercent / 100));
         if (recalculated > cardApplicationFee) {
           cardApplicationFee = recalculated;
           this.log.info(
@@ -618,8 +681,10 @@ export class PaymentWebhookService {
         { description: payment.description || 'Payment retry', amountInCents: retryAmount },
       ];
     }
+    // Card fees stay with the landlord, so a tenant-paid bank fee is not charged on the card
+    lineItems = lineItems.filter((li) => li.description !== TENANT_PROCESSING_FEE_LINE);
 
-    const invoiceResult = await this.paymentGatewayService.createInvoice(
+    const chargeResult = await this.paymentGatewayService.createCharge(
       IPaymentGatewayProvider.STRIPE,
       {
         tenantCustomerId,
@@ -627,35 +692,28 @@ export class PaymentWebhookService {
         applicationFeeAmountInCents: cardApplicationFee,
         currency: (payment.currency ?? 'USD').toLowerCase(),
         description: payment.description || `Card retry for ${payment.pytuid}`,
-        autoChargeDueDate: dayjs().toDate(),
         lineItems,
         cuid,
         paymentMethodId,
+        // Maintenance stays on the platform so the vendor can be paid from it
+        skipDestinationTransfer: payment.paymentType === PaymentRecordType.MAINTENANCE,
       }
     );
-    if (!invoiceResult.success || !invoiceResult.data) {
+    if (!chargeResult.success || !chargeResult.data) {
       await markFailed(t('common.errors.operationFailed', { action: 'process payment retry' }));
-      return false;
+      return notRetried;
     }
+    const newChargeId = chargeResult.data.chargeId;
 
-    const finalizeResult = await this.paymentGatewayService.finalizeInvoice(
+    const payResult = await this.paymentGatewayService.payCharge(
       IPaymentGatewayProvider.STRIPE,
-      invoiceResult.data.invoiceId
-    );
-    if (!finalizeResult.success) {
-      await markFailed(t('common.errors.operationFailed', { action: 'process payment retry' }));
-      return false;
-    }
-
-    const payResult = await this.paymentGatewayService.payInvoice(
-      IPaymentGatewayProvider.STRIPE,
-      invoiceResult.data.invoiceId,
+      newChargeId,
       { paymentMethod: paymentMethodId }
     );
 
     if (!payResult.success) {
       await markFailed(t('common.errors.operationFailed', { action: 'process payment' }));
-      return false;
+      return notRetried;
     }
 
     const updateOps: any = {
@@ -665,62 +723,106 @@ export class PaymentWebhookService {
       },
       $unset: { failure: '' },
     };
+    if (payment.tenantFee) {
+      Object.assign(updateOps.$set, this.withoutTenantFee(payment, failedSplit?.applicationFee));
+    }
 
     if (payment.splitInvoices?.length) {
       // For split retries, only update the failed split's invoiceId — don't overwrite parent gatewayPaymentId
       const splitIndex = payment.splitInvoices.findIndex((si) => si.invoiceId === failedInvoiceId);
       if (splitIndex >= 0) {
-        updateOps.$set[`splitInvoices.${splitIndex}.invoiceId`] = invoiceResult.data.invoiceId;
+        updateOps.$set[`splitInvoices.${splitIndex}.invoiceId`] = newChargeId;
         updateOps.$set[`splitInvoices.${splitIndex}.status`] = 'pending';
       }
     } else {
-      updateOps.$set.gatewayPaymentId = invoiceResult.data.invoiceId;
+      updateOps.$set.gatewayPaymentId = newChargeId;
     }
 
     await this.paymentDAO.update({ _id: payment._id, cuid: payment.cuid }, updateOps);
 
     this.log.info(
-      { pytuid: payment.pytuid, cuid, newInvoiceId: invoiceResult.data.invoiceId },
+      { pytuid: payment.pytuid, cuid, newChargeId },
       '[PaymentWebhookService] ACSS payment retried with card successfully'
     );
 
-    return true;
+    return { retried: true, amount: retryAmount, cardLast4: pmResult.data?.last4 };
   }
 
   /**
-   * Handles charge.pending events — fires when an ACSS/PAD debit is initiated
-   * but not yet settled. Updates payment to PROCESSING and sends pre-debit
-   * notification per Payments Canada Rule H1.
+   * Handles charge.pending events — fires when a bank debit (ACSS/ACH) is
+   * initiated but not yet settled. Marks the payment PROCESSING. For Canadian
+   * PAD (acss_debit) the tenant is told the debit is now processing; the Rule H1
+   * pre-debit notice itself is sent in advance by the cron.
    */
+  /**
+   * payment_intent.succeeded for a tenant charge. Settles through the same path as a
+   * paid invoice: records are looked up by charge id (gatewayPaymentId / splitInvoices),
+   * and PaymentIntents not tracked by a Payment (subscriptions, card checkout) are ignored.
+   */
+  async handlePaymentIntentSucceeded(
+    paymentIntent: IStripePaymentIntentWebhookData
+  ): IPromiseReturnedData<void> {
+    return this.handleInvoicePaymentSucceeded(paymentIntent.id, {
+      id: paymentIntent.id,
+      currency: paymentIntent.currency,
+      metadata: paymentIntent.metadata,
+      customer: paymentIntent.customer ?? undefined,
+    });
+  }
+
+  /** payment_intent.payment_failed for a tenant charge — same handling as invoice.payment_failed. */
+  async handlePaymentIntentFailed(
+    paymentIntent: IStripePaymentIntentWebhookData
+  ): IPromiseReturnedData<void> {
+    return this.handleInvoicePaymentFailed(paymentIntent.id, {
+      id: paymentIntent.id,
+      currency: paymentIntent.currency,
+      metadata: paymentIntent.metadata,
+      customer: paymentIntent.customer ?? undefined,
+      default_payment_method: paymentIntent.payment_method ?? undefined,
+    });
+  }
+
   async handleChargePending(
     chargeId: string,
-    chargeData: {
-      invoice?: string | null;
-      payment_intent?: string | null;
-      amount?: number;
-      currency?: string;
-    }
+    chargeData: IStripeChargeWebhookData
   ): IPromiseReturnedData<void> {
     try {
-      const gatewayId = chargeData.invoice || chargeData.payment_intent;
-      if (!gatewayId) {
+      const paymentIntentId = this.extractStripeId(chargeData.payment_intent);
+      const invoiceId = await this.resolveChargeInvoiceId(chargeData);
+      const gatewayIds = [invoiceId, paymentIntentId].filter((id): id is string => !!id);
+      if (!gatewayIds.length) {
         this.log.warn('charge.pending: no invoice or payment_intent on charge', { chargeId });
         return { success: false, data: undefined, message: 'No gateway reference' };
       }
 
       const payment = await this.paymentDAO.findFirst({
-        gatewayPaymentId: gatewayId,
+        $or: [
+          { gatewayPaymentId: { $in: gatewayIds } },
+          { 'splitInvoices.invoiceId': { $in: gatewayIds } },
+        ],
         deletedAt: null,
       });
 
       if (!payment) {
-        this.log.info('charge.pending: no matching payment record', { chargeId, gatewayId });
+        this.log.info('charge.pending: no matching payment record', { chargeId, gatewayIds });
         return { success: false, data: undefined, message: 'Payment record not found' };
       }
 
-      if (payment.status === PaymentRecordStatus.PAID) {
-        return { success: true, data: undefined, message: 'Already paid' };
+      if (SETTLED_PAYMENT_STATUSES.has(payment.status)) {
+        this.log.info('charge.pending: payment already settled — not updating', {
+          pytuid: payment.pytuid,
+          status: payment.status,
+          chargeId,
+        });
+        return { success: true, data: undefined, message: `Payment already ${payment.status}` };
       }
+
+      const paymentMethodType = chargeData.payment_method_details?.type;
+      const splitIndex =
+        payment.splitInvoices?.findIndex((si) => gatewayIds.includes(si.invoiceId)) ?? -1;
+      const chargeIdField =
+        splitIndex >= 0 ? `splitInvoices.${splitIndex}.chargeId` : 'gatewayChargeId';
 
       await this.paymentDAO.update(
         { _id: payment._id, cuid: payment.cuid },
@@ -728,7 +830,8 @@ export class PaymentWebhookService {
           $set: {
             status: PaymentRecordStatus.PROCESSING,
             chargedAt: dayjs().toDate(),
-            gatewayChargeId: chargeId,
+            [chargeIdField]: chargeId,
+            ...(paymentMethodType && { stripePaymentMethodType: paymentMethodType }),
           },
         }
       );
@@ -736,16 +839,19 @@ export class PaymentWebhookService {
       this.log.info('Payment marked as PROCESSING via charge.pending', {
         pytuid: payment.pytuid,
         chargeId,
+        paymentMethodType,
       });
 
-      // Pre-debit notification (Rule H1)
-      this.emitterService.emit(EventTypes.PAD_PRE_DEBIT_NOTIFICATION, {
-        amount: chargeData.amount ?? payment.baseAmount,
-        currency: chargeData.currency ?? payment.currency ?? 'cad',
-        tenantId: payment.tenant?.toString(),
-        pytuid: payment.pytuid,
-        cuid: payment.cuid,
-      });
+      if (paymentMethodType === 'acss_debit') {
+        const tenantUserId = await this.resolveTenantUserId(payment);
+        this.emitterService.emit(EventTypes.PAD_DEBIT_INITIATED, {
+          cuid: payment.cuid,
+          pytuid: payment.pytuid,
+          tenantId: tenantUserId ?? payment.tenant?.toString() ?? '',
+          amount: chargeData.amount ?? payment.baseAmount,
+          currency: payment.currency ?? chargeData.currency?.toUpperCase() ?? 'CAD',
+        });
+      }
 
       return { success: true, data: undefined, message: 'Payment marked as processing' };
     } catch (error: any) {
@@ -754,33 +860,59 @@ export class PaymentWebhookService {
     }
   }
 
+  /**
+   * Handles charge.refunded. Stripe's `amount_refunded` is cumulative, so it is
+   * stored as-is in refund.amount. The record only becomes REFUNDED once the
+   * charge is fully refunded; partial refunds leave the status unchanged.
+   */
   async handleChargeRefunded(
     chargeId: string,
     chargeData: IStripeChargeWebhookData
   ): IPromiseReturnedData<void> {
     try {
-      const payment = await this.paymentDAO.findFirst({
-        gatewayChargeId: chargeId,
-        deletedAt: null,
-      });
+      const payment = await this.findPaymentForRefundedCharge(chargeId, chargeData);
 
       if (!payment) {
         this.log.warn('Payment not found for refunded charge', { chargeId });
         return { success: false, data: undefined, message: 'Payment record not found' };
       }
 
-      const refundAmountInCents = chargeData.amount_refunded || 0;
-      const gatewayRefundId = chargeData.refunds?.data?.[0]?.id;
+      const totalRefunded = chargeData.amount_refunded ?? 0;
+      if (totalRefunded <= 0) {
+        this.log.warn('charge.refunded without a refunded amount — ignoring', {
+          chargeId,
+          pytuid: payment.pytuid,
+        });
+        return { success: true, data: undefined, message: 'Nothing refunded' };
+      }
+
+      // API-initiated refunds record refund.amount (and notify) before Stripe confirms.
+      if (payment.refund?.amount === totalRefunded) {
+        this.log.info('Refund already recorded — skipping duplicate refund notification', {
+          chargeId,
+          pytuid: payment.pytuid,
+          totalRefunded,
+        });
+        return { success: true, data: undefined, message: 'Refund already recorded' };
+      }
+
+      const latestRefund = chargeData.refunds?.data?.[0];
+      const thisRefundAmount = this.getLatestRefundAmount(payment, chargeData, totalRefunded);
+      // The tenant-paid processing fee is never refunded, so a full refund is the base amount
+      const isFullyRefunded = chargeData.refunded || totalRefunded >= payment.baseAmount;
+      const refundReason = latestRefund?.reason ?? payment.refund?.reason ?? undefined;
+      const currency = payment.currency ?? chargeData.currency?.toUpperCase();
 
       await this.paymentDAO.update(
         { _id: payment._id, cuid: payment.cuid },
         {
           $set: {
-            status: PaymentRecordStatus.REFUNDED,
+            ...(isFullyRefunded && { status: PaymentRecordStatus.REFUNDED }),
+            ...(!payment.gatewayChargeId && { gatewayChargeId: chargeId }),
             'refund.refundedAt': dayjs().toDate(),
-            'refund.refundedBy': 'system:stripe-webhook',
-            'refund.amount': refundAmountInCents,
-            ...(gatewayRefundId && { 'refund.gatewayRefundId': gatewayRefundId }),
+            ...(!payment.refund?.refundedBy && { 'refund.refundedBy': 'system:stripe-webhook' }),
+            'refund.amount': totalRefunded,
+            ...(latestRefund?.id && { 'refund.gatewayRefundId': latestRefund.id }),
           },
         }
       );
@@ -788,14 +920,23 @@ export class PaymentWebhookService {
       this.log.info('Payment refund processed via webhook', {
         pytuid: payment.pytuid,
         chargeId,
-        refundAmount: refundAmountInCents,
+        thisRefundAmount,
+        totalRefunded,
+        isFullyRefunded,
       });
 
+      const tenantUserId = await this.resolveTenantUserId(payment);
       this.emitterService.emit(EventTypes.PAYMENT_REFUNDED, {
         cuid: payment.cuid,
         pytuid: payment.pytuid,
         chargeId,
-        refundAmount: refundAmountInCents,
+        tenantId: tenantUserId ?? payment.tenant?.toString(),
+        amount: thisRefundAmount,
+        refundAmount: thisRefundAmount,
+        totalRefunded,
+        currency,
+        isPartial: !isFullyRefunded,
+        reason: refundReason,
       });
 
       return { success: true, data: undefined, message: 'Refund processed successfully' };
@@ -803,6 +944,61 @@ export class PaymentWebhookService {
       this.log.error('Error handling charge refunded', { chargeId, error });
       throw error;
     }
+  }
+
+  /**
+   * Cents refunded by the refund that triggered this event. Prefers the refund
+   * object, then the event's previous_attributes, then the stored cumulative total.
+   */
+  private getLatestRefundAmount(
+    payment: IPaymentDocument,
+    chargeData: IStripeChargeWebhookData,
+    totalRefunded: number
+  ): number {
+    const latestRefundAmount = chargeData.refunds?.data?.[0]?.amount;
+    if (typeof latestRefundAmount === 'number') return latestRefundAmount;
+
+    const previousTotal = chargeData.previous_attributes?.amount_refunded;
+    if (typeof previousTotal === 'number') return totalRefunded - previousTotal;
+
+    const storedTotal = payment.refund?.amount ?? 0;
+    return storedTotal < totalRefunded ? totalRefunded - storedTotal : totalRefunded;
+  }
+
+  private async findPaymentForRefundedCharge(
+    chargeId: string,
+    chargeData: IStripeChargeWebhookData
+  ): Promise<IPaymentDocument | null> {
+    const byCharge = await this.paymentDAO.findFirst({
+      gatewayChargeId: chargeId,
+      deletedAt: null,
+    });
+    if (byCharge) return byCharge;
+
+    // gatewayChargeId may never have been stored — fall back to the charge's invoice.
+    const invoiceId = await this.resolveChargeInvoiceId(chargeData);
+    if (!invoiceId) return null;
+    return this.paymentDAO.findFirst({ gatewayPaymentId: invoiceId, deletedAt: null });
+  }
+
+  /**
+   * Invoice id for a Charge payload. acacia payloads carry `invoice`; basil+
+   * payloads do not, so it is resolved from the PaymentIntent.
+   */
+  private async resolveChargeInvoiceId(
+    chargeData: IStripeChargeWebhookData
+  ): Promise<string | null> {
+    const invoiceId = this.extractStripeId(chargeData.invoice);
+    if (invoiceId) return invoiceId;
+
+    const paymentIntentId = this.extractStripeId(chargeData.payment_intent);
+    if (!paymentIntentId) return null;
+
+    const result = await this.paymentGatewayService.getInvoiceIdForPaymentIntent(
+      IPaymentGatewayProvider.STRIPE,
+      paymentIntentId
+    );
+    return result.success ? (result.data ?? null) : null;
   }
 
   async handleAccountUpdated(
@@ -968,7 +1164,10 @@ export class PaymentWebhookService {
           ...(paymentIntentId && { gatewayPaymentId: paymentIntentId }),
           ...(chargeId && { gatewayChargeId: chargeId }),
           ...(receiptUrl && { 'receipt.url': receiptUrl }),
+          // Card checkout charges baseAmount only — the tenant-paid bank fee no longer applies
+          ...(payment.tenantFee ? this.withoutTenantFee(payment) : {}),
         },
+        $unset: { cardCheckoutSessionId: '' },
       }
     );
 
@@ -1081,18 +1280,20 @@ export class PaymentWebhookService {
       );
 
       if (transferId) {
-        try {
-          await this.paymentGatewayService.createTransferReversal(
-            IPaymentGatewayProvider.STRIPE,
-            transferId,
-            amount
-          );
+        // Tagged with the dispute ID so a won dispute re-transfers exactly what was reversed.
+        const reversal = await this.paymentGatewayService.createTransferReversal(
+          IPaymentGatewayProvider.STRIPE,
+          transferId,
+          amount,
+          { metadata: { disputeId }, idempotencyKey: `dispute-reversal:${disputeId}` }
+        );
+        if (reversal.success) {
           this.log.info('Transfer reversed for dispute', { disputeId, transferId, amount });
-        } catch (reversalError: any) {
+        } else {
           this.log.error('Transfer reversal failed — blocking payouts', {
             disputeId,
             transferId,
-            error: reversalError,
+            error: reversal.message,
           });
           await this.paymentProcessorDAO.update(
             { cuid: payment.cuid },
@@ -1168,11 +1369,70 @@ export class PaymentWebhookService {
     }
   }
 
+  /** Amount reversed from the charge's transfer for this dispute (0 if none). Throws on lookup failure. */
+  private async getDisputeReversedAmount(chargeId: string, disputeId: string): Promise<number> {
+    const chargeResult = await this.paymentGatewayService.getCharge(
+      IPaymentGatewayProvider.STRIPE,
+      chargeId
+    );
+    const transferId = this.extractStripeId(
+      chargeResult.data?.transfer as string | { id?: string } | undefined
+    );
+    if (!transferId) return 0;
+
+    const reversed = await this.paymentGatewayService.getDisputeReversedAmount(
+      IPaymentGatewayProvider.STRIPE,
+      transferId,
+      disputeId
+    );
+    if (!reversed.success) {
+      throw new Error(`Could not read transfer reversals for dispute ${disputeId}`);
+    }
+    return reversed.data ?? 0;
+  }
+
   async handleDisputeWon(
     disputeId: string,
     disputeData: IStripeDisputeWebhookData
   ): IPromiseReturnedData<void> {
     try {
+      return await this.closeDisputeInPmFavour(disputeId, disputeData, 'won');
+    } catch (error: any) {
+      this.log.error('Error handling dispute won', { disputeId, error });
+      throw error;
+    }
+  }
+
+  /**
+   * An inquiry (warning) closed without escalating to a chargeback. The funds
+   * reversed from the PM when it opened are returned, as for a won dispute.
+   */
+  async handleDisputeWarningClosed(
+    disputeId: string,
+    disputeData: IStripeDisputeWebhookData
+  ): IPromiseReturnedData<void> {
+    try {
+      return await this.closeDisputeInPmFavour(disputeId, disputeData, 'closed');
+    } catch (error: any) {
+      this.log.error('Error handling dispute warning closed', { disputeId, error });
+      throw error;
+    }
+  }
+
+  /** Keeps dispute.status in sync while a dispute is still in progress (charge.dispute.updated). */
+  async handleDisputeUpdated(
+    disputeId: string,
+    disputeData: IStripeDisputeWebhookData
+  ): IPromiseReturnedData<void> {
+    try {
+      const mappedStatus = disputeData.status
+        ? STRIPE_DISPUTE_STATUS_MAP[disputeData.status]
+        : undefined;
+      if (!mappedStatus) {
+        // won / lost / warning_closed are handled by charge.dispute.closed
+        return { success: true, data: undefined, message: 'Dispute status not tracked here' };
+      }
+
       const result = await this.findPaymentByDispute(disputeData, disputeId);
       if (!result) {
         return {
@@ -1181,46 +1441,122 @@ export class PaymentWebhookService {
           message: 'No charge ID or payment record not found',
         };
       }
-      const { payment, chargeId, amount, currency } = result;
+      const { payment } = result;
 
-      if (payment.dispute?.status === 'won') {
-        this.log.info('Dispute already marked won — skipping duplicate event', { disputeId });
-        return { success: true, data: undefined, message: 'Dispute already won' };
+      const currentStatus = payment.dispute?.status;
+      if (currentStatus && ['closed', 'lost', 'won'].includes(currentStatus)) {
+        this.log.info('Dispute already resolved — ignoring update', { disputeId, currentStatus });
+        return { success: true, data: undefined, message: 'Dispute already resolved' };
+      }
+      if (currentStatus === mappedStatus) {
+        return { success: true, data: undefined, message: 'Dispute status unchanged' };
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid: payment.cuid });
-      if (!paymentProcessor?.accountId) {
-        this.log.warn('Payment processor not found for won dispute', {
-          cuid: payment.cuid,
-          disputeId,
-        });
-        return { success: false, data: undefined, message: 'Payment processor not found' };
+      await this.paymentDAO.update(
+        { _id: payment._id, cuid: payment.cuid },
+        {
+          $set: {
+            'dispute.status': mappedStatus,
+            ...(!payment.dispute?.disputeId && { 'dispute.disputeId': disputeId }),
+          },
+        }
+      );
+
+      this.log.info('Dispute status updated', {
+        disputeId,
+        pytuid: payment.pytuid,
+        from: currentStatus,
+        to: mappedStatus,
+      });
+      return { success: true, data: undefined, message: 'Dispute status updated' };
+    } catch (error: any) {
+      this.log.error('Error handling dispute updated', { disputeId, error });
+      throw error;
+    }
+  }
+
+  private async closeDisputeInPmFavour(
+    disputeId: string,
+    disputeData: IStripeDisputeWebhookData,
+    resolution: 'won' | 'closed'
+  ): IPromiseReturnedData<void> {
+    const result = await this.findPaymentByDispute(disputeData, disputeId);
+    if (!result) {
+      return {
+        success: false,
+        data: undefined,
+        message: 'No charge ID or payment record not found',
+      };
+    }
+    const { payment, chargeId, amount, currency } = result;
+
+    if (payment.dispute?.status === resolution) {
+      this.log.info(`Dispute already marked ${resolution} — skipping duplicate event`, {
+        disputeId,
+      });
+      return { success: true, data: undefined, message: `Dispute already ${resolution}` };
+    }
+
+    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid: payment.cuid });
+    if (!paymentProcessor?.accountId) {
+      this.log.warn('Payment processor not found for resolved dispute', {
+        cuid: payment.cuid,
+        disputeId,
+        resolution,
+      });
+      return { success: false, data: undefined, message: 'Payment processor not found' };
+    }
+
+    // Return only what was actually pulled back from the PM for this dispute. If the
+    // reversal failed when the dispute opened, the PM kept the funds and is owed nothing.
+    const reversedAmount = await this.getDisputeReversedAmount(chargeId, disputeId);
+    if (reversedAmount > 0) {
+      const transfer = await this.paymentGatewayService.createTransfer(
+        IPaymentGatewayProvider.STRIPE,
+        {
+          amountInCents: reversedAmount,
+          currency,
+          destination: paymentProcessor.accountId,
+          metadata: {
+            disputeId,
+            reason: resolution === 'won' ? 'dispute_won' : 'dispute_warning_closed',
+            invoiceNumber: payment.invoiceNumber,
+          },
+          idempotencyKey: `dispute-won:${disputeId}`,
+        }
+      );
+      if (!transfer.success) {
+        // Throw so the webhook is released and Stripe redelivers it.
+        throw new Error(
+          `Re-transfer to PM failed for ${resolution} dispute ${disputeId}: ${transfer.message}`
+        );
       }
-
-      await this.paymentGatewayService.createTransfer(IPaymentGatewayProvider.STRIPE, {
-        amountInCents: amount,
-        currency,
-        destination: paymentProcessor.accountId,
-        metadata: { disputeId, reason: 'dispute_won', invoiceNumber: payment.invoiceNumber },
+    } else {
+      this.log.warn('Resolved dispute had no reversal to return — skipping re-transfer', {
+        disputeId,
+        chargeId,
+        resolution,
       });
+    }
 
-      const session = await this.paymentDAO.startSession();
-      await this.paymentDAO.withTransaction(session, async (txSession) => {
-        await this.paymentDAO.update(
-          { _id: payment._id, cuid: payment.cuid },
-          { $set: { 'dispute.status': 'won', 'dispute.resolvedAt': dayjs().toDate() } },
-          undefined,
-          txSession
-        );
+    const session = await this.paymentDAO.startSession();
+    await this.paymentDAO.withTransaction(session, async (txSession) => {
+      await this.paymentDAO.update(
+        { _id: payment._id, cuid: payment.cuid },
+        { $set: { 'dispute.status': resolution, 'dispute.resolvedAt': dayjs().toDate() } },
+        undefined,
+        txSession
+      );
 
-        await this.paymentProcessorDAO.update(
-          { cuid: payment.cuid, 'disputeStats.open': { $gt: 0 } },
-          { $inc: { 'disputeStats.open': -1 } },
-          undefined,
-          txSession
-        );
-      });
+      await this.paymentProcessorDAO.update(
+        { cuid: payment.cuid, 'disputeStats.open': { $gt: 0 } },
+        { $inc: { 'disputeStats.open': -1 } },
+        undefined,
+        txSession
+      );
+    });
 
+    if (resolution === 'won') {
       this.emitterService.emit(EventTypes.PAYMENT_DISPUTE_WON, {
         cuid: payment.cuid,
         pytuid: payment.pytuid,
@@ -1230,17 +1566,14 @@ export class PaymentWebhookService {
         amount,
         currency,
       });
-
-      this.log.info('Dispute won — PM re-transferred and notified', {
-        disputeId,
-        chargeId,
-        pytuid: payment.pytuid,
-      });
-      return { success: true, data: undefined, message: 'Dispute won handled' };
-    } catch (error: any) {
-      this.log.error('Error handling dispute won', { disputeId, error });
-      throw error;
     }
+
+    this.log.info(`Dispute ${resolution} — PM re-transferred`, {
+      disputeId,
+      chargeId,
+      pytuid: payment.pytuid,
+    });
+    return { success: true, data: undefined, message: `Dispute ${resolution} handled` };
   }
 
   async handleDisputeLost(
@@ -1258,20 +1591,32 @@ export class PaymentWebhookService {
       }
       const { payment, chargeId, amount, currency } = result;
 
+      if (payment.dispute?.status === 'lost') {
+        this.log.info('Dispute already marked lost — skipping duplicate event', { disputeId });
+        return { success: true, data: undefined, message: 'Dispute already lost' };
+      }
+
+      // The PM's share was reversed when the dispute opened. Only when that reversal
+      // failed is the platform out of pocket — then hold the PM's payouts.
+      const unrecoveredAmount = await this.getUnrecoveredDisputeAmount(chargeId, disputeId, amount);
+      const shouldBlockPayouts = unrecoveredAmount > 0;
+
       const session = await this.paymentDAO.startSession();
       await this.paymentDAO.withTransaction(session, async (txSession) => {
-        await this.paymentProcessorDAO.update(
-          { cuid: payment.cuid },
-          {
-            $set: {
-              payoutsBlocked: true,
-              payoutsBlockedReason: `Dispute ${disputeId} lost — funds debited from platform account`,
-              payoutsBlockedAt: dayjs().toDate(),
+        if (shouldBlockPayouts) {
+          await this.paymentProcessorDAO.update(
+            { cuid: payment.cuid },
+            {
+              $set: {
+                payoutsBlocked: true,
+                payoutsBlockedReason: `Dispute ${disputeId} lost — ${unrecoveredAmount} cents not recovered from connected account`,
+                payoutsBlockedAt: dayjs().toDate(),
+              },
             },
-          },
-          undefined,
-          txSession
-        );
+            undefined,
+            txSession
+          );
+        }
 
         await this.paymentProcessorDAO.update(
           { cuid: payment.cuid, 'disputeStats.open': { $gt: 0 } },
@@ -1298,15 +1643,132 @@ export class PaymentWebhookService {
         currency,
       });
 
-      this.log.info('Dispute lost — payouts blocked, PM notified', {
+      this.log.info('Dispute lost — PM notified', {
         disputeId,
         chargeId,
         pytuid: payment.pytuid,
+        payoutsBlocked: shouldBlockPayouts,
+        unrecoveredAmount,
       });
       return { success: true, data: undefined, message: 'Dispute lost handled' };
     } catch (error: any) {
       this.log.error('Error handling dispute lost', { disputeId, error });
       throw error;
+    }
+  }
+
+  /**
+   * Disputed cents that were NOT pulled back from the PM's connected account.
+   * Charges without a transfer never paid the PM, so nothing is owed back.
+   * If the reversal lookup fails, the whole amount is treated as unrecovered.
+   */
+  private async getUnrecoveredDisputeAmount(
+    chargeId: string,
+    disputeId: string,
+    disputedAmount: number
+  ): Promise<number> {
+    try {
+      const chargeResult = await this.paymentGatewayService.getCharge(
+        IPaymentGatewayProvider.STRIPE,
+        chargeId
+      );
+      if (!chargeResult.success) return disputedAmount;
+      const transferId = this.extractStripeId(
+        chargeResult.data?.transfer as string | { id?: string } | undefined
+      );
+      if (!transferId) return 0;
+
+      const reversed = await this.paymentGatewayService.getDisputeReversedAmount(
+        IPaymentGatewayProvider.STRIPE,
+        transferId,
+        disputeId
+      );
+      if (!reversed.success) return disputedAmount;
+      return Math.max(disputedAmount - (reversed.data ?? 0), 0);
+    } catch (err) {
+      this.log.warn({ err, disputeId }, 'Could not verify dispute reversal — treating as failed');
+      return disputedAmount;
+    }
+  }
+
+  /** Charge details for a tenant charge id — a PaymentIntent, or a legacy invoice. */
+  private async fetchInvoicePaymentDetails(chargeId: string): Promise<{
+    chargeId?: string;
+    receiptUrl?: string;
+    paymentMethodType?: string;
+    lastPaymentError?: { message?: string; code?: string };
+  }> {
+    const result = await this.paymentGatewayService.getChargeDetails(
+      IPaymentGatewayProvider.STRIPE,
+      chargeId
+    );
+    return result.success && result.data ? result.data : {};
+  }
+
+  /**
+   * Returns why an invoice.payment_failed event must not touch this record, or
+   * null when it should be processed. Late or out-of-order failures (record already
+   * settled, or the invoice was replaced e.g. by a card retry) are ignored so they
+   * cannot flip PAID → FAILED or trigger a second card charge.
+   */
+  private getFailedInvoiceIgnoreReason(
+    payment: IPaymentDocument,
+    invoiceId: string
+  ): string | null {
+    if (SETTLED_PAYMENT_STATUSES.has(payment.status)) {
+      return `Payment already ${payment.status}`;
+    }
+
+    const split = payment.splitInvoices?.find((si) => si.invoiceId === invoiceId);
+    const isCurrentInvoice = payment.gatewayPaymentId === invoiceId || !!split;
+    if (!isCurrentInvoice) {
+      return 'Invoice is no longer the current invoice for this payment';
+    }
+    if (split?.status === 'paid') {
+      return 'Split invoice already paid';
+    }
+    return null;
+  }
+
+  private async getInvoiceFailureDetails(
+    invoiceId: string,
+    invoiceData: IStripeInvoiceWebhookData
+  ): Promise<{ paymentMethodType?: string; stripeFailureMessage?: string }> {
+    let paymentMethodType: string | undefined;
+    if (invoiceData.default_payment_method) {
+      try {
+        const pmResult = await this.paymentGatewayService.retrievePaymentMethod(
+          IPaymentGatewayProvider.STRIPE,
+          invoiceData.default_payment_method
+        );
+        paymentMethodType = pmResult.success ? pmResult.data?.type : undefined;
+      } catch (err) {
+        this.log.warn({ err, invoiceId }, 'Could not retrieve payment method type');
+      }
+    }
+
+    let stripeFailureMessage: string | undefined;
+    try {
+      const details = await this.fetchInvoicePaymentDetails(invoiceId);
+      stripeFailureMessage = details.lastPaymentError?.message;
+    } catch (err) {
+      this.log.warn({ err, invoiceId }, 'Could not retrieve invoice failure details');
+    }
+
+    return { paymentMethodType, stripeFailureMessage };
+  }
+
+  /** Payments reference the tenant Profile; notifications want the User _id. */
+  private async resolveTenantUserId(payment: IPaymentDocument): Promise<string | undefined> {
+    if (!payment.tenant) return undefined;
+    try {
+      const tenantProfile = await this.profileDAO.findFirst({
+        _id: new Types.ObjectId(payment.tenant.toString()),
+      });
+      return tenantProfile?.user?.toString();
+    } catch (err) {
+      this.log.warn({ err, pytuid: payment.pytuid }, 'Could not resolve tenant user ID');
+      return undefined;
     }
   }
 
@@ -1348,6 +1810,30 @@ export class PaymentWebhookService {
   }
 
   /**
+   * Fields that remove the tenant-paid bank fee from a record once it is paid by card. For a
+   * split retry only that split's fee line (its application fee) is removed.
+   */
+  private withoutTenantFee(
+    payment: IPaymentDocument,
+    splitFee?: number
+  ): { tenantFee: number; lineItems: { description: string; amountInCents: number }[] } {
+    const lineItems = (payment.lineItems ?? []).map(({ description, amountInCents }) => ({
+      description,
+      amountInCents,
+    }));
+    let removed = 0;
+    for (let i = lineItems.length - 1; i >= 0; i--) {
+      const li = lineItems[i];
+      if (li.description !== TENANT_PROCESSING_FEE_LINE) continue;
+      if (splitFee !== undefined && li.amountInCents !== splitFee) continue;
+      removed += li.amountInCents;
+      lineItems.splice(i, 1);
+      if (splitFee !== undefined) break;
+    }
+    return { tenantFee: Math.max(0, (payment.tenantFee ?? 0) - removed), lineItems };
+  }
+
+  /**
    * Reconcile processingFee, applicationFee, and platformRevenue on a payment
    * record based on the actual payment method used. The original values may have
    * been estimated for ACSS but the actual charge went through on a card.
@@ -1378,10 +1864,10 @@ export class PaymentWebhookService {
         // Card payment — use plan's card transaction fee rate
         const subscription = await this.subscriptionDAO.findFirst({ cuid });
         if (subscription?.planName) {
-          const cardTxFeePercent = this.subscriptionPlanConfig.getTransactionFeePercent(
-            subscription.planName
+          actualApplicationFee = FinancialCalculator.percentOf(
+            payment.baseAmount,
+            this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
           );
-          actualApplicationFee = Math.round(payment.baseAmount * (cardTxFeePercent / 100));
         }
       } else if (isAcss) {
         // ACSS payment — use ACH application fee rate
@@ -1448,16 +1934,35 @@ export class PaymentWebhookService {
       !payment.vendorId &&
       payment.maintenanceRequestUid
     ) {
-      await this.invoiceDAO.update(
-        { mruid: payment.maintenanceRequestUid, cuid: payment.cuid, isDeleted: false },
+      // A request can have several invoices (rejected/resubmitted) — the tenant
+      // charge belongs to the newest approved one.
+      const approvedInvoice = await this.invoiceDAO.findFirst(
         {
-          $set: {
-            tenantPaymentStatus: TenantPaymentStatus.PAID,
-            ...(chargeId && { stripeChargeId: chargeId }),
-            ...(receiptUrl && { stripeReceiptUrl: receiptUrl }),
-          },
-        }
+          mruid: payment.maintenanceRequestUid,
+          cuid: payment.cuid,
+          status: InvoiceStatus.APPROVED,
+          isDeleted: false,
+        },
+        { sort: { createdAt: -1 } }
       );
+
+      if (approvedInvoice) {
+        await this.invoiceDAO.update(
+          { _id: approvedInvoice._id, cuid: payment.cuid },
+          {
+            $set: {
+              tenantPaymentStatus: TenantPaymentStatus.PAID,
+              ...(chargeId && { stripeChargeId: chargeId }),
+              ...(receiptUrl && { stripeReceiptUrl: receiptUrl }),
+            },
+          }
+        );
+      } else {
+        this.log.warn('No approved invoice found for paid maintenance charge', {
+          pytuid: payment.pytuid,
+          mruid: payment.maintenanceRequestUid,
+        });
+      }
 
       this.emitterService.emit(EventTypes.MAINTENANCE_CHARGE_PAID, {
         cuid: payment.cuid,
@@ -1535,7 +2040,24 @@ export class PaymentWebhookService {
       };
     }
 
-    await this.profileDAO.update({ user: new Types.ObjectId(tenantId) }, { $set: profileUpdate });
+    // checkout.session.completed and setup_intent.succeeded both deliver the same
+    // PAD mandate. Only the first write for a mandate matches this filter, so the
+    // confirmation notice is sent once.
+    const isPadMandate = pmType === 'acss_debit' && !!mandateId;
+    const profileFilter = {
+      user: new Types.ObjectId(tenantId),
+      ...(isPadMandate && {
+        [`tenantInfo.padMandateDetails.${pmAccountId}.mandateId`]: { $ne: mandateId },
+      }),
+    };
+    const updatedProfile = await this.profileDAO.update(profileFilter, { $set: profileUpdate });
+    if (isPadMandate && !updatedProfile) {
+      this.log.info(
+        { tenantId, cuid, mandateId, pmAccountId, sourceType },
+        'PAD mandate already saved — skipping duplicate setup notification'
+      );
+      return;
+    }
 
     try {
       const tenantProfile = await this.profileDAO.findFirst(
@@ -1573,7 +2095,7 @@ export class PaymentWebhookService {
     });
 
     // Emit PAD mandate confirmed event for Rule H1 confirmation notification
-    if (pmType === 'acss_debit' && mandateId) {
+    if (isPadMandate && mandateId) {
       this.emitterService.emit(EventTypes.PAD_MANDATE_CONFIRMED, {
         tenantId,
         cuid,
@@ -1601,8 +2123,11 @@ export class PaymentWebhookService {
         return { success: false, data: undefined, message: 'PaymentProcessor record not found' };
       }
 
-      this.log.info('Vendor payout successfully deposited to bank', {
+      const ownerType = paymentProcessor.ownerType ?? 'client';
+      const method = payoutData.method === 'instant' ? 'instant' : 'standard';
+      this.log.info(`${ownerType} payout successfully deposited to bank`, {
         payoutId,
+        method,
         cuid: paymentProcessor.cuid,
         accountId: connectedAccountId,
         amountInCents: payoutData.amount,
@@ -1612,6 +2137,8 @@ export class PaymentWebhookService {
       this.emitterService.emit(EventTypes.PAYOUT_PAID, {
         cuid: paymentProcessor.cuid,
         payoutId,
+        method,
+        ownerType,
         accountId: connectedAccountId,
         amountInCents: payoutData.amount,
         currency: payoutData.currency,
@@ -1643,8 +2170,11 @@ export class PaymentWebhookService {
         return { success: false, data: undefined, message: 'PaymentProcessor record not found' };
       }
 
-      this.log.warn('Vendor payout failed', {
+      const ownerType = paymentProcessor.ownerType ?? 'client';
+      const method = payoutData.method === 'instant' ? 'instant' : 'standard';
+      this.log.warn(`${ownerType} payout failed`, {
         payoutId,
+        method,
         cuid: paymentProcessor.cuid,
         failureCode: payoutData.failure_code,
         failureReason: payoutData.failure_reason,
@@ -1665,9 +2195,15 @@ export class PaymentWebhookService {
         );
       }
 
+      if (method === 'instant') {
+        await this.refundInstantPayoutFee(payoutId, payoutData);
+      }
+
       this.emitterService.emit(EventTypes.PAYOUT_FAILED, {
         cuid: paymentProcessor.cuid,
         payoutId,
+        method,
+        ownerType,
         accountId: connectedAccountId,
         amountInCents: payoutData.amount,
         currency: payoutData.currency,
@@ -1679,6 +2215,34 @@ export class PaymentWebhookService {
     } catch (error: any) {
       this.log.error('Error handling payout failed', { payoutId, error });
       throw error;
+    }
+  }
+
+  /**
+   * The landlord didn't receive a failed instant payout, so they shouldn't pay its fee.
+   * Best-effort: if Stripe already refunded the fee the call fails harmlessly and is logged.
+   */
+  private async refundInstantPayoutFee(
+    payoutId: string,
+    payoutData: IStripePayoutWebhookData
+  ): Promise<void> {
+    const feeId =
+      typeof payoutData.application_fee === 'string'
+        ? payoutData.application_fee
+        : payoutData.application_fee?.id;
+    if (!feeId) return;
+
+    const result = await this.paymentGatewayService.refundApplicationFee(
+      IPaymentGatewayProvider.STRIPE,
+      feeId,
+      `instant-payout-fee-refund:${payoutId}`
+    );
+    if (!result.success) {
+      this.log.warn('Could not refund fee on failed instant payout', {
+        payoutId,
+        feeId,
+        message: result.message,
+      });
     }
   }
 

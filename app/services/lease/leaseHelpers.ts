@@ -1,14 +1,17 @@
 import dayjs from 'dayjs';
 import { Types } from 'mongoose';
 import { t } from '@shared/languages';
+import type { PdfQueue } from '@queues/index';
 import { envVariables } from '@shared/config';
+import type { QueueFactory } from '@services/queue';
+import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { IUserRole } from '@shared/constants/roles.constants';
 import { IClientDocument } from '@interfaces/client.interface';
-import { computeLeaseMonthlyFees, proRateLastMonth, proRateAmount } from '@utils/financial.utils';
-export { proRateAmount as calculateProRatedAmount } from '@utils/financial.utils';
-export { computeLeaseMonthlyFees } from '@utils/financial.utils';
+import type { PdfJobData } from '@interfaces/pdfGenerator.interface';
+import { storedCalendarDay, localCalendarDay } from '@utils/timezone.utils';
 import { ISuccessReturnData, IRequestContext } from '@interfaces/utils.interface';
+import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
 import { PaymentRecordStatus, IPaymentDocument } from '@interfaces/payments.interface';
 import { PropertyUnitDAO, PropertyDAO, ProfileDAO, ClientDAO, LeaseDAO } from '@dao/index';
 import {
@@ -24,19 +27,36 @@ import {
   ForbiddenError,
 } from '@shared/customErrors';
 import {
+  PROPERTY_LEASING_BLOCK_MESSAGE_KEYS,
+  getPropertyLeasingBlock,
+  LeasingCheckFields,
+} from '@utils/propertyLeasing';
+import {
+  buildAnnualRentLineItems,
+  latestAnnualDueDate,
+  annualRentDueDate,
+  isAnnualLease,
+} from '@services/payments/annualRent';
+import {
+  LeaseTerminationReasonCode,
   ILeaseESignatureStatusEnum,
+  LeaseDocumentType,
+  ILeaseSignature,
   ILeaseDocument,
   ILeaseFormData,
+  IManualSigner,
   LeaseStatus,
+  ILeaseFees,
+  LeaseType,
 } from '@interfaces/lease.interface';
 import {
   SIGNATURE_INVALIDATING_LEASE_FIELDS,
   EDITABLE_FIELDS_BY_LEASE_STATUS,
   HIGH_IMPACT_LEASE_FIELDS,
   PROPERTY_APPROVAL_ROLES,
-  IMMUTABLE_LEASE_FIELDS,
   convertUserRoleToEnum,
   createSafeMongoUpdate,
+  determineTemplateType,
   PROPERTY_STAFF_ROLES,
   calcDaysRemaining,
   calcLeaseProgress,
@@ -45,19 +65,19 @@ import {
   MoneyUtils,
 } from '@utils/index';
 
-export const validateImmutableFields = (updateData: Partial<ILeaseFormData>): void => {
-  const updateFields = Object.keys(updateData);
-  const immutableFieldsAttempted = updateFields.filter((field) =>
-    IMMUTABLE_LEASE_FIELDS.includes(field)
+export const rejectRestrictedFields = (
+  updateData: object,
+  restrictedFields: string[],
+  messageKey: string
+): void => {
+  const attemptedFields = Object.keys(updateData).filter((field) =>
+    restrictedFields.includes(field)
   );
-
-  if (immutableFieldsAttempted.length > 0) {
+  if (attemptedFields.length > 0) {
     throw new ValidationRequestError({
-      message: 'Cannot modify immutable fields',
+      message: t(messageKey),
       errorInfo: {
-        fields: immutableFieldsAttempted.map(
-          (f) => `Field '${f}' cannot be modified after creation`
-        ),
+        fields: attemptedFields.map((field) => t('lease.errors.fieldNotEditable', { field })),
       },
     });
   }
@@ -165,65 +185,188 @@ export const validateLeaseReadyForActivation = (lease: ILeaseDocument): void => 
 };
 
 /**
- * Validate lease termination date with comprehensive business rules
+ * Rules for how often rent is billed, applied to incoming fees (already in cents) on create,
+ * update and renewal. `current` is the stored lease's fees on an update.
+ * - Annual leases need annualRentAmount; rentAmount is set to annual / 12 so every monthly view
+ *   (reports, dashboards, unit rent) keeps working.
+ * - Annual leases only allow a fixed late fee (a percentage of a year's rent is out of scale).
+ * - How often rent is billed can't change once the lease is active.
+ * Throws a ValidationRequestError keyed by form field. Mutates `fees`.
  */
+export const applyRentFrequencyRules = (
+  fees: Partial<ILeaseFees>,
+  current?: { fees?: Partial<ILeaseFees>; status?: LeaseStatus }
+): void => {
+  const frequency = fees.paymentFrequency ?? current?.fees?.paymentFrequency ?? 'monthly';
+  const errors: Record<string, string[]> = {};
+
+  if (
+    current?.status === LeaseStatus.ACTIVE &&
+    fees.paymentFrequency &&
+    fees.paymentFrequency !== (current.fees?.paymentFrequency ?? 'monthly')
+  ) {
+    errors['fees.paymentFrequency'] = [t('lease.errors.rentFrequencyLocked')];
+  }
+
+  if (frequency !== 'annual') {
+    // A monthly lease has no annual rent; forms may send 0, which must not be stored
+    delete fees.annualRentAmount;
+  } else {
+    const annualRentAmount = fees.annualRentAmount ?? current?.fees?.annualRentAmount;
+    if (!annualRentAmount || annualRentAmount <= 0) {
+      errors['fees.annualRentAmount'] = [t('lease.errors.annualRentRequired')];
+    } else {
+      fees.rentAmount = FinancialCalculator.annualToMonthly(annualRentAmount);
+    }
+
+    const lateFeeType = fees.lateFeeType ?? current?.fees?.lateFeeType;
+    if (lateFeeType === 'percentage') {
+      errors['fees.lateFeeType'] = [t('lease.errors.annualLateFeeMustBeFixed')];
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    throw new ValidationRequestError({
+      message: t('lease.errors.validationFailed'),
+      errorInfo: errors,
+    });
+  }
+};
+
+/**
+ * The address to check market rules against for an existing lease: the property's own address
+ * record, which has a country field. The lease only keeps the address as text, which may not
+ * name the country (e.g. "123 Victoria Island, Lagos"). Falls back to that text if the
+ * property can't be found.
+ */
+export const getLeaseMarketAddress = async (
+  propertyDAO: PropertyDAO,
+  lease: Pick<ILeaseDocument, 'property' | 'cuid'>
+): Promise<Parameters<typeof allowsAnnualRent>[0]> => {
+  const propertyRef = (lease.property as any)?.id;
+  // Already loaded (populated): use its address directly
+  if (propertyRef?.address) return propertyRef.address;
+  const propertyId = propertyRef?._id ?? propertyRef;
+  if (propertyId && Types.ObjectId.isValid(String(propertyId))) {
+    const property = await propertyDAO.findFirst(
+      { _id: new Types.ObjectId(String(propertyId)), cuid: lease.cuid },
+      { select: 'address' }
+    );
+    if (property?.address) return property.address as any;
+  }
+  return lease.property?.address as any;
+};
+
+/**
+ * Rent can only be switched to yearly where that's the norm (MARKET_RULES). Leases already
+ * paid yearly keep working wherever they are.
+ */
+export const assertAnnualRentAvailable = (
+  paymentFrequency: string | undefined,
+  propertyAddress: Parameters<typeof allowsAnnualRent>[0],
+  previousFrequency?: string
+): void => {
+  if (paymentFrequency !== 'annual' || previousFrequency === 'annual') return;
+  if (allowsAnnualRent(propertyAddress)) return;
+  throw new ValidationRequestError({
+    message: t('lease.errors.validationFailed'),
+    errorInfo: { 'fees.paymentFrequency': [t('lease.errors.annualRentNotAvailable')] },
+  });
+};
+
+/**
+ * A lease paid yearly is fixed-term and runs at least 12 months: it may end no earlier than the
+ * day before its first anniversary (a Feb 29 start counts Feb 28 as the anniversary). The lease
+ * form applies the same rule. Throws a ValidationRequestError keyed by form field.
+ */
+export const validateAnnualLeaseTerm = (lease: {
+  paymentFrequency?: string;
+  type?: string;
+  startDate?: Date | string;
+  endDate?: Date | string;
+}): void => {
+  if (lease.paymentFrequency !== 'annual') return;
+  const errors: Record<string, string[]> = {};
+
+  if (lease.type === LeaseType.MONTH_TO_MONTH) {
+    errors.type = [t('lease.errors.annualRequiresFixedTerm')];
+  }
+
+  if (lease.startDate && lease.endDate) {
+    const start = storedCalendarDay(lease.startDate);
+    const year = start.getUTCFullYear() + 1;
+    const month = start.getUTCMonth();
+    const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const anniversary = Math.min(start.getUTCDate(), daysInMonth);
+    const earliestEnd = new Date(Date.UTC(year, month, anniversary - 1));
+    if (storedCalendarDay(lease.endDate) < earliestEnd) {
+      errors['duration.endDate'] = [t('lease.errors.annualMinimumTerm')];
+    }
+  }
+
+  if (Object.keys(errors).length > 0) {
+    throw new ValidationRequestError({
+      message: t('lease.errors.validationFailed'),
+      errorInfo: errors,
+    });
+  }
+};
+
+/**
+ * Validate lease termination date with comprehensive business rules.
+ * Exemptions are keyed on the structured reasonCode, never the free-text reason.
+ */
+// Matches the lease model default; also the renewal window and the termination notice period
+const DEFAULT_NOTICE_PERIOD_DAYS = 30;
+
 export const validateLeaseTermination = (
   lease: ILeaseDocument,
   terminationDate: Date,
-  terminationReason: string
+  reasonCode?: string,
+  timeZone = 'UTC'
 ): { warnings: string[] } => {
   const errors: Record<string, string[]> = {};
   const warnings: string[] = [];
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const leaseStartDate = new Date(lease.duration.startDate);
-  leaseStartDate.setHours(0, 0, 0, 0);
-
-  const leaseEndDate = new Date(lease.duration.endDate);
-  leaseEndDate.setHours(0, 0, 0, 0);
-
-  const termDate = new Date(terminationDate);
-  termDate.setHours(0, 0, 0, 0);
+  // Every failing rule is reported, not just the last one
+  const addTerminationDateError = (message: string) => {
+    errors.terminationDate = [...(errors.terminationDate ?? []), message];
+  };
+  // Calendar days, all as UTC midnight: "today" is the account's, the rest are stored dates
+  const today = localCalendarDay(new Date(), timeZone);
+  const leaseStartDate = storedCalendarDay(lease.duration.startDate);
+  const leaseEndDate = storedCalendarDay(lease.duration.endDate);
+  const termDate = storedCalendarDay(terminationDate);
 
   // Rule 1: No past dates
   if (termDate < today) {
-    errors.terminationDate = [
-      'Termination date cannot be in the past. Please select today or a future date.',
-    ];
+    addTerminationDateError(
+      'Termination date cannot be in the past. Please select today or a future date.'
+    );
   }
 
   // Rule 2: Must be within lease timeline
   if (termDate < leaseStartDate) {
-    errors.terminationDate = ['Termination date cannot be before lease start date'];
+    addTerminationDateError('Termination date cannot be before lease start date');
   }
 
   if (termDate > leaseEndDate) {
-    errors.terminationDate = [
-      'Termination date cannot be after lease end date. The lease will expire naturally on that date.',
-    ];
+    addTerminationDateError(
+      'Termination date cannot be after lease end date. The lease will expire naturally on that date.'
+    );
   }
 
-  // Rule 3: Notice period requirement (with exceptions)
-  const reasonsAllowingImmediateTermination = [
-    'lease_violation',
-    'non_payment',
-    'property_sale',
-    'emergency',
-    'mutual_agreement',
-  ];
-
-  const requiresNotice = !reasonsAllowingImmediateTermination.includes(terminationReason);
-  const noticePeriodDays = lease.renewalOptions?.noticePeriodDays || 30;
+  // Rule 3: notice period, waived for every specific reason except 'other'
+  const requiresNotice = !reasonCode || reasonCode === LeaseTerminationReasonCode.OTHER;
+  const noticePeriodDays = lease.renewalOptions?.noticePeriodDays || DEFAULT_NOTICE_PERIOD_DAYS;
 
   if (requiresNotice) {
     const minimumTerminationDate = new Date(today);
-    minimumTerminationDate.setDate(today.getDate() + noticePeriodDays);
+    minimumTerminationDate.setUTCDate(today.getUTCDate() + noticePeriodDays);
 
     if (termDate < minimumTerminationDate) {
-      errors.terminationDate = [
-        `Minimum ${noticePeriodDays}-day notice required for this termination reason. Earliest allowed date: ${minimumTerminationDate.toLocaleDateString()}`,
-      ];
+      addTerminationDateError(
+        `Minimum ${noticePeriodDays}-day notice required for this termination reason. Earliest allowed date: ${minimumTerminationDate.toLocaleDateString(undefined, { timeZone: 'UTC' })}`
+      );
     }
   }
 
@@ -232,24 +375,28 @@ export const validateLeaseTermination = (
     (termDate.getTime() - leaseStartDate.getTime()) / (1000 * 60 * 60 * 24)
   );
 
-  if (daysSinceStart < 30 && terminationReason !== 'lease_violation') {
-    errors.terminationDate = [
-      `Lease must be active for at least 30 days before termination (currently ${daysSinceStart} days). Exception: lease violations.`,
-    ];
+  if (daysSinceStart < 30 && reasonCode !== LeaseTerminationReasonCode.LEASE_VIOLATION) {
+    addTerminationDateError(
+      `Lease must be active for at least 30 days before termination (currently ${daysSinceStart} days). Exception: lease violations.`
+    );
   }
 
   // Warning: Month-end alignment (not blocking)
-  const lastDayOfMonth = new Date(termDate.getFullYear(), termDate.getMonth() + 1, 0).getDate();
-  const isEndOfMonth = termDate.getDate() === lastDayOfMonth;
+  const lastDayOfMonth = new Date(
+    Date.UTC(termDate.getUTCFullYear(), termDate.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  const isEndOfMonth = termDate.getUTCDate() === lastDayOfMonth;
 
   if (
     !isEndOfMonth &&
-    terminationReason !== 'lease_violation' &&
-    terminationReason !== 'emergency'
+    reasonCode !== LeaseTerminationReasonCode.LEASE_VIOLATION &&
+    reasonCode !== LeaseTerminationReasonCode.EMERGENCY
   ) {
-    const suggestedDate = new Date(termDate.getFullYear(), termDate.getMonth() + 1, 0);
+    const suggestedDate = new Date(
+      Date.UTC(termDate.getUTCFullYear(), termDate.getUTCMonth() + 1, 0)
+    );
     warnings.push(
-      `Termination mid-month may complicate rent prorating. Consider ${suggestedDate.toLocaleDateString()} (end of month) for cleaner accounting.`
+      `Termination mid-month may complicate rent prorating. Consider ${suggestedDate.toLocaleDateString(undefined, { timeZone: 'UTC' })} (end of month) for cleaner accounting.`
     );
   }
 
@@ -263,7 +410,7 @@ export const validateLeaseTermination = (
   return { warnings };
 };
 
-export const validateLeaseReadyForSignature = (lease: ILeaseDocument): void => {
+export const validateLeaseReadyForSignature = (lease: ILeaseDocument, timeZone = 'UTC'): void => {
   // Check lease status
   if (![LeaseStatus.READY_FOR_SIGNATURE].includes(lease.status)) {
     throw new ValidationRequestError({
@@ -281,12 +428,9 @@ export const validateLeaseReadyForSignature = (lease: ILeaseDocument): void => {
     });
   }
 
-  // Date guard 1: no backdated start dates
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const startDate = new Date(lease.duration.startDate);
-  startDate.setHours(0, 0, 0, 0);
+  // Date guard 1: no backdated start dates — compared as calendar days in the account's zone
+  const today = localCalendarDay(new Date(), timeZone);
+  const startDate = storedCalendarDay(lease.duration.startDate);
 
   if (startDate < today) {
     throw new ValidationRequestError({
@@ -296,7 +440,7 @@ export const validateLeaseReadyForSignature = (lease: ILeaseDocument): void => {
   }
 
   // Date guard 2: end date must leave a meaningful remaining term
-  const endDate = new Date(lease.duration.endDate);
+  const endDate = storedCalendarDay(lease.duration.endDate);
   const remainingDays = Math.floor((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
   if (remainingDays < LEASE_CONSTANTS.MINIMUM_ACTIVE_DURATION_DAYS) {
@@ -716,12 +860,13 @@ export const sanitizeUpdateData = (
 ): Partial<ILeaseFormData> => {
   const sanitized = { ...updateData };
 
-  // Handle property.unitId - convert empty string to undefined to explicitly unset it
+  // Handle property.unitId - convert empty string to undefined to explicitly unset it.
+  // Copies property so the caller's object isn't changed; callers apply createSafeMongoUpdate.
   if (sanitized.property?.unitId === '' || sanitized.property?.unitId === null) {
-    sanitized.property.unitId = undefined;
+    sanitized.property = { ...sanitized.property, unitId: undefined };
   }
 
-  return createSafeMongoUpdate(sanitized);
+  return sanitized;
 };
 
 /**
@@ -764,6 +909,9 @@ export const generatePendingChangesPreview = (
   const formattedChanges = { ...changes };
   if (formattedChanges.fees) {
     formattedChanges.fees = MoneyUtils.formatMoneyDisplay(formattedChanges.fees);
+  }
+  if (formattedChanges.petPolicy) {
+    formattedChanges.petPolicy = MoneyUtils.formatPetPolicyFees(formattedChanges.petPolicy);
   }
 
   const updatedFields = Object.keys(changes);
@@ -902,46 +1050,61 @@ export const calculateFinancialSummary = (
   payments: IPaymentDocument[] = []
 ): any => {
   const { baseRent, managementFee, petMonthlyFee, petDeposit, securityDeposit, totalMonthlyRent } =
-    computeLeaseMonthlyFees(lease);
+    FinancialCalculator.leaseMonthlyFees(lease);
   const currency = lease.fees.currency || 'USD';
   const startDate = new Date(lease.duration.startDate);
 
   // Pro-rate only the base rent; pet fee and management fee are added as flat/separate items below.
-  const proRated = proRateAmount(baseRent, startDate);
+  const proRated = FinancialCalculator.proRateFirstMonth(baseRent, startDate);
   const proRatedManagementFee =
-    managementFee > 0 ? proRateAmount(managementFee, startDate).amount : 0;
+    managementFee > 0 ? FinancialCalculator.proRateFirstMonth(managementFee, startDate).amount : 0;
 
   // First payment = pro-rated base rent + pro-rated management fee (if opted in)
   //               + pet monthly fee (flat, first month)
   // Deposits (security + pet) are invoiced separately for independent refund handling
-  const firstPaymentCents = proRated.amount + proRatedManagementFee + petMonthlyFee;
+  // Annual leases: the first payment is the whole first lease-year, as it is billed
+  const annual = isAnnualLease(lease);
+  const firstPaymentCents = annual
+    ? buildAnnualRentLineItems(lease, 0).reduce((sum, item) => sum + item.amountInCents, 0)
+    : proRated.amount + proRatedManagementFee + petMonthlyFee;
   const depositTotal = securityDeposit + petDeposit;
+  const annualRentAmount = annual ? lease.fees.annualRentAmount || 0 : undefined;
 
   const endDate = new Date(lease.duration.endDate);
-  const lastMonthProRated = proRateLastMonth(baseRent, endDate);
+  const lastMonthProRated = FinancialCalculator.proRateLastMonth(baseRent, endDate);
 
   const startMonth = startDate.toLocaleString('en-US', { month: 'short' });
 
   return {
-    rentAmount: MoneyUtils.formatCurrency(totalMonthlyRent, currency),
+    rentAmount: FinancialCalculator.formatCurrency(totalMonthlyRent, currency),
     rentAmountRaw: totalMonthlyRent,
     baseRentRaw: baseRent,
-    petFee: petMonthlyFee > 0 ? MoneyUtils.formatCurrency(petMonthlyFee, currency) : undefined,
+    petFee:
+      petMonthlyFee > 0 ? FinancialCalculator.formatCurrency(petMonthlyFee, currency) : undefined,
     petFeeRaw: petMonthlyFee,
-    petDeposit: petDeposit > 0 ? MoneyUtils.formatCurrency(petDeposit, currency) : undefined,
+    petDeposit:
+      petDeposit > 0 ? FinancialCalculator.formatCurrency(petDeposit, currency) : undefined,
     petDepositRaw: petDeposit,
     managementFee:
-      managementFee > 0 ? MoneyUtils.formatCurrency(managementFee, currency) : undefined,
+      managementFee > 0 ? FinancialCalculator.formatCurrency(managementFee, currency) : undefined,
     managementFeeRaw: managementFee,
-    securityDeposit: MoneyUtils.formatCurrency(securityDeposit, currency),
+    securityDeposit: FinancialCalculator.formatCurrency(securityDeposit, currency),
     securityDepositRaw: securityDeposit,
     currency,
+    paymentFrequency: lease.fees.paymentFrequency || 'monthly',
+    annualRentAmountRaw: annualRentAmount,
+    annualRentAmount:
+      annualRentAmount !== undefined
+        ? FinancialCalculator.formatCurrency(annualRentAmount, currency)
+        : undefined,
+    paymentInstructions: lease.fees.paymentInstructions,
     rentDueDay: lease.fees.rentDueDay,
     lateFeeAmount: lease.fees.lateFeeAmount,
     lateFeeDays: lease.fees.lateFeeDays,
     lateFeeType: lease.fees.lateFeeType,
     lateFeePercentage: lease.fees.lateFeePercentage,
     acceptedPaymentMethod: lease.fees.acceptedPaymentMethod,
+    processingFeePayer: lease.fees.processingFeePayer ?? 'landlord',
     totalExpected: payments.reduce((sum, p) => sum + (p.baseAmount || 0), 0),
     totalPaid: payments
       .filter((p) => p.status === PaymentRecordStatus.PAID)
@@ -956,29 +1119,34 @@ export const calculateFinancialSummary = (
         .filter((p) => p.status === PaymentRecordStatus.PAID && p.paidAt)
         .sort((a, b) => new Date(b.paidAt!).getTime() - new Date(a.paidAt!).getTime())[0]?.paidAt ||
       null,
-    nextPaymentDate: calculateNextPaymentDate(
-      lease.fees.rentDueDay,
-      startDate,
-      lease.duration.endDate ? new Date(lease.duration.endDate) : undefined,
-      lease.duration.terminationDate ? new Date(lease.duration.terminationDate) : undefined
-    ),
+    nextPaymentDate: annual
+      ? calculateNextAnnualPaymentDate(lease)
+      : calculateNextPaymentDate(
+          lease.fees.rentDueDay,
+          startDate,
+          lease.duration.endDate ? new Date(lease.duration.endDate) : undefined,
+          lease.duration.terminationDate ? new Date(lease.duration.terminationDate) : undefined
+        ),
     // First-payment breakdown (pro-rated base rent at move-in — pet fee and management fee separate)
     proRatedFirstMonthAmount: proRated.amount,
-    proRatedFirstMonthFormatted: MoneyUtils.formatCurrency(proRated.amount, currency),
+    proRatedFirstMonthFormatted: FinancialCalculator.formatCurrency(proRated.amount, currency),
     proRatedManagementFeeAmount: proRatedManagementFee,
     proRatedDays: proRated.daysCharged,
     proRatedDaysInMonth: proRated.daysInMonth,
     isFirstMonthFullMonth: proRated.isFullMonth,
     firstPaymentAmount: firstPaymentCents,
-    firstPaymentAmountFormatted: MoneyUtils.formatCurrency(firstPaymentCents, currency),
+    firstPaymentAmountFormatted: FinancialCalculator.formatCurrency(firstPaymentCents, currency),
     depositAmount: depositTotal,
     depositAmountFormatted:
-      depositTotal > 0 ? MoneyUtils.formatCurrency(depositTotal, currency) : undefined,
+      depositTotal > 0 ? FinancialCalculator.formatCurrency(depositTotal, currency) : undefined,
     firstPaymentDate: startDate,
     firstPaymentMonth: startMonth,
     // Last-month breakdown (pro-rated base rent based on lease end date)
     proRatedLastMonthAmount: lastMonthProRated.amount,
-    proRatedLastMonthFormatted: MoneyUtils.formatCurrency(lastMonthProRated.amount, currency),
+    proRatedLastMonthFormatted: FinancialCalculator.formatCurrency(
+      lastMonthProRated.amount,
+      currency
+    ),
     proRatedLastMonthDays: lastMonthProRated.daysCharged,
     proRatedLastMonthDaysInMonth: lastMonthProRated.daysInMonth,
     proRatedLastMonthDailyRate: lastMonthProRated.dailyRate,
@@ -993,6 +1161,15 @@ export const calculateFinancialSummary = (
  * - Otherwise: next occurrence of rentDueDay from today.
  * - Returns null if the next due date falls after the lease end (or termination) date.
  */
+/**
+ * The rent due date within the month of `monthDate`, clamped to the month's last day —
+ * dayjs().date(31) in April would otherwise roll into May 1.
+ */
+const dueDateInMonth = (monthDate: dayjs.Dayjs, rentDueDay: number): dayjs.Dayjs => {
+  const month = monthDate.startOf('month');
+  return month.date(Math.min(rentDueDay, month.daysInMonth()));
+};
+
 export const calculateNextPaymentDate = (
   rentDueDay: number,
   startDate: Date,
@@ -1011,14 +1188,35 @@ export const calculateNextPaymentDate = (
     return effectiveEnd && start.isAfter(effectiveEnd) ? null : startDate;
   }
 
-  const candidate = dayjs().date(rentDueDay).startOf('day');
-  const nextPayment = candidate.isAfter(today) ? candidate : candidate.add(1, 'month');
+  const thisMonthDueDate = dueDateInMonth(today, rentDueDay);
+  const nextPayment = thisMonthDueDate.isAfter(today)
+    ? thisMonthDueDate
+    : dueDateInMonth(today.add(1, 'month'), rentDueDay);
 
   if (effectiveEnd && nextPayment.isAfter(effectiveEnd)) return null;
   return nextPayment.toDate();
 };
 
-export type { LeaseMonthlyFees } from '@utils/financial.utils';
+/** Next rent date for an annual lease: the next start-date anniversary, within the lease term. */
+export const calculateNextAnnualPaymentDate = (
+  lease: Pick<ILeaseDocument, 'duration'>
+): Date | null => {
+  const today = dayjs().startOf('day');
+  const firstDueDate = annualRentDueDate(lease.duration.startDate, 0);
+
+  // Up to and including the start day the first payment is next (same as monthly leases);
+  // after that, the anniversary following the latest one
+  let nextPayment = firstDueDate;
+  const latestDueDate = latestAnnualDueDate(lease.duration.startDate, today);
+  if (firstDueDate.isBefore(today) && latestDueDate) {
+    const yearIndex = latestDueDate.year() - firstDueDate.year() + 1;
+    nextPayment = annualRentDueDate(lease.duration.startDate, yearIndex);
+  }
+
+  const leaseEnd = lease.duration.terminationDate ?? lease.duration.endDate;
+  if (leaseEnd && nextPayment.isAfter(dayjs(leaseEnd).endOf('day'))) return null;
+  return nextPayment.toDate();
+};
 
 /**
  * Get user permissions for a lease based on role
@@ -1076,12 +1274,24 @@ export const buildLeaseTimeline = (lease: ILeaseDocument): any => {
   };
 };
 
+const FULL_DOCUMENT_HISTORY_ROLES = [
+  IUserRole.SUPER_ADMIN,
+  IUserRole.ROOT_ADMIN,
+  IUserRole.ADMIN,
+  IUserRole.MANAGER,
+  IUserRole.STAFF,
+];
+
+/**
+ * Staff see every document version; everyone else (tenants) only the current, non-internal
+ * ones — the agreement, the signed copy and supporting documents.
+ */
 export const filterDocumentsByRole = (documents: any[], role: IUserRole): any[] => {
-  if (role === IUserRole.ADMIN || role === IUserRole.MANAGER || role === IUserRole.STAFF) {
+  if (FULL_DOCUMENT_HISTORY_ROLES.includes(role)) {
     return documents;
   }
 
-  return documents.filter((doc) => !doc.isInternal);
+  return documents.filter((doc) => !doc.isInternal && doc.status === 'active');
 };
 
 export const constructActivityFeed = (lease: ILeaseDocument): any[] => {
@@ -1179,6 +1389,21 @@ export const constructActivityFeed = (lease: ILeaseDocument): any[] => {
  *   expiry and flags indicating whether the lease is within the renewal window),
  *   or `null` if the metadata cannot be determined.
  */
+const petPolicyInMajorUnits = (petPolicy: ILeaseDocument['petPolicy']): Record<string, any> => {
+  if (!petPolicy) return {};
+  const plainPetPolicy =
+    typeof (petPolicy as any).toObject === 'function' ? (petPolicy as any).toObject() : petPolicy;
+  return {
+    ...plainPetPolicy,
+    ...(plainPetPolicy.deposit != null && {
+      deposit: FinancialCalculator.fromCents(plainPetPolicy.deposit),
+    }),
+    ...(plainPetPolicy.monthlyFee != null && {
+      monthlyFee: FinancialCalculator.fromCents(plainPetPolicy.monthlyFee),
+    }),
+  };
+};
+
 export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData = false) {
   // Validate that lease has a duration and endDate
   if (!lease.duration?.endDate) {
@@ -1198,7 +1423,7 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
 
   const daysUntilExpiry = calcDaysRemaining(endDate, today);
 
-  const renewalWindowDays = lease.renewalOptions?.noticePeriodDays || 60;
+  const renewalWindowDays = lease.renewalOptions?.noticePeriodDays || DEFAULT_NOTICE_PERIOD_DAYS;
   const isWithinWindow = daysUntilExpiry <= renewalWindowDays && daysUntilExpiry > 0;
 
   // Calculate renewal dates - start 1 day after current lease end
@@ -1210,14 +1435,14 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
   renewalEndDate.setMonth(renewalStartDate.getMonth() + renewalMonths);
 
   // Pre-calculate form initial values for renewal
+  // Public ids only (pid, unit puid); the manager and tenant uids are added by getRenewalFormData
   const renewalFormData = {
     property: {
-      id: lease.propertyInfo?.id?.toString() || '',
-      unitId: lease.propertyUnitInfo?.id?.toString() || '',
+      pid: lease.propertyInfo?.pid || '',
+      puid: lease.propertyUnitInfo?.puid || '',
       address: lease.propertyInfo?.address || '',
     },
     tenant: {
-      id: lease.tenantInfo?._id?.toString() || lease.tenantId?.toString() || '',
       fullname: lease.tenantInfo?.fullname || '',
     },
     duration: {
@@ -1225,32 +1450,40 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
       endDate: renewalEndDate.toISOString().split('T')[0],
       moveInDate: renewalStartDate.toISOString().split('T')[0],
     },
+    // Money fields are major units (e.g. dollars) — the renewal endpoint converts them back to cents
     fees: {
-      rentAmount: lease.fees?.rentAmount || 0,
+      rentAmount: FinancialCalculator.fromCents(lease.fees?.rentAmount || 0),
       currency: lease.fees?.currency || 'USD',
       rentDueDay: lease.fees?.rentDueDay || 1,
-      securityDeposit: lease.fees?.securityDeposit || 0,
-      lateFeeAmount: lease.fees?.lateFeeAmount || 0,
-      lateFeeDays: lease.fees?.lateFeeDays || 5,
+      securityDeposit: FinancialCalculator.fromCents(lease.fees?.securityDeposit || 0),
+      lateFeeAmount: FinancialCalculator.fromCents(lease.fees?.lateFeeAmount || 0),
+      lateFeeDays: lease.fees?.lateFeeDays || DEFAULT_LATE_FEE_GRACE_DAYS,
       lateFeeType: lease.fees?.lateFeeType || 'fixed',
       lateFeePercentage: lease.fees?.lateFeePercentage,
       acceptedPaymentMethod: Array.isArray(lease.fees?.acceptedPaymentMethod)
         ? lease.fees?.acceptedPaymentMethod?.[0]
         : lease.fees?.acceptedPaymentMethod || '',
+      // A renewal keeps how rent is paid unless the form changes it
+      paymentFrequency: lease.fees?.paymentFrequency || 'monthly',
+      ...(lease.fees?.paymentFrequency === 'annual' && {
+        annualRentAmount: FinancialCalculator.fromCents(lease.fees?.annualRentAmount || 0),
+      }),
+      paymentInstructions: lease.fees?.paymentInstructions || '',
+      processingFeePayer: lease.fees?.processingFeePayer || 'landlord',
     },
     type: lease.type,
     signingMethod: lease.signingMethod,
     renewalOptions: {
       autoRenew: lease.renewalOptions?.autoRenew || false,
       renewalTermMonths: lease.renewalOptions?.renewalTermMonths || 12,
-      noticePeriodDays: lease.renewalOptions?.noticePeriodDays || 30,
-      requireApproval: lease.renewalOptions?.requireApproval,
+      noticePeriodDays: lease.renewalOptions?.noticePeriodDays || DEFAULT_NOTICE_PERIOD_DAYS,
+      autoApproveRenewal: lease.renewalOptions?.autoApproveRenewal ?? false,
       daysBeforeExpiryToGenerateRenewal: lease.renewalOptions?.daysBeforeExpiryToGenerateRenewal,
       daysBeforeExpiryToAutoSendSignature:
         lease.renewalOptions?.daysBeforeExpiryToAutoSendSignature,
     },
     status: lease.status,
-    petPolicy: lease.petPolicy || {},
+    petPolicy: petPolicyInMajorUnits(lease.petPolicy),
     utilitiesIncluded: lease.utilitiesIncluded || [],
     legalTerms: lease.legalTerms || '',
     coTenants: lease.coTenants || [],
@@ -1281,13 +1514,127 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
   };
 }
 
+const findActiveLeaseDocument = (lease: ILeaseDocument, documentType: LeaseDocumentType) =>
+  lease.leaseDocuments?.find((doc) => doc.documentType === documentType && doc.status === 'active');
+
 /**
- * Returns the active lease agreement PDF document item, if one exists.
+ * Returns the active (unsigned) lease agreement PDF — the document sent out for e-signature.
+ */
+export const findActiveLeaseAgreement = (lease: ILeaseDocument) =>
+  findActiveLeaseDocument(lease, 'lease_agreement');
+
+/**
+ * Returns the lease's contract PDF: the executed copy once one is stored, else the agreement.
  */
 export const findActiveLeasePDF = (lease: ILeaseDocument) =>
-  lease.leaseDocuments?.find(
-    (doc) => doc.documentType === 'lease_agreement' && doc.status === 'active'
+  findActiveLeaseDocument(lease, 'signed_lease') || findActiveLeaseAgreement(lease);
+
+/** A populated ref (document) or a raw ObjectId/string, as a string id */
+export const getRefIdString = (ref: unknown): string => {
+  const maybeDoc = ref as { _id?: unknown } | null;
+  return String(maybeDoc && typeof maybeDoc === 'object' && maybeDoc._id ? maybeDoc._id : ref);
+};
+
+export const buildSignedLeaseFilename = (leaseNumber: string, suffix: string) =>
+  `signed_${leaseNumber}_${suffix}.pdf`;
+
+/**
+ * Lease signatures for signers recorded by hand. Only the tenant and the recording manager
+ * have accounts on the lease; co-tenants and external landlords are identified by name/email.
+ * A tenant signature is added when none is listed — an active lease requires one.
+ */
+export const buildManualSignatures = (
+  lease: Pick<ILeaseDocument, 'tenantId'>,
+  signedBy: IManualSigner[],
+  recordedByUserId: string,
+  signedAt: Date
+): ILeaseSignature[] => {
+  const tenantUserId = new Types.ObjectId(getRefIdString(lease.tenantId));
+  const resolveUserId = (role: string): Types.ObjectId | undefined => {
+    if (role === 'tenant') return tenantUserId;
+    if (role === 'property_manager') return new Types.ObjectId(recordedByUserId);
+    return undefined;
+  };
+
+  const signatures: ILeaseSignature[] = signedBy.map((signer) => {
+    const signerInfo = { name: signer.name, email: signer.email };
+    return {
+      signatureMethod: 'manual',
+      userId: resolveUserId(signer.role),
+      role: signer.role,
+      signedAt,
+      signerInfo,
+      coTenantInfo: signer.role === 'co_tenant' ? signerInfo : undefined,
+      landlordInfo: signer.role === 'landlord' ? signerInfo : undefined,
+    } as ILeaseSignature;
+  });
+
+  if (!signedBy.some((signer) => signer.role === 'tenant')) {
+    signatures.unshift({
+      signatureMethod: 'manual',
+      userId: tenantUserId,
+      role: 'tenant',
+      signedAt,
+    } as ILeaseSignature);
+  }
+  return signatures;
+};
+
+// Statuses a lease can only reach after its contract was executed (the model requires
+// signedDate + signatures for ACTIVE, and the others are only entered from ACTIVE).
+const SIGNED_LEASE_STATUSES: LeaseStatus[] = [
+  LeaseStatus.ACTIVE,
+  LeaseStatus.EXPIRED,
+  LeaseStatus.TERMINATED,
+  LeaseStatus.COMPLETED,
+];
+
+/**
+ * True once the lease contract has been fully signed at least once — manual signing sets
+ * signedDate, a completed e-signature sets eSignature.status 'signed', and manual activation
+ * moves the lease to ACTIVE. A partially signed envelope does not count: a decline/expiry
+ * reverts the lease to draft with those signatures still recorded.
+ */
+export const hasLeaseBeenSigned = (
+  lease: Pick<ILeaseDocument, 'signedDate' | 'eSignature' | 'status'>
+): boolean =>
+  !!lease.signedDate ||
+  lease.eSignature?.status === ILeaseESignatureStatusEnum.SIGNED ||
+  SIGNED_LEASE_STATUSES.includes(lease.status);
+
+// Untyped uploads are the contract itself until the first signature, then supporting documents
+// that must never replace the signed agreement. Explicit types (generated agreement PDF) are kept.
+export const assignUploadedLeaseDocumentTypes = <T extends { documentType?: string }>(
+  lease: Pick<ILeaseDocument, 'signedDate' | 'eSignature' | 'status'>,
+  uploadResults: T[]
+): T[] => {
+  const defaultType = hasLeaseBeenSigned(lease) ? 'other' : 'lease_agreement';
+  return uploadResults.map((upload) =>
+    upload.documentType ? upload : { ...upload, documentType: defaultType }
   );
+};
+
+export const queueLeasePdf = (
+  queueFactory: QueueFactory,
+  lease: ILeaseDocument,
+  actorId: string,
+  options: Pick<PdfJobData, 'templateType' | 'senderInfo'> = {}
+) =>
+  (queueFactory.getQueue('pdfGeneratorQueue') as PdfQueue).addToPdfQueue({
+    resource: {
+      resourceId: lease._id.toString(),
+      resourceName: 'lease',
+      actorId,
+      resourceType: 'document',
+      fieldName: 'leaseDocument',
+    },
+    cuid: lease.cuid,
+    templateType:
+      options.templateType ||
+      lease.templateType ||
+      determineTemplateType(lease.property?.propertyType || ''),
+    senderInfo: options.senderInfo,
+  });
 
 /**
  * Builds BoldSign sender info from client profile.
@@ -1434,4 +1781,20 @@ export async function buildLandlordInfo(
       client.companyProfile?.companyPhone || `${profile.personalInfo.phoneNumber || 'N/A'}`,
     isExternalOwner: false,
   };
+}
+
+/**
+ * Throws when the property fails the ownership rules for leasing (approved, management
+ * authorized, ownership verified) — whether it was created by form or CSV import.
+ * Pass `requireManagementAuth: false` for signing/activation, where an external owner without a
+ * management agreement signs directly.
+ */
+export function assertPropertyLeasable(
+  property: LeasingCheckFields,
+  options?: { requireManagementAuth?: boolean }
+): void {
+  const block = getPropertyLeasingBlock(property, options);
+  if (block) {
+    throw new BadRequestError({ message: t(PROPERTY_LEASING_BLOCK_MESSAGE_KEYS[block]) });
+  }
 }

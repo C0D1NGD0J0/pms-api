@@ -4,6 +4,7 @@ import { clearTestDatabase } from '@tests/helpers';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { BadRequestError } from '@shared/customErrors';
 import { SubscriptionService } from '@services/subscription/subscription.service';
+import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
 
 describe('SubscriptionService Integration Tests', () => {
@@ -28,7 +29,7 @@ describe('SubscriptionService Integration Tests', () => {
               },
               annual: {
                 priceId: 'price_portfolio_annual',
-                amount: 144000,
+                amount: 179988,
                 lookUpKey: 'portfolio_annual',
               },
             },
@@ -53,12 +54,12 @@ describe('SubscriptionService Integration Tests', () => {
             {
               monthly: {
                 priceId: 'price_growth_monthly',
-                amount: 7999,
+                amount: 6999,
                 lookUpKey: 'growth_monthly',
               },
               annual: {
                 priceId: 'price_growth_annual',
-                amount: 76800,
+                amount: 83988,
                 lookUpKey: 'growth_annual',
               },
             },
@@ -67,9 +68,9 @@ describe('SubscriptionService Integration Tests', () => {
       ),
       getProductPrice: jest.fn().mockImplementation((priceId: string) => {
         if (priceId.includes('annual')) {
-          return Promise.resolve({ unit_amount: 76800 });
+          return Promise.resolve({ unit_amount: 83988 });
         }
-        return Promise.resolve({ unit_amount: 7999 });
+        return Promise.resolve({ unit_amount: 6999 });
       }),
       createCheckoutSession: jest.fn().mockResolvedValue({
         success: true,
@@ -144,25 +145,27 @@ describe('SubscriptionService Integration Tests', () => {
       const result = await subscriptionService.getSubscriptionPlans();
 
       expect(result.success).toBe(true);
-      expect(result.data).toHaveLength(3);
+      // Every configured plan is offered (essential, growth, portfolio, enterprise)
+      expect(result.data).toHaveLength(subscriptionPlanConfig.getAllPlans().length);
 
       const personalPlan = result.data.find((p) => p.planName === 'essential');
       expect(personalPlan).toBeDefined();
       expect(personalPlan?.pricing.monthly.priceInCents).toBe(0);
-      expect(personalPlan?.pricing.monthly.displayPrice).toBe('$0');
+      expect(personalPlan?.pricing.monthly.displayPrice).toBe('$0.00');
 
       const growthPlan = result.data.find((p) => p.planName === 'growth');
       expect(growthPlan).toBeDefined();
-      expect(growthPlan?.pricing.monthly.priceInCents).toBe(7999); // $79.99 CAD
-      expect(growthPlan?.pricing.monthly.displayPrice).toBe('$79.99');
+      expect(growthPlan?.pricing.monthly.priceInCents).toBe(6999); // $69.99 CAD
+      expect(growthPlan?.pricing.monthly.displayPrice).toBe('$69.99');
     });
 
-    it('should calculate annual pricing with 20% discount', async () => {
+    it('should price annual billing at 12x monthly when no annual discount is configured', async () => {
       const result = await subscriptionService.getSubscriptionPlans();
 
       const growthPlan = result.data.find((p) => p.planName === 'growth');
-      expect(growthPlan?.pricing.annual.priceInCents).toBe(76800); // $768 CAD/year
-      expect(growthPlan?.pricing.annual.savingsPercent).toBe(20);
+      expect(growthPlan?.pricing.annual.priceInCents).toBe(83988); // $839.88 CAD/year (no annual discount)
+      expect(growthPlan?.pricing.annual.savingsPercent).toBe(0);
+      expect(growthPlan?.pricing.annual.savingsDisplay).toBe('');
     });
 
     it('should return subscription prices NOT seat prices', async () => {
@@ -171,13 +174,13 @@ describe('SubscriptionService Integration Tests', () => {
       const growthPlan = result.data.find((p) => p.planName === 'growth');
       const portfolioPlan = result.data.find((p) => p.planName === 'portfolio');
 
-      // Growth: $79.99/month subscription (NOT $7.99 seat price)
-      expect(growthPlan?.pricing.monthly.priceInCents).toBe(7999);
-      expect(growthPlan?.pricing.annual.priceInCents).toBe(76800);
+      // Growth: $69.99/month subscription (NOT $7.99 seat price)
+      expect(growthPlan?.pricing.monthly.priceInCents).toBe(6999);
+      expect(growthPlan?.pricing.annual.priceInCents).toBe(83988);
 
       // Portfolio: $149.99/month subscription (NOT $5.99 seat price)
       expect(portfolioPlan?.pricing.monthly.priceInCents).toBe(14999);
-      expect(portfolioPlan?.pricing.annual.priceInCents).toBe(144000);
+      expect(portfolioPlan?.pricing.annual.priceInCents).toBe(179988);
     });
 
     it('should return seat pricing separately from subscription pricing', async () => {
@@ -201,12 +204,13 @@ describe('SubscriptionService Integration Tests', () => {
       const result = await subscriptionService.getSubscriptionPlans();
 
       expect(result.success).toBe(true);
-      expect(result.data).toHaveLength(3);
+      // Every configured plan is offered (essential, growth, portfolio, enterprise)
+      expect(result.data).toHaveLength(subscriptionPlanConfig.getAllPlans().length);
 
       // Should still return plans with config prices
       const growthPlan = result.data.find((p) => p.planName === 'growth');
       expect(growthPlan).toBeDefined();
-      expect(growthPlan?.pricing.monthly.priceInCents).toBe(7999);
+      expect(growthPlan?.pricing.monthly.priceInCents).toBe(6999);
     });
 
     it('should include plan metadata and features', async () => {
@@ -217,9 +221,15 @@ describe('SubscriptionService Integration Tests', () => {
       expect(growthPlan?.description).toBe('For growing property managers');
       expect(growthPlan?.isFeatured).toBe(true);
       expect(growthPlan?.featuredBadge).toBe('Most Popular');
-      expect(growthPlan?.limits.maxProperties).toBe(15);
+      const growthLimits = {
+        properties: subscriptionPlanConfig.getPropertyLimit('growth'),
+        units: subscriptionPlanConfig.getUnitLimit('growth'),
+      };
+      expect(growthPlan?.limits.maxProperties).toBe(growthLimits.properties);
       expect(growthPlan?.seatPricing.includedSeats).toBe(10);
-      expect(growthPlan?.featureList).toContain('Up to 15 properties & 50 units');
+      expect(growthPlan?.featureList).toContain(
+        `Up to ${growthLimits.properties} properties & ${growthLimits.units} units`
+      );
     });
   });
 
@@ -669,15 +679,20 @@ describe('SubscriptionService Integration Tests', () => {
 
       expect(result.success).toBe(true);
       expect(result.data?.plan.name).toBe('essential');
-      // Essential plan limits: maxProperties=3, maxUnits=10, includedSeats=3
+      // Limits come from the essential plan config
       expect(result.data?.usage.properties).toBe(1);
       expect(result.data?.usage.units).toBe(2);
       expect(result.data?.usage.seats).toBe(1);
-      expect(result.data?.limits.properties).toBe(3);
-      expect(result.data?.limits.units).toBe(10);
+      expect(result.data?.limits.properties).toBe(
+        subscriptionPlanConfig.getPropertyLimit('essential')
+      );
+      expect(result.data?.limits.units).toBe(subscriptionPlanConfig.getUnitLimit('essential'));
       expect(result.data?.isLimitReached.properties).toBe(false);
       expect(result.data?.isLimitReached.units).toBe(false);
-      expect(result.data?.isLimitReached.seats).toBe(false);
+      // 1 seat in use: reached when the plan includes no more than that
+      expect(result.data?.isLimitReached.seats).toBe(
+        subscriptionPlanConfig.getIncludedSeats('essential') <= 1
+      );
     });
 
     it('should correctly identify when limits are reached', async () => {

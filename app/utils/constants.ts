@@ -47,30 +47,25 @@ export const QUEUE_NAMES = {
   PDF_GENERATION_QUEUE: 'pdfGenerationQueue',
   ACCOUNT_ACTIVATION_QUEUE: 'accountActivationQueue',
   LEASE_SIGNATURE_REQUEST_QUEUE: 'leaseSignatureRequestQueue',
-  PROPERTY_MEDIA_PROCESSING_QUEUE: 'propertyMediaProcessingQueue',
 };
 
 export const JOB_NAME = {
   CSV_IMPORT_JOB: 'csv_import',
   INVITATION_JOB: 'invitationJob',
-  USER_CREATED_JOB: 'userCreatedJob',
   MEDIA_UPLOAD_JOB: 'mediaUploadJob',
   CSV_VALIDATION_JOB: 'csv_validation',
   MEDIA_REMOVAL_JOB: 'mediaRemovalJob',
   PDF_GENERATION_JOB: 'pdfGenerationJob',
   REQUEST_SIGNATURE: 'request_signature',
+  STORE_SIGNED_DOCUMENT: 'store_signed_document',
   PROPERTY_UPDATE_JOB: 'propertyUpdateJob',
   PROPERTY_DELETE_JOB: 'propertyDeleteJob',
-  DOCUMENT_UPDATE_JOB: 'documentUpdateJob',
   PROPERTY_CREATE_JOB: 'propertyCreateJob',
-  DOCUMENT_FAILURE_JOB: 'documentFailureJob',
   UNIT_BATCH_CREATION_JOB: 'unitBatchCreation',
   ACCOUNT_ACTIVATION_JOB: 'accountActivationJob',
   INVITATION_REMINDER_JOB: 'invitationReminderJob',
   INVITATION_CSV_IMPORT_JOB: 'invitation_csv_import',
   INVITATION_CSV_VALIDATION_JOB: 'invitation_csv_validation',
-  INVITATION_BULK_USER_IMPORT_JOB: 'invitation_bulk_user_import',
-  INVITATION_BULK_USER_VALIDATION_JOB: 'invitation_bulk_user_validation',
   LEASE_ENDING_SOON_JOB: 'leaseEndingSoonJob',
   LEASE_ADMIN_UPDATED_JOB: 'leaseAdminUpdatedJob',
   CREATE_RENT_INVOICE_JOB: 'createRentInvoiceJob',
@@ -123,6 +118,24 @@ export const PROPERTY_VERIFICATION_ROLES = [
 export const PROPERTY_STAFF_ROLES = [IUserRole.STAFF];
 
 /**
+ * Property fields staff can change without approval. Top-level keys: everything else a
+ * staff edit touches (name, type, address, fees, statuses, manager, owner…) waits for a manager.
+ */
+export const OPERATIONAL_PROPERTY_FIELDS = [
+  'description',
+  'notes',
+  'images',
+  'documents',
+  'utilities',
+  'interiorAmenities',
+  'communityAmenities',
+  'specifications',
+  'yearBuilt',
+];
+
+export const MAX_ASSIGNED_STAFF = 10;
+
+/**
  * Unit fields that require approval when modified (high-impact changes)
  */
 export const HIGH_IMPACT_UNIT_FIELDS = [
@@ -135,7 +148,18 @@ export const HIGH_IMPACT_UNIT_FIELDS = [
   'specifications.totalArea',
   'currentLease',
   'floor', // if changing floor affects rent
+  'unitType',
+  'fees.currency',
+  'specifications.maxOccupants',
+  'isActive', // takes the unit on/off the market, like status
+  'managedBy',
 ];
+
+/**
+ * Unit floor range. Negative floors are basements (B1 = -1), 0 is the ground floor.
+ * The lower bound matches the pms-ui unit form.
+ */
+export const UNIT_FLOOR_RANGE = { min: -4, max: 100 } as const;
 
 /**
  * Unit fields that can be modified without approval (operational changes)
@@ -143,7 +167,6 @@ export const HIGH_IMPACT_UNIT_FIELDS = [
 export const OPERATIONAL_UNIT_FIELDS = [
   'notes',
   'description',
-  'inspections',
   'documents',
   'media.photos',
   'amenities',
@@ -187,6 +210,28 @@ export const IMMUTABLE_LEASE_FIELDS = [
   'createdAt',
   'createdBy',
   'tenantInfo',
+];
+
+/**
+ * Lease fields owned by the lifecycle endpoints (activate, send for signature, approve,
+ * terminate, renew, signing webhooks) — never writable through the generic lease update,
+ * whatever the lease status, so those flows' checks and side effects can't be skipped.
+ */
+export const LIFECYCLE_MANAGED_LEASE_FIELDS = [
+  'status',
+  'approvalStatus',
+  'approvalDetails',
+  'pendingChanges',
+  'eSignature',
+  'signatures',
+  'signedDate',
+  'previousLeaseId',
+  'renewalRequest',
+  'vacateRequest',
+  'terminationReason',
+  'leaseDocuments',
+  'deletedAt',
+  'deletedBy',
 ];
 
 /**
@@ -249,6 +294,12 @@ export const IMMUTABLE_PAYMENT_FIELDS_WHEN_TERMINAL = [
 ] as const;
 
 /**
+ * Line item added to an auto-debit charge when the lease passes the bank fee on to the tenant
+ * (lease.fees.processingFeePayer = 'tenant').
+ */
+export const TENANT_PROCESSING_FEE_LINE = 'Processing fee';
+
+/**
  * Maintenance request statuses that "close" the request and trigger field locking.
  */
 export const CLOSED_MAINTENANCE_REQUEST_STATUSES = ['completed', 'cancelled'] as const;
@@ -263,6 +314,21 @@ export const IMMUTABLE_MAINTENANCE_REQUEST_FIELDS_WHEN_CLOSED = [
   'unitId',
   'requestType',
   'priority',
+] as const;
+
+/**
+ * Account (client) fields only callers holding client:update (super-admin and above) may send to
+ * PATCH /clients/:cuid. Callers with client:settings only (admin) get a 403 if any are present.
+ * Dot-notation paths into the update payload.
+ */
+export const SUPER_ADMIN_ONLY_CLIENT_FIELDS = [
+  'companyProfile.legalEntityName',
+  'companyProfile.registrationNumber',
+  'companyProfile.companyAddress',
+  'settings.defaultCurrency',
+  'settings.vendorPayoutMode',
+  'settings.requireDepositRefundApproval',
+  'dataProcessingConsent',
 ] as const;
 
 /**
@@ -331,9 +397,17 @@ export const LEASE_CONSTANTS = {
     { days: 7, name: '7_day_notice' },
   ],
   GRACE_PERIOD_DAYS: 3,
+  // How long after an expired/terminated lease ends a move-out inspection can still be scheduled
+  MOVE_OUT_WINDOW_AFTER_END_DAYS: 30,
   DEFAULT_RENEWAL_DAYS_BEFORE_EXPIRY: 30,
   DEFAULT_SEND_FOR_SIGNATURE_DAYS: 14,
   MINIMUM_ACTIVE_DURATION_DAYS: 30,
+} as const;
+
+export const SEARCH_CONSTANTS = {
+  GLOBAL_LIMIT_PER_TYPE: 5,
+  MIN_TERM_LENGTH: 2,
+  MAX_TERM_LENGTH: 100,
 } as const;
 
 /**
@@ -355,3 +429,28 @@ export const CATEGORY_TO_VENDOR_SERVICE: Record<MaintenanceCategory, keyof Vendo
   };
 
 export const MAX_CHARGE_ATTEMPTS = 2;
+
+export const WEEKDAYS = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+] as const;
+
+export type Weekday = (typeof WEEKDAYS)[number];
+
+/**
+ * Landlord payout accounts in these countries are created under Stripe's full terms of service,
+ * which instant payouts require. Other countries stay on recipient terms (weekly payouts only).
+ * Stripe can't change an account's terms after creation.
+ */
+export const INSTANT_PAYOUT_COUNTRIES = ['US', 'CA'] as const;
+
+/** Stripe's maximum for a single instant payout, in cents, per payout currency */
+export const INSTANT_PAYOUT_MAX_CENTS: Record<string, number> = {
+  usd: 999900,
+  cad: 999900,
+};

@@ -12,7 +12,6 @@
       "emailPasswordRequired": "Email and password are required.",
       "invalidCredentials": "Invalid email/password combination.",
       "phoneNotVerified": "Please verify your phone number before enabling OTP login.",
-      "otpVerificationFailed": "Invalid or expired verification code.",
       "otpUnavailable": "OTP login is currently unavailable, please use your password.",
       "userIdRequired": "User ID is required.",
       "userIdAndcuidRequired": "User ID and account cuid are required.",
@@ -48,7 +47,9 @@
       "noPaymentMethodOnFile": "No payment method on file.",
       "mustKeepOnePaymentMethod": "You must keep at least one payment method on file.",
       "noPaymentMethodForManager": "No payment method found for this property manager.",
-      "tenantOnlyFirstPayment": "Only tenants can initiate a first payment."
+      "tenantOnlyFirstPayment": "Only tenants can initiate a first payment.",
+      "insufficientRole": "Your role doesn't allow this action",
+      "forbidden": "You don't have permission to do this"
     },
     "success": {
       "tokenRefreshed": "Token refreshed successfully",
@@ -58,6 +59,7 @@
       "loginSuccessful": "Login successful.",
       "loginTypeResolved": "Please enter your password.",
       "otpSent": "Verification code sent to your phone.",
+      "otpRequested": "If SMS sign-in is set up for this account, we've sent a verification code to its phone.",
       "accountSelected": "Success.",
       "accountActivated": "Account activated successfully.",
       "activationLinkSent": "Activation link has been sent to {{email}}.",
@@ -114,7 +116,12 @@
       "departmentEmployeeOnly": "Departments can only be assigned to employee roles.",
       "verificationFailed": "Failed to verify account.",
       "noTenantFeaturesProvided": "At least one tenant feature must be provided.",
-      "immutableFieldLocked": "This field is locked and cannot be changed. Please contact support if an update is required."
+      "immutableFieldLocked": "This field is locked and cannot be changed. Please contact support if an update is required.",
+      "restrictedFieldsRequireSuperAdmin": "Only a super-admin can change: {{fields}}.",
+      "fetchFailed": "Couldn't load account details",
+      "missingParameters": "Required account details are missing",
+      "cannotArchiveSelf": "You can't archive your own account",
+      "userNotFoundInClient": "User not found in this account"
     },
     "success": {
       "roleAssigned": "Role {{role}} assigned successfully",
@@ -122,7 +129,19 @@
       "departmentAssigned": "Department '{{department}}' assigned successfully"
     },
     "logging": {
-      "validationCompleted": "Client validation completed"
+      "validationCompleted": "Client validation completed",
+      "validationFailed": "Account update failed validation",
+      "updateFailed": "Failed to update account details",
+      "missingParameters": "Account request is missing required parameters",
+      "detailsNotFound": "Account details not found",
+      "roleAssigned": "Role assigned to user",
+      "roleRemoved": "Role removed from user",
+      "userDisconnected": "User disconnected from account",
+      "userReconnected": "User reconnected to account"
+    },
+    "validation": {
+      "invalidEmailFormat": "Enter a valid email address",
+      "displayNameEmpty": "Display name can't be empty"
     }
   },
   "property": {
@@ -130,7 +149,10 @@
       "cleaningUp": "Cleaning up property resources and event listeners",
       "eventListenersRemoved": "Property event listeners removed successfully",
       "ignoringUploadEvent": "Ignoring upload event for non-property resource",
-      "eventListenersInitialized": "Property event listeners initialized"
+      "eventListenersInitialized": "Property event listeners initialized",
+      "receivedUploadFailedEvent": "Received an upload-failed event",
+      "processedUploadFailedEvent": "Processed the upload-failed event",
+      "errorProcessingUploadFailed": "Error while processing the upload-failed event"
     },
     "errors": {
       "noCsvFileUploaded": "No CSV file uploaded",
@@ -153,11 +175,23 @@
       "singleUnitCannotBePartiallyOccupied": "Single-unit properties cannot be partially occupied",
       "occupancyStatusValidationFailed": "Occupancy status change validation failed",
       "csvFilePathMissing": "CSV file path missing",
-      "csvValidationFailed": "Unable to validate csv for this account."
+      "csvValidationFailed": "Unable to validate csv for this account.",
+      "pendingChangesUpdated": "These changes were edited after you opened them. Review the latest version and try again.",
+      "structuralFieldsLocked": "Cannot change structural fields on a property that has or has had a lease",
+      "lockedByLeaseHistory": "This can't change once the property has had a lease",
+      "notApproved": "This property hasn't been approved yet",
+      "inactive": "This property is inactive",
+      "noCsvFile": "No CSV file was provided",
+      "noCsvUploaded": "Upload a CSV file to continue",
+      "unableToValidateCsv": "Couldn't validate the CSV file",
+      "fileTooLarge": "The file is too large. The maximum size is 10 MB",
+      "unknownError": "Something went wrong. Please try again"
     },
     "success": {
       "csvImportStarted": "CSV import job started",
-      "csvValidationStarted": "CSV validation process started."
+      "csvValidationStarted": "CSV validation process started.",
+      "changesSubmittedForApproval": "Property changes submitted for approval",
+      "savedWithChangesForApproval": "Property updated. Some changes are waiting for manager approval."
     }
   },
   "propertyUnit": {
@@ -183,14 +217,24 @@
       "duplicateUnitNumbers": "Duplicate unit numbers found in batch: {{unitNumbers}}",
       "patternInconsistency": "Pattern inconsistency detected: {{recommendation}}",
       "unitNumberAlreadyExists": "A unit with number '{{unitNumber}}' already exists for this property",
-      "unitSuggestion": "Suggested unit number: {{suggestion}}"
+      "noPendingChanges": "This unit has no pending changes to review",
+      "pendingChangesModified": "The pending changes were updated while you were reviewing them. Reload the unit and review again.",
+      "unableToUpdate": "Couldn't update the unit",
+      "requiredFieldsMissing": "Required unit fields are missing",
+      "noCsvUploaded": "Upload a CSV file to continue",
+      "fileTooLarge": "The file is too large. The maximum size is 10 MB",
+      "csvValidationFailed": "The unit CSV file failed validation",
+      "csvImportFailed": "Failed to import units from the CSV file"
     },
     "success": {
       "unitCreationQueued": "Unit creation job queued successfully",
       "unitsCreated": "{{created}} units created successfully, {{failed}} failed",
       "allUnitsCreated": "All {{count}} units created successfully",
       "csvValidated": "Property units CSV file validated successfully",
-      "csvImported": "Property units imported successfully from CSV file"
+      "csvImported": "Property units imported successfully from CSV file",
+      "changesApproved": "Unit changes approved and applied",
+      "changesRejected": "Unit changes rejected. The unit keeps its current details.",
+      "jobQueued": "Unit import started. You’ll be notified when it’s done"
     }
   },
   "validation": {
@@ -430,7 +474,6 @@
     "success": {
       "sent": "Invitation sent to {{email}}",
       "resent": "Invitation reminder sent to {{email}}",
-      "reactivated": "Invitation reactivated and sent to {{email}}",
       "revoked": "Invitation revoked successfully",
       "accepted": "Invitation accepted successfully",
       "declined": "Invitation declined successfully",
@@ -447,7 +490,8 @@
       "pendingProcessed": "Processed {{processed}} of {{total}} pending invitations"
     },
     "info": {
-      "noPendingFound": "No pending invitations found"
+      "noPendingFound": "No pending invitations found",
+      "notFound": "Invitation not found"
     },
     "errors": {
       "notFound": "Invitation not found",
@@ -456,12 +500,49 @@
       "cannotResend": "Cannot resend this invitation",
       "expired": "Invitation has expired",
       "noCsvFileUploaded": "No CSV file uploaded. Please select a file to continue.",
-      "pendingInvitationExists": "An active invitation already exists for this email address"
+      "pendingInvitationExists": "An active invitation already exists for this email address",
+      "emailNotQueued": "The invitation email to {{email}} couldn't be sent. It was saved as a draft — please resend it from the invitations list.",
+      "cannotInviteYourself": "You can't send an invitation to yourself",
+      "userAlreadyHasAccess": "This user already has access to this account",
+      "fileTooLarge": "The file is too large. The maximum size is 10 MB.",
+      "clientNotFound": "Account not found",
+      "insufficientPermissions": "You don't have permission to send invitations",
+      "roleNotInvitable": "The {{role}} role can't be granted by invitation",
+      "adminInviteRequiresAdmin": "Only admins can invite other admins",
+      "unverifiedTenantLimit": "Unverified accounts are limited to 5 pending tenant invitations. Verify your account to invite more.",
+      "seatLimitReached": "Seat limit reached. Your plan allows {{total}} seats.",
+      "missingParams": "Required invitation details are missing",
+      "canOnlyEditDraft": "Only draft invitations can be edited",
+      "updateFailed": "Failed to update the invitation",
+      "cannotRevoke": "This invitation can't be revoked",
+      "cannotDecline": "This invitation can't be declined",
+      "declineFailed": "Failed to decline the invitation",
+      "reactivationFailed": "Failed to reactivate the invitation"
+    },
+    "csv": {
+      "noValidRows": "No valid rows found in the CSV file",
+      "validationFailed": "The CSV file couldn't be validated: {{error}}",
+      "importFailed": "The CSV import couldn't be completed: {{error}}",
+      "seatCheckFailed": "Unable to verify seat availability. Please try again.",
+      "missingColumns": "Missing required columns: {{columns}}",
+      "duplicateEmailInFile": "This email also appears on row {{row}}",
+      "duplicateRegistrationNumber": "Duplicate registration number in this file: {{value}}",
+      "vendorNotFound": "Vendor {{vuid}} was not found",
+      "vendorNotConnected": "Vendor {{vuid}} is not connected to this account",
+      "vendorCompanyRequired": "Company name is required for a new vendor",
+      "validationCompleted": "{{valid}} of {{total}} rows are ready to invite",
+      "importCompleted": "{{created}} invitations created"
     }
   },
   "profile": {
     "success": {
-      "roleInitialized": "User role initialized successfully"
+      "roleInitialized": "User role initialized successfully",
+      "employeeInfoUpdated": "Employee information updated",
+      "vendorInfoUpdated": "Vendor information updated",
+      "tenantInfoUpdated": "Tenant information updated"
+    },
+    "errors": {
+      "invalidParameters": "Invalid profile details provided"
     }
   },
   "vendor": {
@@ -475,7 +556,9 @@
       "onlyPrimaryCanUpdate": "You do not have permission to update this information.",
       "notConnectedToClient": "Vendor is not connected to this account.",
       "cannotChangeOwnStatus": "You cannot change your own active status.",
-      "payoutAccountNotFound": "Payout account not found."
+      "payoutAccountNotFound": "Payout account not found.",
+      "notOwnPayoutAccount": "Vendors can only manage their own organisation's payout account",
+      "notAssociatedWithClient": "This vendor isn't connected to your account"
     }
   },
   "tenant": {
@@ -484,13 +567,13 @@
       "profileUpdated": "Tenant profile updated successfully"
     },
     "errors": {
-      "notFound": "Tenant not found"
+      "notFound": "Tenant not found",
+      "notTenant": "This user is not a tenant"
     }
   },
   "user": {
     "errors": {
       "notFound": "User not found.",
-      "canOnlyUpdateOwnAccount": "You can only update your own account information.",
       "cannotArchiveTenantWithActiveLeases": "Cannot archive tenant. This user has {{count}} active lease(s). Please terminate the lease(s) before archiving.",
       "cannotArchiveManagerWithActiveLeases": "Cannot archive user. They manage properties with {{count}} active lease(s). Reassign properties or terminate leases first.",
       "notATenant": "This action is only available for tenant accounts.",
@@ -499,6 +582,20 @@
     },
     "success": {
       "tenantDeactivated": "Tenant deactivated successfully."
+    },
+    "emailChange": {
+      "requested": "We sent a confirmation link to {{email}}. The sign-in email changes once it is confirmed.",
+      "resent": "We sent a new confirmation link to {{email}}.",
+      "cancelled": "The pending email change was cancelled.",
+      "confirmed": "Your sign-in email has been updated. Please sign in with your new address.",
+      "sameAsCurrent": "The new email address is the same as the current one.",
+      "emailTaken": "This email address is already in use.",
+      "noPendingChange": "There is no pending email change for this account.",
+      "invalidToken": "This email confirmation link is invalid or has expired.",
+      "tenantOnly": "You can only change the email of a tenant of this account.",
+      "verifySubject": "Confirm your new email address",
+      "noticeSubject": "Your sign-in email is changing",
+      "completedSubject": "Your sign-in email was changed"
     }
   },
   "subscription": {
@@ -530,7 +627,20 @@
       "paymentMethodFailedCardRequired": "Payment could not be processed. An alternate payment method is required.",
       "paymentFailedNoFallback": "Payment failed and no alternate payment method is on file.",
       "retryFailedMissingInfo": "Payment retry failed. Please update your account information.",
-      "paymentFailedAddPaymentMethod": "Payment failed. Please add a payment method to complete payment."
+      "paymentFailedAddPaymentMethod": "Payment failed. Please add a payment method to complete payment.",
+      "instantPayoutUnavailable": "Instant payout is not available: {{reason}}"
+    },
+    "success": {
+      "instantPayoutRequested": "Instant payout requested. Funds usually arrive within 30 minutes."
+    },
+    "instantPayoutReasons": {
+      "country_not_supported": "instant payouts are not offered in your payout account's country",
+      "payouts_not_enabled": "payouts are not enabled for this account yet",
+      "payouts_blocked": "payouts are blocked on this account",
+      "payouts_paused": "payouts are paused until your subscription is active",
+      "open_disputes": "this account has an open payment dispute",
+      "no_instant_balance": "there is no balance eligible for instant payout, or no debit card is linked",
+      "pricing_unavailable": "instant payouts are temporarily unavailable"
     }
   },
   "sms": {
@@ -540,7 +650,8 @@
       "recipientOptedOut": "Recipient has not opted in to SMS notifications.",
       "phoneNumberMismatch": "Please update your profile phone number before verifying.",
       "cooldownActive": "A verification code was recently sent. Please wait before requesting a new one.",
-      "invalidCode": "The verification code entered is incorrect. Please try again."
+      "invalidCode": "The verification code entered is incorrect. Please try again.",
+      "phoneNotVerified": "Verify your phone number before using SMS"
     },
     "success": {
       "otpSent": "Verification code sent successfully.",
@@ -557,8 +668,31 @@
       "overlappingLease": "Lease dates overlap with an existing active lease for this unit",
       "cannotCreateOwnLease": "Cannot create a lease for yourself as the tenant - conflict of interest",
       "cannotUpdateOwnLease": "Cannot update your own lease information - conflict of interest",
-      "propertyUnderMaintenance": "Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first."
-    }
+      "propertyUnderMaintenance": "Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "Finish payment setup before creating an auto-debit lease. You can still create leases paid by cash, cheque or e-transfer.",
+      "immutableFields": "Cannot modify immutable fields",
+      "lifecycleManagedFields": "Lease status, approval and signature fields can only change through lease actions",
+      "fieldNotEditable": "Field '{{field}}' cannot be modified through a lease update",
+      "propertyNotApproved": "This property is still awaiting approval. Approve it before creating or renewing leases.",
+      "managementNotAuthorized": "This property has no active management agreement on file. Upload the owner's management agreement before creating or renewing leases.",
+      "ownershipUnverified": "Property ownership verification is required before leasing this property. Upload verification documents or request a grace period from your administrator.",
+      "renewalAlreadyExists": "A cancelled renewal still exists for this lease. Delete it, then approve the request again.",
+      "rentFrequencyLocked": "How often rent is paid can't change once the lease is active",
+      "annualRentRequired": "Enter the annual rent for a lease paid yearly",
+      "annualLateFeeMustBeFixed": "Leases paid yearly can only use a fixed late fee",
+      "annualRequiresFixedTerm": "Leases paid yearly must be fixed-term",
+      "annualMinimumTerm": "Leases paid yearly run at least 12 months — the end date must be at least a year after the start",
+      "annualRentNotAvailable": "Rent paid yearly isn't available for properties in this country",
+      "endDateMustBeAfterStartDate": "End date must be after the start date",
+      "moveInDateMustBeOnOrAfterStartDate": "Move-in date can't be before the start date",
+      "rentMustBePositive": "Rent must be greater than 0",
+      "depositCannotBeNegative": "Security deposit can't be negative",
+      "rentDueDayMustBeBetween1And31": "Rent due day must be between 1 and 31"
+    },
+    "warnings": {
+      "rentGuidelineExceeded": "Proposed rent exceeds the {{guidelinePercentage}}% {{jurisdiction}} guideline for {{year}} (max {{maxAllowedRent}}). Legal exceptions may apply."
+    },
+    "updateSubmittedForApproval": "Lease changes submitted for approval"
   },
   "common": {
     "errors": {
@@ -573,14 +707,17 @@
       "alreadyInState": "{{resource}} is already {{state}}.",
       "tryAgainLater": "Something went wrong. Please try again later.",
       "invalidUserRole": "Invalid user role specified.",
-      "featureNotAvailable": "This feature is not available on your current plan."
+      "featureNotAvailable": "This feature is not available on your current plan.",
+      "forbidden": "You don't have permission to do this"
     },
     "success": {
       "retrieved": "{{resource}} retrieved successfully.",
       "updated": "{{resource}} updated successfully.",
       "created": "{{resource}} created successfully.",
       "deleted": "{{resource}} deleted successfully.",
-      "archived": "{{resource}} archived successfully."
+      "archived": "{{resource}} archived successfully.",
+      "approved": "{{resource}} approved successfully.",
+      "rejected": "{{resource}} rejected successfully."
     },
     "notices": {
       "locationDeterminesPaymentProcessor": "Your location determines your payment provider and cannot be changed after account setup."
@@ -629,7 +766,6 @@
       "feedbackSubmitted": "Thank you for your feedback"
     }
   },
-
   "notifications": {
     "property": {
       "approvalRequired": {
@@ -779,6 +915,22 @@
       "workOrderRejected": {
         "title": "Work Order Rejected",
         "message": "Your work order for request {{mruid}} was rejected"
+      },
+      "chargeCreated": {
+        "title": "Maintenance Charge Added",
+        "message": "A maintenance charge of {{amount}} has been added to your account for request {{mruid}}. Due {{dueDate}} — pay now to avoid auto-debit."
+      },
+      "chargeCreatedManual": {
+        "title": "Maintenance Charge Added",
+        "message": "A maintenance charge of {{amount}} has been added to your account for request {{mruid}}. Please pay by {{dueDate}}."
+      },
+      "chargeSkipped": {
+        "title": "Tenant Not Billed — Action Required",
+        "message": "The approved invoice for maintenance request {{mruid}} ({{amount}}) could not be billed to the tenant automatically because {{reasonText}}. Please bill the tenant manually."
+      },
+      "autoVendorPaid": {
+        "title": "Vendor Paid Automatically",
+        "message": "{{vendorName}} was automatically paid {{amount}} for maintenance request {{mruid}}. The 5-day review period elapsed without manual action."
       }
     },
     "lease": {
@@ -819,7 +971,100 @@
       "refunded": {
         "title": "Payment Refunded",
         "message": "A refund of {{amount}} has been issued"
+      },
+      "requested": {
+        "title": "Payment Request Received",
+        "message": "A {{paymentLabel}} payment of {{amount}} is due on {{dueDate}}. Pay early, or your linked payment method will be charged automatically on or after the due date."
+      },
+      "requestedManual": {
+        "title": "Payment Request Received",
+        "message": "A {{paymentLabel}} payment of {{amount}} is due on {{dueDate}}. Please pay by the due date."
+      },
+      "overdue": {
+        "title": "{{paymentTitle}} Payment Overdue",
+        "message": "A {{paymentLabel}} payment of {{amount}} due on {{dueDate}} is now overdue"
+      },
+      "overdueTenant": {
+        "title": "{{paymentTitle}} Payment Overdue",
+        "message": "Your {{paymentLabel}} payment of {{amount}} was due on {{dueDate}} and is now overdue. Please make your payment as soon as possible."
+      },
+      "failedTenant": {
+        "title": "Payment Could Not Be Processed",
+        "message": "Your payment of {{amount}} could not be processed. Please use the payment link provided or add a card to complete your payment."
+      },
+      "failedTenantWithReason": {
+        "title": "Payment Could Not Be Processed",
+        "message": "Your payment of {{amount}} could not be processed ({{reason}}). Please use the payment link provided or add a card to complete your payment."
+      },
+      "refundedTenant": {
+        "title": "Refund Issued",
+        "message": "A {{refundKind}} refund of {{amount}} has been issued for payment {{pytuid}}."
+      },
+      "retriedWithCard": {
+        "title": "Bank Debit Retried on Card",
+        "message": "A bank debit of {{amount}} for payment {{pytuid}} failed and was charged to the tenant’s card on file instead."
+      },
+      "retriedWithCardTenant": {
+        "title": "Bank Debit Failed — Card Charged",
+        "message": "Your bank debit of {{amount}} could not be completed, so we charged {{cardDescription}} instead."
+      },
+      "depositRefundFailed": {
+        "title": "Deposit Refund Failed",
+        "message": "A deposit refund of {{amount}} for payment {{pytuid}} could not be processed. Reason: {{reason}}. Please review it and refund the tenant another way if needed."
+      },
+      "accountPayoutPaid": {
+        "title": "Payout Deposited",
+        "message": "Your payout of {{amount}} has been deposited to your bank account"
+      },
+      "accountInstantPayoutPaid": {
+        "title": "Instant Payout Arrived",
+        "message": "Your instant payout of {{amount}} has arrived in your account"
+      },
+      "accountPayoutFailed": {
+        "title": "Payout Failed",
+        "message": "A payout of {{amount}} to your bank account failed. Reason: {{reason}}"
+      },
+      "accountInstantPayoutFailed": {
+        "title": "Instant Payout Failed",
+        "message": "Your instant payout of {{amount}} failed and the funds were returned to your balance; the instant payout fee is refunded. Reason: {{reason}}"
       }
+    },
+    "fragments": {
+      "paymentTypes": {
+        "rent": "Rent",
+        "maintenance": "Maintenance",
+        "late_fee": "Late fee",
+        "security_deposit": "Security deposit",
+        "deposit_refund": "Deposit refund",
+        "default": "Payment"
+      },
+      "refundKinds": {
+        "partial": "partial",
+        "full": "full"
+      },
+      "cardDescriptions": {
+        "endingIn": "your card ending in {{cardLast4}}",
+        "onFile": "your card on file"
+      },
+      "chargeSkippedReasons": {
+        "tenant_profile_not_found": "the tenant's profile could not be found",
+        "no_tenant": "the request has no tenant",
+        "default": "the tenant could not be found"
+      },
+      "unknownError": "unknown error"
+    }
+  },
+  "report": {
+    "errors": {
+      "tooManyEmailRecipients": "Your plan allows up to {{max}} email recipients"
+    }
+  },
+  "notification": {
+    "success": {
+      "marked_as_read": "Notification marked as read",
+      "all_marked_as_read": "All notifications marked as read",
+      "archived": "Notification archived",
+      "all_read_archived": "All read notifications archived"
     }
   }
 }

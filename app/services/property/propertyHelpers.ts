@@ -1,11 +1,16 @@
 import { t } from '@shared/languages';
-import { LeaseDAO } from '@dao/index';
+import { LeaseDAO, UserDAO } from '@dao/index';
+import { type QueryFilter, Types } from 'mongoose';
 import { ICurrentUser } from '@interfaces/user.interface';
-import { ValidationRequestError } from '@shared/customErrors';
-import { IPropertyDocument } from '@interfaces/property.interface';
+import type { MediaUploadService } from '@services/mediaUpload';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
+import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
+import type { PermissionService } from '@services/permission/permission.service';
+import { IPropertyDocument, IPendingChanges } from '@interfaces/property.interface';
+import { PermissionResource, PermissionAction, PermissionScope } from '@interfaces/utils.interface';
 import {
   IMMUTABLE_PROPERTY_FIELDS_WITH_LEASE_HISTORY,
+  OPERATIONAL_PROPERTY_FIELDS,
   PROPERTY_APPROVAL_ROLES,
   convertUserRoleToEnum,
   PROPERTY_STAFF_ROLES,
@@ -13,9 +18,190 @@ import {
 } from '@utils/index';
 
 /**
+ * Drops media entries that only describe a file uploaded in this request
+ * (e.g. { documentType } for a multipart document). Those files are attached by
+ * the upload worker once stored, so persisting the descriptor would leave an
+ * empty media entry behind.
+ */
+export const withoutPendingUploads = <T extends { url?: string; externalUrl?: string }>(
+  media: T[]
+): T[] => media.filter((item) => item.url || item.externalUrl);
+
+/**
+ * Soft-delete (or hard-delete) the assets for any images / documents that an
+ * applied property update removed. Only media arrays present in `applied` are
+ * compared — an absent array means that list wasn't touched.
+ */
+export const cleanUpRemovedPropertyMedia = async (
+  mediaUploadService: MediaUploadService,
+  previous: Pick<IPropertyDocument, 'images' | 'documents'>,
+  applied: Partial<Pick<IPropertyDocument, 'images' | 'documents'>>,
+  actorId: string,
+  hardDelete = false
+): Promise<void> => {
+  const tasks: Promise<void>[] = [];
+  if (applied.images !== undefined) {
+    tasks.push(
+      mediaUploadService.handleMediaDeletion(
+        (previous.images || []) as any[],
+        applied.images as any[],
+        actorId,
+        hardDelete
+      )
+    );
+  }
+  if (applied.documents !== undefined) {
+    tasks.push(
+      mediaUploadService.handleMediaDeletion(
+        (previous.documents || []) as any[],
+        applied.documents as any[],
+        actorId,
+        hardDelete
+      )
+    );
+  }
+  await Promise.all(tasks);
+};
+
+/**
+ * The property-access rule shared by property lists and property detail: null when
+ * the user holds `property list:any`, otherwise only properties they're assigned to or manage.
+ */
+export const getAccessiblePropertyFilter = async (
+  permissionService: PermissionService,
+  currentuser: ICurrentUser
+): Promise<QueryFilter<IPropertyDocument> | null> => {
+  const { granted } = await permissionService.checkUserPermission(
+    currentuser,
+    PermissionResource.PROPERTY,
+    PermissionAction.LIST
+  );
+  // A staff grant can be narrower (list:assigned) and still be granted
+  const staffScope = permissionService.resolveStaffScope(
+    currentuser,
+    PermissionResource.PROPERTY,
+    PermissionAction.LIST
+  );
+  if (granted && (!staffScope || staffScope === PermissionScope.ANY)) return null;
+
+  return getAssignedPropertyFilter(currentuser.sub);
+};
+
+/** Properties the user is assigned to or manages. */
+export const getAssignedPropertyFilter = (userId: string): QueryFilter<IPropertyDocument> => {
+  const id = new Types.ObjectId(userId);
+  return { $or: [{ assignedStaff: id }, { managedBy: id }] };
+};
+
+/** Throws `message` unless every id is a user connected to the client (with one of `roles`). */
+export const assertConnectedEmployees = async (
+  userDAO: UserDAO,
+  cuid: string,
+  userIds: string[],
+  message: string,
+  roles?: readonly string[]
+): Promise<void> => {
+  const uniqueIds = [...new Set(userIds)];
+  if (uniqueIds.length === 0) return;
+
+  const connectedCount = await userDAO.countDocuments({
+    _id: { $in: uniqueIds.map((id) => new Types.ObjectId(id)) },
+    deletedAt: null,
+    cuids: {
+      $elemMatch: { cuid, isConnected: true, ...(roles && { roles: { $in: [...roles] } }) },
+    },
+  });
+  if (connectedCount !== uniqueIds.length) throw new BadRequestError({ message });
+};
+
+/**
+ * Maps public user uids to internal ObjectIds, keeping only users connected to the client
+ * (with one of `roles`). Uids that are unknown or belong to another client are left out.
+ */
+export const getUserIdsByUid = async (
+  userDAO: UserDAO,
+  cuid: string,
+  uids: string[],
+  roles?: readonly string[]
+): Promise<Map<string, Types.ObjectId>> => {
+  const uniqueUids = [...new Set(uids.filter(Boolean))];
+  const idsByUid = new Map<string, Types.ObjectId>();
+  if (uniqueUids.length === 0) return idsByUid;
+
+  const users = await userDAO.list(
+    {
+      uid: { $in: uniqueUids },
+      deletedAt: null,
+      cuids: {
+        $elemMatch: { cuid, isConnected: true, ...(roles && { roles: { $in: [...roles] } }) },
+      },
+    },
+    { projection: 'uid', limit: uniqueUids.length }
+  );
+  for (const user of users.items) idsByUid.set(user.uid, user._id as Types.ObjectId);
+  return idsByUid;
+};
+
+/**
+ * Resolves public user uids to their internal ObjectIds. Throws `message` unless every uid is a
+ * user connected to the client (with one of `roles`), so a uid from another client is rejected.
+ */
+export const resolveConnectedUserIds = async (
+  userDAO: UserDAO,
+  cuid: string,
+  uids: string[],
+  message: string,
+  roles?: readonly string[]
+): Promise<Map<string, Types.ObjectId>> => {
+  const idsByUid = await getUserIdsByUid(userDAO, cuid, uids, roles);
+  if (idsByUid.size !== new Set(uids.filter(Boolean)).size) {
+    throw new BadRequestError({ message });
+  }
+  return idsByUid;
+};
+
+/** Resolves one user uid to its ObjectId — see resolveConnectedUserIds. */
+export const resolveConnectedUserId = async (
+  userDAO: UserDAO,
+  cuid: string,
+  uid: string,
+  message: string,
+  roles?: readonly string[]
+): Promise<Types.ObjectId> => {
+  const idsByUid = await resolveConnectedUserIds(userDAO, cuid, [uid], message, roles);
+  return idsByUid.get(uid)!;
+};
+
+/** Maps user ObjectIds to their public uids for responses; unknown ids are left out. */
+export const getUidsByUserId = async (
+  userDAO: UserDAO,
+  userIds: Array<Types.ObjectId | string | null | undefined>
+): Promise<Map<string, string>> => {
+  const uniqueIds = [...new Set(userIds.filter(Boolean).map(String))].filter((id) =>
+    Types.ObjectId.isValid(id)
+  );
+  const uidsById = new Map<string, string>();
+  if (uniqueIds.length === 0) return uidsById;
+
+  const users = await userDAO.list(
+    { _id: { $in: uniqueIds.map((id) => new Types.ObjectId(id)) } },
+    { projection: 'uid', limit: uniqueIds.length }
+  );
+  for (const user of users.items) uidsById.set(user._id.toString(), user.uid);
+  return uidsById;
+};
+
+export const pendingMediaItems = (
+  pendingMedia?: IPendingChanges['pendingMedia'] | null
+): Array<{ key?: string; url: string }> => [
+  ...(pendingMedia?.images ?? []),
+  ...(pendingMedia?.documents ?? []),
+];
+
+/**
  * Get the original requester ID from approval details
  */
-export const getOriginalRequesterId = (approvalDetails: any[]): string | undefined => {
+export const getOriginalRequesterId = (approvalDetails?: any[]): string | undefined => {
   if (!Array.isArray(approvalDetails) || approvalDetails.length === 0) {
     return undefined;
   }
@@ -30,7 +216,7 @@ export const getOriginalRequesterId = (approvalDetails: any[]): string | undefin
  */
 export const shouldShowPendingChanges = (
   currentUser: ICurrentUser,
-  property: IPropertyDocument
+  property: { pendingChanges?: unknown }
 ): boolean => {
   if (!property.pendingChanges) {
     return false;
@@ -88,7 +274,14 @@ export const generatePendingChangesPreview = (
   }
 
   const pendingChanges = property.pendingChanges as any;
-  const { updatedBy, updatedAt, ...changes } = pendingChanges;
+  // displayName and pendingMedia describe the submission, not property fields
+  const {
+    updatedBy,
+    updatedAt,
+    displayName: _displayName,
+    pendingMedia,
+    ...changes
+  } = pendingChanges;
 
   const formattedChanges = { ...changes };
   if (formattedChanges.fees) {
@@ -96,14 +289,44 @@ export const generatePendingChangesPreview = (
   }
 
   const updatedFields = Object.keys(changes);
-  const summary = generateChangesSummary(updatedFields);
+  const pendingMediaPreview = buildPendingMediaPreview(pendingMedia);
+  const summaryParts = [
+    ...(updatedFields.length ? [generateChangesSummary(updatedFields)] : []),
+    ...(pendingMediaPreview
+      ? [`${pendingMediaPreview.images.length + pendingMediaPreview.documents.length} new file(s)`]
+      : []),
+  ];
 
   return {
     updatedFields,
     updatedAt,
     updatedBy,
-    summary,
+    summary: summaryParts.length ? summaryParts.join('; ') : generateChangesSummary([]),
     changes: formattedChanges,
+    ...(pendingMediaPreview && { pendingMedia: pendingMediaPreview }),
+  };
+};
+
+/** Copies of the files a staff edit attached, so URL signing leaves pendingChanges untouched. */
+const buildPendingMediaPreview = (pendingMedia?: IPendingChanges['pendingMedia'] | null) => {
+  if (!pendingMediaItems(pendingMedia).length) return undefined;
+
+  return {
+    images: (pendingMedia?.images ?? []).map((image) => ({
+      _id: image._id,
+      key: image.key,
+      url: image.url,
+      filename: image.filename,
+      uploadedAt: image.uploadedAt,
+    })),
+    documents: (pendingMedia?.documents ?? []).map((document) => ({
+      _id: document._id,
+      key: document.key,
+      url: document.url,
+      documentName: document.documentName,
+      documentType: document.documentType,
+      uploadedAt: document.uploadedAt,
+    })),
   };
 };
 
@@ -220,7 +443,7 @@ export const validateOccupancyStatusChange = (
 
   if (errors.length > 0) {
     throw new ValidationRequestError({
-      message: t('property.errors.occupancyValidationFailed'),
+      message: t('property.errors.occupancyStatusValidationFailed'),
       errorInfo: { occupancyStatus: errors },
     });
   }
@@ -247,13 +470,91 @@ export const validatePropertyLeaseImmutableFields = async (
   const hasLeaseHistory = await leaseDAO.hasNonDraftLeaseForProperty(property._id.toString(), cuid);
 
   if (hasLeaseHistory) {
+    // Keyed by the form field that shows the error (the address input is address.fullAddress)
+    const errorInfo = Object.fromEntries(
+      lockedFieldsAttempted.map((field) => [
+        field === 'address' ? 'address.fullAddress' : field,
+        [t('property.errors.lockedByLeaseHistory')],
+      ])
+    );
     throw new ValidationRequestError({
-      message: 'Cannot modify structural fields on a property with active or historical leases',
-      errorInfo: {
-        fields: lockedFieldsAttempted.map(
-          (f) => `'${f}' is locked — this property has or has had a non-draft lease`
-        ),
-      },
+      message: t('property.errors.structuralFieldsLocked'),
+      errorInfo,
     });
   }
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  !(value instanceof Date) &&
+  !(value instanceof Types.ObjectId);
+
+/** Compares only the keys the edit sends, so a partial nested object isn't read as a change. */
+const differsFromStored = (next: unknown, stored: unknown): boolean => {
+  if (isPlainObject(next)) {
+    const storedObject = isPlainObject(stored) ? stored : {};
+    return Object.entries(next).some(([key, value]) => differsFromStored(value, storedObject[key]));
+  }
+  if (Array.isArray(next)) return JSON.stringify(next) !== JSON.stringify(stored ?? []);
+  if (next instanceof Date || stored instanceof Date) {
+    return new Date(next as Date).getTime() !== new Date(stored as Date).getTime();
+  }
+  return String(next ?? '') !== String(stored ?? '');
+};
+
+/**
+ * Splits a staff edit: operational fields (OPERATIONAL_PROPERTY_FIELDS) are saved straight
+ * away, the rest wait for a manager — and only when they change what is stored.
+ */
+export const splitStaffPropertyChanges = (
+  property: IPropertyDocument,
+  changes: Partial<IPropertyDocument>
+): { direct: Partial<IPropertyDocument>; held: Partial<IPropertyDocument> } => {
+  const stored: Record<string, unknown> =
+    typeof property.toObject === 'function' ? property.toObject() : property;
+  const direct: Record<string, unknown> = {};
+  const held: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) continue;
+    if (OPERATIONAL_PROPERTY_FIELDS.includes(key)) {
+      direct[key] = value;
+    } else if (differsFromStored(value, stored[key])) {
+      held[key] = value;
+    }
+  }
+
+  return { direct, held } as {
+    direct: Partial<IPropertyDocument>;
+    held: Partial<IPropertyDocument>;
+  };
+};
+
+/**
+ * A staff member's new held changes on top of what they already submitted, so a second
+ * edit doesn't drop the first one's fields.
+ */
+export const mergePendingFieldChanges = (
+  existing: IPendingChanges | null | undefined,
+  held: Partial<IPropertyDocument>
+): Record<string, unknown> => {
+  const {
+    pendingMedia: _pendingMedia,
+    updatedBy: _updatedBy,
+    updatedAt: _updatedAt,
+    displayName: _displayName,
+    ...existingFields
+  } = (existing ?? {}) as Record<string, any>;
+
+  const merged: Record<string, unknown> = { ...existingFields };
+  for (const [key, value] of Object.entries(held)) {
+    // An address is always sent whole; other objects are partial and combine
+    merged[key] =
+      isPlainObject(value) && isPlainObject(merged[key]) && key !== 'address'
+        ? { ...(merged[key] as Record<string, unknown>), ...value }
+        : value;
+  }
+  return merged;
 };

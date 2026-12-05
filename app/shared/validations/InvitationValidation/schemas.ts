@@ -1,22 +1,28 @@
 import { z } from 'zod';
-import { isValidPhoneNumber } from '@utils/index';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { ROLE_VALIDATION } from '@shared/constants/roles.constants';
+import { isValidPhoneNumber, toE164PhoneNumber } from '@utils/index';
 
-import { safeString } from '../UtilsValidation';
+import { SHORT_UID_REGEX, shortUidString, safeString } from '../UtilsValidation';
+
+// Letters in any script (é, ñ, ü, …) plus spaces, hyphens, apostrophes and dots
+const PERSON_NAME_REGEX = /^[\p{L}\s\-'.]+$/u;
+
+const dateTimeInput = (message: string) =>
+  z
+    .string()
+    .datetime(message)
+    .transform((str) => new Date(str));
 
 const employeeInfoSchema = z
   .object({
     permissions: z.array(z.string()).optional(),
     department: z.string().max(100, 'Department must be less than 100 characters').optional(),
     employeeId: z.string().max(50, 'Employee ID must be less than 50 characters').optional(),
-    reportsTo: z.string().max(100, 'Reports to must be less than 100 characters').optional(),
+    // The supervisor's user uid — the service checks they are an employee of this client
+    reportsTo: shortUidString.optional(),
     jobTitle: z.string().max(100, 'Job title must be less than 100 characters').optional(),
-    startDate: z
-      .string()
-      .datetime('Please provide a valid start date')
-      .transform((str) => new Date(str))
-      .optional(),
+    startDate: dateTimeInput('Please provide a valid start date').optional(),
   })
   .optional();
 
@@ -105,7 +111,7 @@ const tenantInfoSchema = z
         z.object({
           cuid: z.string().optional(),
           status: z.enum(['pending', 'approved', 'failed', 'not_required'], {
-            errorMap: () => ({ message: 'Invalid background check status' }),
+            error: 'Invalid background check status',
           }),
           checkedDate: z.date(),
           expiryDate: z.date().optional(),
@@ -155,18 +161,14 @@ const vendorInfoSchema = z
     serviceAreas: z
       .object({
         maxDistance: z.union([z.literal(10), z.literal(15), z.literal(25), z.literal(50)], {
-          errorMap: () => ({ message: 'Max distance must be 10, 15, 25, or 50 km' }),
+          error: 'Max distance must be 10, 15, 25, or 50 km',
         }),
       })
       .optional(),
     insuranceInfo: z
       .object({
         coverageAmount: z.number().positive('Coverage amount must be positive').optional(),
-        expirationDate: z
-          .string()
-          .datetime('Please provide a valid expiration date')
-          .transform((str) => new Date(str))
-          .optional(),
+        expirationDate: dateTimeInput('Please provide a valid expiration date').optional(),
         policyNumber: z
           .string()
           .max(100, 'Policy number must be less than 100 characters')
@@ -204,37 +206,32 @@ export const invitationDataSchema = z.object({
     .email('Please provide a valid email address')
     .max(255, 'Email must be less than 255 characters'),
 
-  role: z.enum(ROLE_VALIDATION.ALL_ROLES, {
-    errorMap: () => ({ message: 'Please provide a valid role' }),
+  role: z.enum(ROLE_VALIDATION.INVITABLE_ROLES, {
+    error: 'Please provide a valid role',
   }),
 
+  // vuid of the vendor organisation a team member joins
   linkedVendorUid: z
     .string()
+    .trim()
     .optional()
-    .refine(
-      (val) => {
-        if (!val) return true;
-        // Check if valid vendor UID (12 alphanumeric chars) or MongoDB ObjectId (24 hex chars)
-        return /^[A-Z0-9]{12}$/.test(val) || /^[0-9a-fA-F]{24}$/.test(val);
-      },
-      {
-        message:
-          'Vendor ID must be a valid vendor UID (12 alphanumeric characters) or MongoDB ObjectId (24 hex characters)',
-      }
-    ),
+    // Chosen from a dropdown, so a malformed value means the submitted data was altered
+    .refine((val) => !val || SHORT_UID_REGEX.test(val), {
+      error: (issue) => `Corrupted user data detected (${issue.input})`,
+    }),
 
   personalInfo: z.object({
     firstName: z
       .string()
       .min(2, 'First name must be at least 2 characters')
       .max(50, 'First name must be less than 50 characters')
-      .regex(/^[a-zA-Z\s\-']+$/, 'First name contains invalid characters'),
+      .regex(PERSON_NAME_REGEX, 'First name contains invalid characters'),
 
     lastName: z
       .string()
       .min(2, 'Last name must be at least 2 characters')
       .max(50, 'Last name must be less than 50 characters')
-      .regex(/^[a-zA-Z\s\-']+$/, 'Last name contains invalid characters'),
+      .regex(PERSON_NAME_REGEX, 'Last name contains invalid characters'),
 
     phoneNumber: z
       .string()
@@ -255,11 +252,7 @@ export const invitationDataSchema = z.object({
         .max(500, 'Invitation message must be less than 500 characters')
         .optional(),
 
-      expectedStartDate: z
-        .string()
-        .datetime('Please provide a valid date')
-        .transform((str) => new Date(str))
-        .optional(),
+      expectedStartDate: dateTimeInput('Please provide a valid date').optional(),
 
       employeeInfo: employeeInfoSchema,
       vendorInfo: vendorInfoSchema,
@@ -267,9 +260,14 @@ export const invitationDataSchema = z.object({
     })
     .optional(),
 
+  // The invite form sends role info top-level; InvitationController moves it into metadata
+  employeeInfo: employeeInfoSchema,
+  vendorInfo: vendorInfoSchema,
+  tenantInfo: tenantInfoSchema,
+
   status: z
     .enum(['draft', 'pending'], {
-      errorMap: () => ({ message: 'Status must be either draft or pending' }),
+      error: 'Status must be either draft or pending',
     })
     .default('pending'),
 });
@@ -328,6 +326,11 @@ export const acceptInvitationSchema = z
 
     policies: policiesSchema.optional(),
 
+    termsAccepted: z.literal(true, {
+      error: 'You must accept the terms of service and privacy policy',
+    }),
+    newsletterOptIn: z.boolean().optional(),
+
     firstName: z.string().min(2, 'First name must be at least 2 characters').max(50).optional(),
     lastName: z.string().min(2, 'Last name must be at least 2 characters').max(50).optional(),
     consentDate: z
@@ -374,12 +377,12 @@ export const getInvitationsQuerySchema = z.object({
         .optional(),
       sortBy: z
         .enum(['createdAt', 'inviteeEmail', 'status'], {
-          errorMap: () => ({ message: 'Invalid sortBy value' }),
+          error: 'Invalid sortBy value',
         })
         .optional(),
       order: z
         .enum(['asc', 'desc'], {
-          errorMap: () => ({ message: 'Invalid sortOrder value' }),
+          error: 'Invalid sortOrder value',
         })
         .optional(),
     })
@@ -388,12 +391,12 @@ export const getInvitationsQuerySchema = z.object({
     .object({
       status: z
         .enum(['draft', 'pending', 'accepted', 'expired', 'revoked', 'sent'], {
-          errorMap: () => ({ message: 'Invalid status value' }),
+          error: 'Invalid status value',
         })
         .optional(),
       role: z
         .enum(ROLE_VALIDATION.ALL_ROLES, {
-          errorMap: () => ({ message: 'Invalid role value' }),
+          error: 'Invalid role value',
         })
         .optional(),
     })
@@ -408,6 +411,8 @@ export const iuidSchema = z.object({
   iuid: z.string().min(10, 'Invalid invitation ID').max(255, 'Invalid invitation ID'),
 });
 
+export const cuidAndIuidSchema = iuidSchema.merge(validateTokenAndCuidSchema.pick({ cuid: true }));
+
 export const invitationCsvSchema = z
   .object({
     inviteeEmail: z
@@ -415,23 +420,25 @@ export const invitationCsvSchema = z
       .email('Please provide a valid email address')
       .max(255, 'Email must be less than 255 characters'),
 
-    role: z.enum(ROLE_VALIDATION.ALL_ROLES, {
-      errorMap: () => ({ message: 'Please provide a valid role' }),
+    role: z.enum(ROLE_VALIDATION.INVITABLE_ROLES, {
+      error: 'Please provide a valid role',
     }),
 
     linkedVendorUid: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         // Handle empty strings
         if (!str || str.trim() === '') {
           return undefined;
         }
         const trimmed = str.trim();
-        // Check if valid vendor UID (12 chars with letters, numbers, dashes, underscores) or MongoDB ObjectId (24 hex chars)
-        if (!/^[A-Z0-9_-]{12}$/.test(trimmed) && !/^[0-9a-fA-F]{24}$/.test(trimmed)) {
-          throw new Error(
-            'linkedVendorUid must be a valid vendor UID (12 characters: letters, numbers, dashes, underscores) or MongoDB ObjectId (24 hex characters)'
-          );
+        if (!SHORT_UID_REGEX.test(trimmed)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'linkedVendorUid is not a valid vendor ID. Check the value for typos or extra characters.',
+          });
+          return z.NEVER;
         }
         return trimmed;
       })
@@ -441,13 +448,13 @@ export const invitationCsvSchema = z
       .string()
       .min(2, 'First name must be at least 2 characters')
       .max(50, 'First name must be less than 50 characters')
-      .regex(/^[a-zA-Z\s\-']+$/, 'First name contains invalid characters'),
+      .regex(PERSON_NAME_REGEX, 'First name contains invalid characters'),
 
     lastName: z
       .string()
       .min(2, 'Last name must be at least 2 characters')
       .max(50, 'Last name must be less than 50 characters')
-      .regex(/^[a-zA-Z\s\-']+$/, 'Last name contains invalid characters'),
+      .regex(PERSON_NAME_REGEX, 'Last name contains invalid characters'),
 
     phoneNumber: z
       .string()
@@ -462,7 +469,7 @@ export const invitationCsvSchema = z
 
     status: z
       .enum(['draft', 'pending'], {
-        errorMap: () => ({ message: 'Status must be either draft or pending' }),
+        error: 'Status must be either draft or pending',
       })
       .default('pending'),
 
@@ -473,7 +480,7 @@ export const invitationCsvSchema = z
 
     expectedStartDate: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
@@ -490,7 +497,11 @@ export const invitationCsvSchema = z
         }
 
         if (isNaN(parsedDate.getTime())) {
-          throw new Error('Please provide a valid date (formats: YYYY-MM-DD, MM/DD/YYYY)');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide a valid date (formats: YYYY-MM-DD, MM/DD/YYYY)',
+          });
+          return z.NEVER;
         }
 
         return parsedDate;
@@ -499,7 +510,7 @@ export const invitationCsvSchema = z
 
     employeeInfo_department: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
@@ -516,9 +527,11 @@ export const invitationCsvSchema = z
 
         const department = departmentMap[trimmed];
         if (!department) {
-          throw new Error(
-            `Invalid department. Must be one of: ${Object.keys(departmentMap).join(', ')}`
-          );
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Invalid department. Must be one of: ${Object.keys(departmentMap).join(', ')}`,
+          });
+          return z.NEVER;
         }
         return department;
       })
@@ -533,17 +546,33 @@ export const invitationCsvSchema = z
       .optional(),
     employeeInfo_reportsTo: z
       .string()
-      .transform((str) => (str && str.trim() !== '' ? str : undefined))
+      .transform((str, ctx) => {
+        const trimmed = str?.trim();
+        if (!trimmed) return undefined;
+        if (!SHORT_UID_REGEX.test(trimmed)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'Reports To is not a valid supervisor ID. Check the value for typos or extra characters.',
+          });
+          return z.NEVER;
+        }
+        return trimmed;
+      })
       .optional(),
     employeeInfo_startDate: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
         const date = new Date(str);
         if (isNaN(date.getTime())) {
-          throw new Error('Please provide a valid start date');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide a valid start date',
+          });
+          return z.NEVER;
         }
         return date;
       })
@@ -568,11 +597,15 @@ export const invitationCsvSchema = z
       .optional(),
     vendorInfo_yearsInBusiness: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') return undefined;
         const num = parseInt(str, 10);
         if (isNaN(num) || num < 0 || num > 150) {
-          throw new Error('Years in business must be between 0 and 150');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Years in business must be between 0 and 150',
+          });
+          return z.NEVER;
         }
         return num;
       })
@@ -587,7 +620,7 @@ export const invitationCsvSchema = z
       .optional(),
     vendorInfo_contactPerson_email: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
@@ -596,7 +629,11 @@ export const invitationCsvSchema = z
         const emailSchema = z.string().email();
         const result = emailSchema.safeParse(trimmed);
         if (!result.success) {
-          throw new Error('Please provide a valid contact person email');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide a valid contact person email',
+          });
+          return z.NEVER;
         }
         return trimmed;
       })
@@ -623,11 +660,15 @@ export const invitationCsvSchema = z
       .optional(),
     tenantInfo_employerMonthlyIncome: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') return undefined;
         const num = parseFloat(str);
         if (isNaN(num) || num < 0) {
-          throw new Error('Monthly income must be a positive number');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Monthly income must be a positive number',
+          });
+          return z.NEVER;
         }
         return num;
       })
@@ -642,7 +683,7 @@ export const invitationCsvSchema = z
       .optional(),
     tenantInfo_employerContactEmail: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
@@ -650,7 +691,11 @@ export const invitationCsvSchema = z
         const emailSchema = z.string().email();
         const result = emailSchema.safeParse(trimmed);
         if (!result.success) {
-          throw new Error('Please provide a valid employer contact email');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide a valid employer contact email',
+          });
+          return z.NEVER;
         }
         return trimmed;
       })
@@ -661,15 +706,18 @@ export const invitationCsvSchema = z
       .optional(),
     tenantInfo_emergencyContactPhone: z
       .string()
-      .transform((str) => (str && str.trim() !== '' ? str : undefined))
-      .optional(),
+      .optional()
+      .refine((val) => !val || val.trim() === '' || isValidPhoneNumber(val), {
+        message: 'Invalid emergency contact phone number',
+      })
+      .transform((val) => (val && val.trim() !== '' ? val : undefined)),
     tenantInfo_emergencyContactRelationship: z
       .string()
       .transform((str) => (str && str.trim() !== '' ? str : undefined))
       .optional(),
     tenantInfo_emergencyContactEmail: z
       .string()
-      .transform((str) => {
+      .transform((str, ctx) => {
         if (!str || str.trim() === '') {
           return undefined;
         }
@@ -677,7 +725,11 @@ export const invitationCsvSchema = z
         const emailSchema = z.string().email();
         const result = emailSchema.safeParse(trimmed);
         if (!result.success) {
-          throw new Error('Please provide a valid emergency contact email');
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide a valid emergency contact email',
+          });
+          return z.NEVER;
         }
         return trimmed;
       })
@@ -742,7 +794,7 @@ export const invitationCsvSchema = z
               data.tenantInfo_emergencyContactEmail
                 ? {
                     name: data.tenantInfo_emergencyContactName,
-                    phone: data.tenantInfo_emergencyContactPhone,
+                    phone: toE164PhoneNumber(data.tenantInfo_emergencyContactPhone),
                     relationship: data.tenantInfo_emergencyContactRelationship,
                     email: data.tenantInfo_emergencyContactEmail,
                   }
@@ -772,24 +824,29 @@ export const invitationCsvSchema = z
                       data.vendorInfo_contactPerson_name || data.firstName + ' ' + data.lastName,
                     jobTitle: data.vendorInfo_contactPerson_jobTitle || 'Owner',
                     email: data.vendorInfo_contactPerson_email || data.inviteeEmail,
-                    phone: data.vendorInfo_contactPerson_phone || data.phoneNumber,
+                    phone: toE164PhoneNumber(
+                      data.vendorInfo_contactPerson_phone || data.phoneNumber
+                    ),
                   }
                 : {
                     name: data.firstName + ' ' + data.lastName,
                     jobTitle: 'Owner',
                     email: data.inviteeEmail,
-                    phone: data.phoneNumber || '',
+                    phone: toE164PhoneNumber(data.phoneNumber) || '',
                   },
           }
         : undefined;
 
+    // Same shape as the single-invite form: a primary vendor's business details sit flat in
+    // metadata.vendorInfo, which is what invitation acceptance reads to create the vendor.
+    // (The Invitation model has no other vendor fields — anything else is dropped on save.)
     const vendorInfo =
       data.role === 'vendor'
         ? {
             isLinkedAccount: Boolean(isVendorTeamMember),
-            // For primary vendors, linkedVendorUid will be populated after vendor entity creation
-            // For team members, use the CSV linkedVendorUid as a temporary group identifier
+            // Team members join an existing vendor organisation by its vuid
             linkedVendorUid: isVendorTeamMember ? data.linkedVendorUid : undefined,
+            ...(vendorEntityData ?? {}),
           }
         : undefined;
 
@@ -801,7 +858,7 @@ export const invitationCsvSchema = z
       personalInfo: {
         firstName: data.firstName,
         lastName: data.lastName,
-        phoneNumber: data.phoneNumber,
+        phoneNumber: toE164PhoneNumber(data.phoneNumber),
       },
       metadata: {
         inviteMessage: data.inviteMessage,
@@ -809,10 +866,6 @@ export const invitationCsvSchema = z
         employeeInfo,
         vendorInfo,
         tenantInfo,
-        vendorEntityData,
-        isPrimaryVendor,
-        isVendorTeamMember,
-        csvGroupId: data.linkedVendorUid, // CSV group identifier for linking vendors and team members
       },
     };
   });
@@ -820,13 +873,13 @@ export const invitationCsvSchema = z
 export const processPendingQuerySchema = z.object({
   timeline: z
     .enum(['24h', '48h', '72h', '7d'], {
-      errorMap: () => ({ message: 'Timeline must be one of: 24h, 48h, 72h, 7d' }),
+      error: 'Timeline must be one of: 24h, 48h, 72h, 7d',
     })
     .optional(),
 
   role: z
     .enum(ROLE_VALIDATION.ALL_ROLES, {
-      errorMap: () => ({ message: 'Invalid role value' }),
+      error: 'Invalid role value',
     })
     .optional(),
 
@@ -841,26 +894,4 @@ export const processPendingQuerySchema = z.object({
     .string()
     .transform((str) => str.toLowerCase() === 'true')
     .optional(),
-});
-
-export const bulkCreationQuerySchema = z.object({
-  mode: z
-    .enum(['invite', 'bulk_create'], {
-      errorMap: () => ({ message: 'Mode must be either invite or bulk_create' }),
-    })
-    .default('invite'),
-
-  send_notifications: z
-    .string()
-    .optional()
-    .default('false')
-    .transform((str) => str.toLowerCase() === 'true'),
-
-  password_length: z
-    .string()
-    .regex(/^\d+$/, 'Password length must be a positive number')
-    .optional()
-    .default('12')
-    .transform((str) => parseInt(str, 10))
-    .refine((num) => num >= 8 && num <= 20, 'Password length must be between 8 and 20'),
 });

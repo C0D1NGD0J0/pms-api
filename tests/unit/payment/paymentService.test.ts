@@ -7,22 +7,24 @@ jest.mock('@shared/middlewares', () => ({
 jest.mock('@di/index', () => ({ container: {} }));
 
 import { InvoiceDAO } from '@dao/invoiceDAO';
+import { envVariables } from '@shared/config';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { PaymentService } from '@services/payments/payments.service';
-import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
 import { RentPaymentService } from '@services/payments/rentPayment.service';
 import { PayoutAccountService } from '@services/payments/payoutAccount.service';
 import { PaymentWebhookService } from '@services/payments/paymentWebhook.service';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
+import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { SubscriptionPlanConfig, subscriptionPlanConfig } from '@services/subscription';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import {
   PaymentRecordStatus,
   PaymentRecordType,
+  PaymentErrorCode,
   PaymentMethod,
 } from '@interfaces/payments.interface';
 import {
@@ -99,6 +101,7 @@ const makeServiceWithMocks = (
     calculatePaymentGatewayFee: jest.fn().mockReturnValue(80),
     calculateAchApplicationFee: jest.fn().mockReturnValue(100),
     getTransactionFeePercent: jest.fn().mockReturnValue(2.5),
+    calculateRentFees: SubscriptionPlanConfig.prototype.calculateRentFees,
   } as unknown as jest.Mocked<SubscriptionPlanConfig>;
   const queueFactory = { getQueue: jest.fn() } as any;
   const invoiceDAO = {} as any;
@@ -126,6 +129,7 @@ const makeServiceWithMocks = (
   });
 
   const maintenancePaymentService = new MaintenancePaymentService({
+    maintenanceRequestDAO: {} as any,
     paymentGatewayService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
@@ -255,7 +259,10 @@ describe('PaymentService - setup payment method webhooks', () => {
     });
 
     expect(mockProfileDAO.update).toHaveBeenCalledWith(
-      { user: new Types.ObjectId(tenantId) },
+      {
+        user: new Types.ObjectId(tenantId),
+        [`tenantInfo.padMandateDetails.${pmAccountId}.mandateId`]: { $ne: 'mandate_123' },
+      },
       {
         $set: expect.objectContaining({
           [`tenantInfo.paymentMethods.${pmAccountId}`]: 'pm_123',
@@ -312,12 +319,12 @@ describe('PaymentService - cancelPayment', () => {
     mockClientDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<ClientDAO>;
     mockProfileDAO = { findById: jest.fn() } as unknown as jest.Mocked<ProfileDAO>;
     mockPaymentGatewayService = {
-      voidInvoice: jest.fn(),
+      cancelCharge: jest.fn(),
     } as unknown as jest.Mocked<PaymentGatewayService>;
     mockEmitterService = { emit: jest.fn(), on: jest.fn() };
 
     mockProfileDAO.findById.mockResolvedValue(mockTenantProfile as any);
-    mockPaymentGatewayService.voidInvoice.mockResolvedValue({ success: true, data: null } as any);
+    mockPaymentGatewayService.cancelCharge.mockResolvedValue({ success: true, data: null } as any);
 
     paymentService = makeServiceWithMocks({
       paymentDAO: mockPaymentDAO,
@@ -370,7 +377,7 @@ describe('PaymentService - cancelPayment', () => {
 
     expect(mockPaymentDAO.updateById.mock.calls[0][1]).toMatchObject({
       status: PaymentRecordStatus.CANCELLED,
-      $push: { notes: expect.objectContaining({ text: 'Cancelled: Tenant moved out' }) },
+      $push: { notes: expect.objectContaining({ note: 'Cancelled: Tenant moved out' }) },
     });
   });
 
@@ -400,6 +407,73 @@ describe('PaymentService - cancelPayment', () => {
     mockClientDAO.findFirst.mockResolvedValue({ cuid: CUID } as any);
     mockPaymentDAO.findFirst.mockResolvedValue(null);
     await expect(paymentService.cancelPayment(CUID, PYTUID)).rejects.toThrow(NotFoundError);
+  });
+
+  describe('voiding a PAID manual entry', () => {
+    const MANAGER_ID = new Types.ObjectId().toString();
+    const makeManualPaid = (overrides: Record<string, any> = {}) =>
+      makePayment({ status: PaymentRecordStatus.PAID, isManualEntry: true, ...overrides });
+
+    beforeEach(() => {
+      mockClientDAO.findFirst.mockResolvedValue({ cuid: CUID } as any);
+      (mockPaymentDAO as any).update = jest.fn();
+    });
+
+    it('lets a manager void a manual PAID entry with a reason, without any gateway call', async () => {
+      const payment = makeManualPaid();
+      mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+      (mockPaymentDAO as any).update.mockReturnValue(
+        Promise.resolve({ ...payment, status: PaymentRecordStatus.CANCELLED })
+      );
+
+      const result = await paymentService.cancelPayment(CUID, PYTUID, 'Entered twice', {
+        role: 'manager',
+        userId: MANAGER_ID,
+      });
+
+      expect(result.data.status).toBe(PaymentRecordStatus.CANCELLED);
+      expect((mockPaymentDAO as any).update).toHaveBeenCalledWith(
+        expect.objectContaining({ status: PaymentRecordStatus.PAID, isManualEntry: true }),
+        expect.objectContaining({
+          $set: expect.objectContaining({ status: PaymentRecordStatus.CANCELLED }),
+          $push: {
+            notes: expect.objectContaining({
+              note: 'Manual entry voided: Entered twice',
+              author: MANAGER_ID,
+            }),
+          },
+        })
+      );
+      expect(mockPaymentGatewayService.cancelCharge).not.toHaveBeenCalled();
+    });
+
+    it('rejects staff and callers without a role', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(makeManualPaid() as any);
+
+      await expect(
+        paymentService.cancelPayment(CUID, PYTUID, 'oops', { role: 'staff', userId: MANAGER_ID })
+      ).rejects.toThrow(ForbiddenError);
+      await expect(paymentService.cancelPayment(CUID, PYTUID, 'oops')).rejects.toThrow(
+        ForbiddenError
+      );
+      expect((mockPaymentDAO as any).update).not.toHaveBeenCalled();
+    });
+
+    it('requires a reason', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(makeManualPaid() as any);
+      await expect(
+        paymentService.cancelPayment(CUID, PYTUID, '  ', { role: 'admin', userId: MANAGER_ID })
+      ).rejects.toThrow(BadRequestError);
+    });
+
+    it('never voids a paid online payment', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(
+        makeManualPaid({ isManualEntry: false, gatewayChargeId: 'ch_1' }) as any
+      );
+      await expect(
+        paymentService.cancelPayment(CUID, PYTUID, 'x', { role: 'super-admin', userId: MANAGER_ID })
+      ).rejects.toThrow('refund it instead');
+    });
   });
 
   it('should throw BadRequestError when payment is already PAID or CANCELLED', async () => {
@@ -446,7 +520,7 @@ describe('PaymentService - cancelPayment', () => {
 
     await paymentService.cancelPayment(CUID, PYTUID);
 
-    expect(mockPaymentGatewayService.voidInvoice).toHaveBeenCalledWith('stripe', 'in_test_abc123');
+    expect(mockPaymentGatewayService.cancelCharge).toHaveBeenCalledWith('stripe', 'in_test_abc123');
   });
 
   it('should skip Stripe void when no gatewayPaymentId exists', async () => {
@@ -460,7 +534,7 @@ describe('PaymentService - cancelPayment', () => {
 
     await paymentService.cancelPayment(CUID, PYTUID);
 
-    expect(mockPaymentGatewayService.voidInvoice).not.toHaveBeenCalled();
+    expect(mockPaymentGatewayService.cancelCharge).not.toHaveBeenCalled();
   });
 
   it('should still cancel locally when Stripe void fails', async () => {
@@ -471,7 +545,7 @@ describe('PaymentService - cancelPayment', () => {
       ...payment,
       status: PaymentRecordStatus.CANCELLED,
     } as any);
-    mockPaymentGatewayService.voidInvoice.mockResolvedValue({
+    mockPaymentGatewayService.cancelCharge.mockResolvedValue({
       success: false,
       data: null,
       message: 'Stripe error',
@@ -712,14 +786,14 @@ describe('PaymentService - getPaymentStats', () => {
     mockClientDAO = {
       findFirst: jest.fn().mockResolvedValue({ cuid: CUID }),
     } as unknown as jest.Mocked<ClientDAO>;
-    mockPaymentDAO = { findByCuid: jest.fn() } as unknown as jest.Mocked<PaymentDAO>;
+    mockPaymentDAO = { list: jest.fn() } as unknown as jest.Mocked<PaymentDAO>;
     paymentService = makeServiceWithMocks({ clientDAO: mockClientDAO, paymentDAO: mockPaymentDAO });
   });
 
   afterEach(() => jest.clearAllMocks());
 
   it('should aggregate mixed statuses: collected, pending, overdue, refunded, expectedRevenue', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         makeStat(PaymentRecordStatus.PAID, 200000),
         makeStat(PaymentRecordStatus.PAID, 150000),
@@ -741,7 +815,7 @@ describe('PaymentService - getPaymentStats', () => {
   });
 
   it('should use refund.amount (not baseAmount) for partial refunds', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [makeStat(PaymentRecordStatus.REFUNDED, 100000, { refund: { amount: 40000 } })],
       total: 1,
     } as any);
@@ -751,8 +825,50 @@ describe('PaymentService - getPaymentStats', () => {
     expect(result.data.refunded).toBe(40000);
   });
 
+  it('should count a staged PENDING_REFUND deposit as still collected, not refunded', async () => {
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [
+        makeStat(PaymentRecordStatus.PENDING_REFUND, 150000, {
+          paymentType: PaymentRecordType.SECURITY_DEPOSIT,
+          refund: { amount: 100000 },
+        }),
+      ],
+      total: 1,
+    } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(result.data.collected).toBe(150000);
+    expect(result.data.expectedRevenue).toBe(150000);
+    expect(result.data.refunded).toBe(0);
+  });
+
+  it('should page through every payment instead of stopping at the DAO page cap', async () => {
+    const fullPage = Array.from({ length: 1000 }, () => ({
+      ...makeStat(PaymentRecordStatus.PAID, 100),
+      _id: new Types.ObjectId(),
+    }));
+    mockPaymentDAO.list
+      .mockResolvedValueOnce({ items: fullPage } as any)
+      .mockResolvedValueOnce({ items: [makeStat(PaymentRecordStatus.PAID, 500)] } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(mockPaymentDAO.list).toHaveBeenCalledTimes(2);
+    expect(mockPaymentDAO.list).toHaveBeenLastCalledWith(
+      {
+        $and: [
+          { cuid: CUID, deletedAt: null, vendorId: { $exists: false } },
+          { _id: { $gt: fullPage[999]._id } },
+        ],
+      },
+      expect.objectContaining({ sort: { _id: 1 }, limit: 1000 })
+    );
+    expect(result.data.collected).toBe(100500);
+  });
+
   it('should calculate collectionRate as percentage of collected vs expected', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         makeStat(PaymentRecordStatus.PAID, 75000),
         makeStat(PaymentRecordStatus.PENDING, 25000),
@@ -766,7 +882,7 @@ describe('PaymentService - getPaymentStats', () => {
   });
 
   it('should return 0 for all stats when there are no payments', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({ items: [], total: 0 } as any);
+    mockPaymentDAO.list.mockResolvedValue({ items: [], total: 0 } as any);
 
     const result = await paymentService.getPaymentStats(CUID);
 
@@ -790,31 +906,38 @@ describe('PaymentService - getPaymentStats (tenant auto-scope)', () => {
   let mockPaymentDAO: jest.Mocked<PaymentDAO>;
   let mockClientDAO: jest.Mocked<ClientDAO>;
   let mockProfileDAO: jest.Mocked<ProfileDAO>;
+  let mockUserDAO: jest.Mocked<UserDAO>;
 
   const TENANT_USER_ID = new Types.ObjectId().toString();
   const TENANT_PROFILE_ID = new Types.ObjectId().toString();
+  const OTHER_TENANT_USER_ID = new Types.ObjectId().toString();
   const OTHER_TENANT_PROFILE_ID = new Types.ObjectId().toString();
+  const OTHER_TENANT_UID = 'OTHER-TENANT-UID';
 
   beforeEach(() => {
     mockClientDAO = {
       findFirst: jest.fn().mockResolvedValue({ cuid: CUID }),
     } as unknown as jest.Mocked<ClientDAO>;
     mockPaymentDAO = {
-      findByCuid: jest.fn().mockResolvedValue({ items: [], total: 0 }),
+      list: jest.fn().mockResolvedValue({ items: [], total: 0 }),
     } as unknown as jest.Mocked<PaymentDAO>;
     mockProfileDAO = {
       findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(TENANT_PROFILE_ID) }),
     } as unknown as jest.Mocked<ProfileDAO>;
+    mockUserDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(OTHER_TENANT_USER_ID) }),
+    } as unknown as jest.Mocked<UserDAO>;
     paymentService = makeServiceWithMocks({
       clientDAO: mockClientDAO,
       paymentDAO: mockPaymentDAO,
       profileDAO: mockProfileDAO,
+      userDAO: mockUserDAO,
     });
   });
 
   afterEach(() => jest.clearAllMocks());
 
-  it('ignores provided tenantId and auto-scopes to requesting tenant profile when role is tenant', async () => {
+  it('ignores a requested tenant and auto-scopes to the requesting tenant profile when role is tenant', async () => {
     const context = {
       currentuser: {
         sub: TENANT_USER_ID,
@@ -822,20 +945,33 @@ describe('PaymentService - getPaymentStats (tenant auto-scope)', () => {
       },
     } as any;
 
-    await paymentService.getPaymentStats(CUID, context, OTHER_TENANT_PROFILE_ID);
+    await paymentService.getPaymentStats(CUID, context, OTHER_TENANT_UID);
 
-    // profileDAO.findFirst should be called with the requester's own userId (sub), not the caller-supplied tenantId
-    expect(mockProfileDAO.findFirst).toHaveBeenCalledWith({ user: expect.any(Types.ObjectId) });
-
-    // findByCuid should receive the auto-resolved profile id, not OTHER_TENANT_PROFILE_ID
-    expect(mockPaymentDAO.findByCuid).toHaveBeenCalledWith(
-      CUID,
-      expect.objectContaining({ tenantId: TENANT_PROFILE_ID }),
+    // The requester's own profile is used — the requested tenant uid is never looked up
+    expect(mockProfileDAO.findFirst).toHaveBeenCalledWith({
+      user: new Types.ObjectId(TENANT_USER_ID),
+    });
+    expect(mockUserDAO.findFirst).not.toHaveBeenCalled();
+    expect(mockPaymentDAO.list).toHaveBeenCalledWith(
+      expect.objectContaining({ cuid: CUID, tenant: TENANT_PROFILE_ID }),
       expect.anything()
     );
   });
 
-  it('uses provided tenantId directly when role is not tenant (PM/admin)', async () => {
+  it('fails closed when the requesting tenant has no profile', async () => {
+    mockProfileDAO.findFirst.mockResolvedValue(null);
+    const context = {
+      currentuser: { sub: TENANT_USER_ID, client: { role: 'tenant', cuid: CUID } },
+    } as any;
+
+    await expect(paymentService.getPaymentStats(CUID, context)).rejects.toThrow(NotFoundError);
+    expect(mockPaymentDAO.list).not.toHaveBeenCalled();
+  });
+
+  it('resolves a requested tenant uid within the client when role is not tenant (PM/admin)', async () => {
+    mockProfileDAO.findFirst.mockResolvedValue({
+      _id: new Types.ObjectId(OTHER_TENANT_PROFILE_ID),
+    } as any);
     const context = {
       currentuser: {
         sub: 'admin-user-id',
@@ -843,27 +979,164 @@ describe('PaymentService - getPaymentStats (tenant auto-scope)', () => {
       },
     } as any;
 
-    await paymentService.getPaymentStats(CUID, context, OTHER_TENANT_PROFILE_ID);
+    await paymentService.getPaymentStats(CUID, context, OTHER_TENANT_UID);
 
-    // profileDAO.findFirst should NOT be called — PM tenantId is passed through directly
-    expect(mockProfileDAO.findFirst).not.toHaveBeenCalled();
-
-    expect(mockPaymentDAO.findByCuid).toHaveBeenCalledWith(
-      CUID,
-      expect.objectContaining({ tenantId: OTHER_TENANT_PROFILE_ID }),
+    expect(mockUserDAO.findFirst).toHaveBeenCalledWith({
+      uid: OTHER_TENANT_UID,
+      'cuids.cuid': CUID,
+    });
+    expect(mockProfileDAO.findFirst).toHaveBeenCalledWith({
+      user: new Types.ObjectId(OTHER_TENANT_USER_ID),
+    });
+    expect(mockPaymentDAO.list).toHaveBeenCalledWith(
+      expect.objectContaining({ cuid: CUID, tenant: OTHER_TENANT_PROFILE_ID }),
       expect.anything()
     );
   });
 
-  it('returns client-wide stats (no tenantId filter) when no context and no tenantId provided', async () => {
+  it('rejects a requested tenant uid that does not belong to the client', async () => {
+    mockUserDAO.findFirst.mockResolvedValue(null);
+    const context = { currentuser: { sub: 'admin-user-id', client: { role: 'admin' } } } as any;
+
+    await expect(paymentService.getPaymentStats(CUID, context, 'FOREIGN-UID')).rejects.toThrow(
+      'Tenant not found for this account'
+    );
+    expect(mockPaymentDAO.list).not.toHaveBeenCalled();
+  });
+
+  it('returns client-wide stats (no tenant filter) when no context and no tenant uid provided', async () => {
     await paymentService.getPaymentStats(CUID);
 
     expect(mockProfileDAO.findFirst).not.toHaveBeenCalled();
-    expect(mockPaymentDAO.findByCuid).toHaveBeenCalledWith(
-      CUID,
-      expect.not.objectContaining({ tenantId: expect.anything() }),
+    expect(mockPaymentDAO.list).toHaveBeenCalledWith(
+      expect.not.objectContaining({ tenant: expect.anything() }),
       expect.anything()
     );
+  });
+});
+
+describe('PaymentService - listPayments (tenant scope)', () => {
+  let paymentService: PaymentService;
+  let mockPaymentDAO: jest.Mocked<PaymentDAO>;
+  let mockProfileDAO: jest.Mocked<ProfileDAO>;
+  let mockUserDAO: jest.Mocked<UserDAO>;
+
+  const TENANT_USER_ID = new Types.ObjectId();
+  const TENANT_PROFILE_ID = new Types.ObjectId();
+  const TENANT_UID = 'TENANT-UID-1';
+
+  beforeEach(() => {
+    mockPaymentDAO = {
+      list: jest.fn().mockResolvedValue({ items: [], pagination: null }),
+    } as unknown as jest.Mocked<PaymentDAO>;
+    mockProfileDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: TENANT_PROFILE_ID }),
+    } as unknown as jest.Mocked<ProfileDAO>;
+    mockUserDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: TENANT_USER_ID }),
+    } as unknown as jest.Mocked<UserDAO>;
+    paymentService = makeServiceWithMocks({
+      clientDAO: {
+        findFirst: jest.fn().mockResolvedValue({ cuid: CUID }),
+      } as unknown as jest.Mocked<ClientDAO>,
+      paymentDAO: mockPaymentDAO,
+      profileDAO: mockProfileDAO,
+      userDAO: mockUserDAO,
+    });
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  const staffContext = { currentuser: { sub: 'pm-id', client: { role: 'manager' } } } as any;
+
+  it('filters by the profile of the requested tenant uid, scoped to the client', async () => {
+    await paymentService.listPayments(CUID, { tenantUid: TENANT_UID }, staffContext);
+
+    expect(mockUserDAO.findFirst).toHaveBeenCalledWith({ uid: TENANT_UID, 'cuids.cuid': CUID });
+    expect(mockProfileDAO.findFirst).toHaveBeenCalledWith({ user: TENANT_USER_ID });
+    expect(mockPaymentDAO.list.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ tenant: TENANT_PROFILE_ID })
+    );
+  });
+
+  it('rejects a tenant uid from another client', async () => {
+    mockUserDAO.findFirst.mockResolvedValue(null);
+
+    await expect(
+      paymentService.listPayments(CUID, { tenantUid: 'FOREIGN-UID' }, staffContext)
+    ).rejects.toThrow('Tenant not found for this account');
+    expect(mockPaymentDAO.list).not.toHaveBeenCalled();
+  });
+
+  it('scopes a tenant to their own payments without a tenant uid', async () => {
+    const tenantContext = {
+      currentuser: { sub: TENANT_USER_ID.toString(), client: { role: 'tenant' } },
+    } as any;
+
+    await paymentService.listPayments(CUID, { tenantUid: 'SOMEONE-ELSE' }, tenantContext);
+
+    expect(mockUserDAO.findFirst).not.toHaveBeenCalled();
+    expect(mockPaymentDAO.list.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ tenant: TENANT_PROFILE_ID })
+    );
+  });
+
+  it('fails closed when the requesting tenant has no profile', async () => {
+    mockProfileDAO.findFirst.mockResolvedValue(null);
+    const tenantContext = {
+      currentuser: { sub: TENANT_USER_ID.toString(), client: { role: 'tenant' } },
+    } as any;
+
+    await expect(paymentService.listPayments(CUID, {}, tenantContext)).rejects.toThrow(
+      NotFoundError
+    );
+    expect(mockPaymentDAO.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('PaymentService - createRentPayment (tenant uid)', () => {
+  const TENANT_USER_ID = new Types.ObjectId();
+
+  it('resolves tenantUid to the internal user id before delegating to the rent service', async () => {
+    const mockUserDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: TENANT_USER_ID }),
+    } as unknown as jest.Mocked<UserDAO>;
+    const paymentService = makeServiceWithMocks({ userDAO: mockUserDAO });
+    const delegate = jest
+      .spyOn((paymentService as any).rentPaymentService, 'createRentPayment')
+      .mockResolvedValue({ success: true, data: {} } as any);
+
+    await paymentService.createRentPayment(CUID, {
+      paymentType: PaymentRecordType.RENT,
+      leaseId: 'LUID-1',
+      tenantUid: 'TENANT-UID-1',
+      dueDate: new Date('2026-04-01'),
+    });
+
+    expect(mockUserDAO.findFirst).toHaveBeenCalledWith({
+      uid: 'TENANT-UID-1',
+      'cuids.cuid': CUID,
+    });
+    const forwarded = delegate.mock.calls[0][1] as Record<string, unknown>;
+    expect(forwarded.tenantId).toBe(TENANT_USER_ID.toString());
+    expect(forwarded).not.toHaveProperty('tenantUid');
+  });
+
+  it('rejects a tenantUid that does not belong to the client', async () => {
+    const paymentService = makeServiceWithMocks({
+      userDAO: { findFirst: jest.fn().mockResolvedValue(null) } as unknown as jest.Mocked<UserDAO>,
+    });
+    const delegate = jest.spyOn((paymentService as any).rentPaymentService, 'createRentPayment');
+
+    await expect(
+      paymentService.createRentPayment(CUID, {
+        paymentType: PaymentRecordType.RENT,
+        leaseId: 'LUID-1',
+        tenantUid: 'FOREIGN-UID',
+        dueDate: new Date('2026-04-01'),
+      })
+    ).rejects.toThrow('Tenant not found for this account');
+    expect(delegate).not.toHaveBeenCalled();
   });
 });
 
@@ -880,6 +1153,7 @@ describe('PaymentService - recordManualPayment', () => {
 
   const USER_ID = new Types.ObjectId().toString();
   const TENANT_ID = new Types.ObjectId().toString();
+  const TENANT_UID = 'TENANT-UID-1';
   const LEASE_ID = new Types.ObjectId().toString();
 
   const makeProfile = (overrides: Record<string, any> = {}) => ({
@@ -891,6 +1165,7 @@ describe('PaymentService - recordManualPayment', () => {
     _id: new Types.ObjectId(),
     luid: LEASE_ID,
     cuid: CUID,
+    tenantId: new Types.ObjectId(TENANT_ID),
     ...overrides,
   });
   const makeClient = (overrides: Record<string, any> = {}) => ({
@@ -905,23 +1180,36 @@ describe('PaymentService - recordManualPayment', () => {
     paymentMethod: PaymentMethod.CASH,
     baseAmount: 150000,
     paidAt: new Date('2026-03-01'),
-    tenantId: TENANT_ID,
+    tenantUid: TENANT_UID,
     leaseId: LEASE_ID,
     period: { month: 3, year: 2026 },
     description: 'March rent - cash payment',
     ...overrides,
   });
 
+  let mockUserDAO: jest.Mocked<UserDAO>;
+
   beforeEach(() => {
-    mockPaymentDAO = { insert: jest.fn() } as unknown as jest.Mocked<PaymentDAO>;
+    mockPaymentDAO = {
+      insert: jest.fn(),
+      findFirst: jest.fn().mockResolvedValue(null),
+      list: jest.fn().mockResolvedValue({ items: [] }),
+    } as unknown as jest.Mocked<PaymentDAO>;
     mockClientDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<ClientDAO>;
     mockProfileDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<ProfileDAO>;
     mockLeaseDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<LeaseDAO>;
+    mockUserDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(TENANT_ID) }),
+    } as unknown as jest.Mocked<UserDAO>;
     paymentService = makeServiceWithMocks({
       paymentDAO: mockPaymentDAO,
       clientDAO: mockClientDAO,
       profileDAO: mockProfileDAO,
       leaseDAO: mockLeaseDAO,
+      userDAO: mockUserDAO,
+      subscriptionDAO: {
+        incrementUsageCounter: jest.fn().mockResolvedValue({ matched: true, modified: true }),
+      } as any,
     });
   });
 
@@ -1082,6 +1370,85 @@ describe('PaymentService - recordManualPayment', () => {
     expect(insert.lease).toBeUndefined();
   });
 
+  it('should derive currency from client settings.defaultCurrency when there is no lease', async () => {
+    mockClientDAO.findFirst.mockResolvedValue(
+      makeClient({ settings: { defaultCurrency: 'CAD' } }) as any
+    );
+    mockProfileDAO.findFirst.mockResolvedValue(makeProfile() as any);
+    mockPaymentDAO.insert.mockResolvedValue({} as any);
+
+    await paymentService.recordManualPayment(
+      CUID,
+      USER_ID,
+      USER_ID,
+      makeData({ leaseId: undefined })
+    );
+    expect(mockPaymentDAO.insert.mock.calls[0][0].currency).toBe('CAD');
+  });
+
+  it('should reject a tenant who does not belong to the client', async () => {
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    mockUserDAO.findFirst.mockResolvedValue(null);
+
+    await expect(
+      paymentService.recordManualPayment(CUID, USER_ID, USER_ID, makeData())
+    ).rejects.toThrow(NotFoundError);
+    expect(mockUserDAO.findFirst).toHaveBeenCalledWith({ uid: TENANT_UID, 'cuids.cuid': CUID });
+    expect(mockPaymentDAO.insert).not.toHaveBeenCalled();
+  });
+
+  it('should resolve the tenant uid to the profile stored on the payment', async () => {
+    const tenantProfile = makeProfile();
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    mockProfileDAO.findFirst.mockResolvedValue(tenantProfile as any);
+    mockLeaseDAO.findFirst.mockResolvedValue(makeLease() as any);
+    mockPaymentDAO.insert.mockResolvedValue({} as any);
+
+    await paymentService.recordManualPayment(CUID, USER_ID, USER_ID, makeData());
+
+    expect(mockProfileDAO.findFirst).toHaveBeenCalledWith({
+      user: new Types.ObjectId(TENANT_ID),
+    });
+    expect(mockPaymentDAO.insert.mock.calls[0][0].tenant).toEqual(tenantProfile._id);
+  });
+
+  it('should reject recording a payment where the requester is the tenant', async () => {
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    mockUserDAO.findFirst.mockResolvedValue({ _id: new Types.ObjectId(USER_ID) } as any);
+
+    await expect(
+      paymentService.recordManualPayment(CUID, USER_ID, USER_ID, makeData())
+    ).rejects.toThrow('where you are the tenant');
+    expect(mockPaymentDAO.insert).not.toHaveBeenCalled();
+  });
+
+  it('should reject when the tenant is not the tenant on the lease', async () => {
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    mockProfileDAO.findFirst.mockResolvedValue(makeProfile() as any);
+    mockLeaseDAO.findFirst.mockResolvedValue(makeLease({ tenantId: new Types.ObjectId() }) as any);
+
+    await expect(
+      paymentService.recordManualPayment(CUID, USER_ID, USER_ID, makeData())
+    ).rejects.toThrow('not the tenant on this lease');
+    expect(mockLeaseDAO.findFirst).toHaveBeenCalledWith({
+      luid: LEASE_ID,
+      cuid: CUID,
+      deletedAt: null,
+    });
+  });
+
+  it.each([
+    [{ status: PaymentRecordStatus.PENDING }, 'only be recorded as paid'],
+    [{ paymentMethod: PaymentMethod.ONLINE }, 'cannot be entered manually'],
+    [{ paidAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000) }, 'cannot be in the future'],
+  ])('should reject invalid manual entries %#', async (overrides, message) => {
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    await expect(
+      paymentService.recordManualPayment(CUID, USER_ID, USER_ID, makeData(overrides))
+    ).rejects.toThrow(message);
+    expect(mockPaymentDAO.insert).not.toHaveBeenCalled();
+  });
+
   it('should throw NotFoundError for invalid propertyId', async () => {
     mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
     mockProfileDAO.findFirst.mockResolvedValue(makeProfile() as any);
@@ -1108,8 +1475,10 @@ describe('PaymentService - refundPayment', () => {
   let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
   let mockPaymentGatewayService: jest.Mocked<PaymentGatewayService>;
   let mockProfileDAO: jest.Mocked<ProfileDAO>;
+  let mockEmitterService: { emit: jest.Mock; on: jest.Mock };
 
   const ADMIN_ID = new Types.ObjectId().toString();
+  const TENANT_USER_ID = new Types.ObjectId();
 
   const makePaidPayment = (overrides: Record<string, any> = {}) => ({
     _id: new Types.ObjectId(),
@@ -1119,6 +1488,8 @@ describe('PaymentService - refundPayment', () => {
     paymentType: PaymentRecordType.RENT,
     baseAmount: 150000,
     processingFee: 0,
+    currency: 'CAD',
+    tenant: new Types.ObjectId(),
     gatewayChargeId: 'ch_test_abc123',
     dueDate: new Date('2026-03-01'),
     paidAt: new Date('2026-02-28'),
@@ -1131,38 +1502,46 @@ describe('PaymentService - refundPayment', () => {
     ...overrides,
   });
 
+  const finalUpdate = () => mockPaymentDAO.updateById.mock.calls[0][1] as any;
+
   beforeEach(() => {
     mockPaymentDAO = {
       findFirst: jest.fn(),
-      updateById: jest.fn(),
+      updateById: jest.fn().mockResolvedValue({}),
+      // atomic refund claim / claim release
+      update: jest.fn().mockResolvedValue({}),
     } as unknown as jest.Mocked<PaymentDAO>;
     mockPaymentProcessorDAO = {
-      findFirst: jest.fn(),
+      findFirst: jest.fn().mockResolvedValue(makeProcessor()),
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
-      createRefund: jest.fn(),
+      createRefund: jest.fn().mockResolvedValue({
+        success: true,
+        data: { refundId: 're_test_123', status: 'succeeded', amount: 150000, currency: 'cad' },
+      }),
+      createTransferReversal: jest.fn().mockResolvedValue({
+        success: true,
+        data: { reversalId: 'trr_123', amount: 1 },
+      }),
     } as unknown as jest.Mocked<PaymentGatewayService>;
     mockProfileDAO = {
-      findFirst: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(), user: TENANT_USER_ID }),
     } as unknown as jest.Mocked<ProfileDAO>;
+    mockEmitterService = { emit: jest.fn(), on: jest.fn() };
     paymentService = makeServiceWithMocks({
       paymentDAO: mockPaymentDAO,
       paymentProcessorDAO: mockPaymentProcessorDAO,
       paymentGatewayService: mockPaymentGatewayService,
       profileDAO: mockProfileDAO,
+      emitterService: mockEmitterService,
     });
   });
 
   afterEach(() => jest.clearAllMocks());
 
-  it('should refund a PAID payment and set status to REFUNDED', async () => {
+  it('should refund a PAID payment in full and set status to REFUNDED', async () => {
     const payment = makePaidPayment();
     mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
-    mockPaymentGatewayService.createRefund.mockResolvedValue({
-      success: true,
-      data: { refundId: 're_test_123', status: 'succeeded', amount: 150000, currency: 'usd' },
-    } as any);
     mockPaymentDAO.updateById.mockResolvedValue({
       ...payment,
       status: PaymentRecordStatus.REFUNDED,
@@ -1172,18 +1551,16 @@ describe('PaymentService - refundPayment', () => {
     const result = await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {});
 
     expect(result.success).toBe(true);
-    expect(result.data.status).toBe(PaymentRecordStatus.REFUNDED);
+    expect(finalUpdate().$set).toMatchObject({
+      status: PaymentRecordStatus.REFUNDED,
+      'refund.amount': 150000,
+      'refund.gatewayRefundId': 're_test_123',
+    });
+    expect(finalUpdate().$set['refund.refundedAt']).toBeInstanceOf(Date);
   });
 
-  it('should route refund through paymentGatewayService with correct params', async () => {
-    const payment = makePaidPayment();
-    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
-    mockPaymentGatewayService.createRefund.mockResolvedValue({ success: true, data: {} } as any);
-    mockPaymentDAO.updateById.mockResolvedValue({
-      ...payment,
-      status: PaymentRecordStatus.REFUNDED,
-    } as any);
+  it('should route refund through paymentGatewayService with an idempotency key tied to the new total', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment() as any);
 
     await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {
       amount: 50000,
@@ -1195,32 +1572,164 @@ describe('PaymentService - refundPayment', () => {
       expect.objectContaining({
         chargeId: 'ch_test_abc123',
         amountInCents: 50000,
-        reason: 'Partial refund',
+        reason: 'requested_by_customer',
+        note: 'Partial refund',
+        idempotencyKey: `refund:${PYTUID}:50000`,
       })
     );
   });
 
-  it('should store refundAmount: full baseAmount for full refund, partial amount for partial', async () => {
+  it('keeps a partially refunded payment PAID with the cumulative refund amount', async () => {
     mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment({ baseAmount: 200000 }) as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
-    mockPaymentGatewayService.createRefund.mockResolvedValue({ success: true, data: {} } as any);
-    mockPaymentDAO.updateById.mockResolvedValue({} as any);
+
+    await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 75000 });
+
+    expect(finalUpdate().$set).toMatchObject({
+      status: PaymentRecordStatus.PAID,
+      'refund.amount': 75000,
+    });
+  });
+
+  it('allows a further refund up to the remaining amount and marks REFUNDED when complete', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(
+      makePaidPayment({ baseAmount: 200000, refund: { amount: 75000 } }) as any
+    );
 
     await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {});
-    expect(mockPaymentDAO.updateById.mock.calls[0][1]).toMatchObject({
+
+    expect(mockPaymentGatewayService.createRefund).toHaveBeenCalledWith(
+      'stripe',
+      expect.objectContaining({ amountInCents: 125000, idempotencyKey: `refund:${PYTUID}:200000` })
+    );
+    expect(mockPaymentDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ status: PaymentRecordStatus.PAID, 'refund.amount': 75000 }),
+      { $set: { 'refund.amount': 200000 } }
+    );
+    expect(finalUpdate().$set).toMatchObject({
       status: PaymentRecordStatus.REFUNDED,
       'refund.amount': 200000,
     });
-    expect(mockPaymentDAO.updateById.mock.calls[0][1]['refund.refundedAt']).toBeInstanceOf(Date);
+  });
 
-    jest.clearAllMocks();
-    mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment({ baseAmount: 200000 }) as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
-    mockPaymentGatewayService.createRefund.mockResolvedValue({ success: true, data: {} } as any);
-    mockPaymentDAO.updateById.mockResolvedValue({} as any);
+  it('rejects a refund larger than the remaining refundable amount', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(
+      makePaidPayment({ baseAmount: 200000, refund: { amount: 150000 } }) as any
+    );
+    await expect(
+      paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 60000 })
+    ).rejects.toThrow('remaining refundable amount of 50000');
+    expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+  });
 
-    await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 75000 });
-    expect(mockPaymentDAO.updateById.mock.calls[0][1]['refund.amount']).toBe(75000);
+  it('does not call Stripe when the atomic claim fails (concurrent refund)', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment() as any);
+    mockPaymentDAO.update.mockResolvedValue(null);
+
+    await expect(paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {})).rejects.toThrow(
+      'another refund is in progress'
+    );
+    expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when Stripe fails', async () => {
+    const payment = makePaidPayment({ refund: { amount: 10000 } });
+    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+    mockPaymentGatewayService.createRefund.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'card_declined',
+    } as any);
+
+    await expect(
+      paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 5000 })
+    ).rejects.toThrow('card_declined');
+
+    expect(mockPaymentDAO.update).toHaveBeenLastCalledWith(
+      { _id: payment._id, 'refund.amount': 15000 },
+      { $set: { 'refund.amount': 10000 } }
+    );
+    expect(mockPaymentDAO.updateById).not.toHaveBeenCalled();
+    expect(mockEmitterService.emit).not.toHaveBeenCalled();
+  });
+
+  it('emits PAYMENT_REFUNDED with the tenant user, currency and partial flag', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment() as any);
+
+    await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {
+      amount: 50000,
+      reason: 'Goodwill',
+    });
+
+    expect(mockEmitterService.emit).toHaveBeenCalledWith(
+      EventTypes.PAYMENT_REFUNDED,
+      expect.objectContaining({
+        cuid: CUID,
+        pytuid: PYTUID,
+        tenantId: TENANT_USER_ID.toString(),
+        amount: 50000,
+        refundAmount: 50000,
+        totalRefunded: 50000,
+        currency: 'CAD',
+        isPartial: true,
+        reason: 'Goodwill',
+      })
+    );
+  });
+
+  describe('maintenance refunds after the vendor was paid', () => {
+    const makeMaintenancePayment = () =>
+      makePaidPayment({ paymentType: PaymentRecordType.MAINTENANCE, maintenanceRequestUid: 'MR1' });
+
+    beforeEach(() => {
+      (paymentService as any).invoiceDAO = {
+        findByMaintenanceRequest: jest.fn().mockResolvedValue({
+          vendorPayoutStatus: 'paid',
+          vendorPayoutTransferId: 'tr_vendor_1',
+          amountInCents: 120000,
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      };
+    });
+
+    it('refuses by default so the platform does not fund the refund', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
+
+      await expect(paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {})).rejects.toMatchObject({
+        message: expect.stringContaining('vendor has already been paid'),
+        code: PaymentErrorCode.VENDOR_PAYOUT_REVERSAL_REQUIRED,
+      });
+      expect(mockPaymentDAO.update).not.toHaveBeenCalled();
+      expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+    });
+
+    it('reverses the vendor transfer first when the PM opts in', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
+
+      await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { reverseVendorTransfer: true });
+
+      expect(mockPaymentGatewayService.createTransferReversal).toHaveBeenCalledWith(
+        'stripe',
+        'tr_vendor_1',
+        120000,
+        expect.objectContaining({ idempotencyKey: `refund-vendor-reversal:${PYTUID}:150000` })
+      );
+      expect(mockPaymentGatewayService.createRefund).toHaveBeenCalled();
+      expect(finalUpdate().$set['refund.vendorTransferReversalId']).toBe('trr_123');
+    });
+
+    it('does not refund when the reversal fails', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
+      mockPaymentGatewayService.createTransferReversal.mockResolvedValue({
+        success: false,
+        data: null,
+        message: 'insufficient funds',
+      } as any);
+
+      await expect(
+        paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { reverseVendorTransfer: true })
+      ).rejects.toThrow('Could not reverse the vendor payout');
+      expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+    });
   });
 
   it('should throw BadRequestError when cuid or pytuid is missing', async () => {
@@ -1239,20 +1748,17 @@ describe('PaymentService - refundPayment', () => {
     );
   });
 
-  it('should throw BadRequestError when payment is not PAID (PENDING or CANCELLED)', async () => {
-    mockPaymentDAO.findFirst.mockResolvedValue(
-      makePaidPayment({ status: PaymentRecordStatus.PENDING }) as any
-    );
-    await expect(paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {})).rejects.toThrow(
-      BadRequestError
-    );
-
-    mockPaymentDAO.findFirst.mockResolvedValue(
-      makePaidPayment({ status: PaymentRecordStatus.CANCELLED }) as any
-    );
-    await expect(paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {})).rejects.toThrow(
-      BadRequestError
-    );
+  it('should throw BadRequestError when payment is not PAID (PENDING, CANCELLED, REFUNDED)', async () => {
+    for (const status of [
+      PaymentRecordStatus.PENDING,
+      PaymentRecordStatus.CANCELLED,
+      PaymentRecordStatus.REFUNDED,
+    ]) {
+      mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment({ status }) as any);
+      await expect(paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, {})).rejects.toThrow(
+        BadRequestError
+      );
+    }
   });
 
   it('should throw BadRequestError when payment has no gatewayChargeId (manual entry)', async () => {
@@ -1363,7 +1869,8 @@ describe('PaymentService - handleDisputeCreated', () => {
     expect(mockPaymentGatewayService.createTransferReversal).toHaveBeenCalledWith(
       'stripe',
       TRANSFER_ID,
-      150000
+      150000,
+      { metadata: { disputeId: DISPUTE_ID }, idempotencyKey: `dispute-reversal:${DISPUTE_ID}` }
     );
     expect(mockPaymentDAO.update).toHaveBeenCalledWith(
       expect.objectContaining({ _id: payment._id }),
@@ -1440,6 +1947,34 @@ describe('PaymentService - handleDisputeCreated', () => {
       deletedAt: null,
     });
   });
+
+  it('should block payouts and emit an event when the transfer reversal fails', async () => {
+    const payment = makePaymentRecord();
+    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+    mockPaymentGatewayService.getCharge.mockResolvedValue({
+      success: true,
+      data: { transfer: TRANSFER_ID },
+    } as any);
+    // The gateway reports failures as success:false rather than throwing
+    mockPaymentGatewayService.createTransferReversal.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'insufficient funds',
+    } as any);
+    mockPaymentDAO.update.mockResolvedValue(payment as any);
+    mockPaymentProcessorDAO.update.mockResolvedValue({} as any);
+
+    await paymentService.handleDisputeCreated(DISPUTE_ID, makeDisputeData());
+
+    expect(mockPaymentProcessorDAO.update).toHaveBeenCalledWith(
+      { cuid: CUID },
+      { $set: expect.objectContaining({ payoutsBlocked: true }) }
+    );
+    expect(mockEmitterService.emit).toHaveBeenCalledWith(
+      'payment:dispute:reversal:failed',
+      expect.objectContaining({ disputeId: DISPUTE_ID, transferId: TRANSFER_ID })
+    );
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1493,6 +2028,8 @@ describe('PaymentService - handleDisputeWon', () => {
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
       createTransfer: jest.fn(),
+      getCharge: jest.fn().mockResolvedValue({ success: true, data: { transfer: 'tr_orig_1' } }),
+      getDisputeReversedAmount: jest.fn().mockResolvedValue({ success: true, data: 150000 }),
     } as unknown as jest.Mocked<PaymentGatewayService>;
     mockEmitterService = { emit: jest.fn(), on: jest.fn() };
     paymentService = makeServiceWithMocks({
@@ -1526,7 +2063,13 @@ describe('PaymentService - handleDisputeWon', () => {
         currency: 'usd',
         destination: ACCOUNT_ID,
         metadata: expect.objectContaining({ disputeId: DISPUTE_ID, reason: 'dispute_won' }),
+        idempotencyKey: `dispute-won:${DISPUTE_ID}`,
       })
+    );
+    expect(mockPaymentGatewayService.getDisputeReversedAmount).toHaveBeenCalledWith(
+      'stripe',
+      'tr_orig_1',
+      DISPUTE_ID
     );
     expect(mockEmitterService.emit).toHaveBeenCalledWith(
       'payment:dispute:won',
@@ -1542,6 +2085,53 @@ describe('PaymentService - handleDisputeWon', () => {
     expect(result.success).toBe(false);
     expect(result.message).toBe('No charge ID or payment record not found');
     expect(mockPaymentGatewayService.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it('should re-transfer only the amount that was reversed for this dispute', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaymentRecord() as any);
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    (mockPaymentGatewayService.getDisputeReversedAmount as jest.Mock).mockResolvedValue({
+      success: true,
+      data: 40000,
+    });
+    mockPaymentGatewayService.createTransfer.mockResolvedValue({ success: true, data: {} } as any);
+
+    await paymentService.handleDisputeWon(DISPUTE_ID, makeDisputeWonData());
+
+    expect(mockPaymentGatewayService.createTransfer).toHaveBeenCalledWith(
+      'stripe',
+      expect.objectContaining({ amountInCents: 40000 })
+    );
+  });
+
+  it('should not pay the PM again when nothing was reversed (reversal had failed)', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaymentRecord() as any);
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    (mockPaymentGatewayService.getDisputeReversedAmount as jest.Mock).mockResolvedValue({
+      success: true,
+      data: 0,
+    });
+
+    const result = await paymentService.handleDisputeWon(DISPUTE_ID, makeDisputeWonData());
+
+    expect(result.success).toBe(true);
+    expect(mockPaymentGatewayService.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it('should throw (so Stripe redelivers) and not mark the dispute won when the re-transfer fails', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(makePaymentRecord() as any);
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockPaymentGatewayService.createTransfer.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'balance insufficient',
+    } as any);
+
+    await expect(paymentService.handleDisputeWon(DISPUTE_ID, makeDisputeWonData())).rejects.toThrow(
+      'Re-transfer to PM failed'
+    );
+    expect(mockPaymentDAO.update).not.toHaveBeenCalled();
+    expect(mockEmitterService.emit).not.toHaveBeenCalled();
   });
 
   it('should return success:false when payment processor is not found', async () => {
@@ -1668,6 +2258,46 @@ describe('PaymentService - createConnectAccount', () => {
       'stripe',
       expect.objectContaining({ businessType: 'individual' })
     );
+  });
+
+  it.each([
+    ['US', 'full'],
+    ['CA', 'full'],
+    ['NG', 'recipient'],
+  ])(
+    'should create a %s landlord account under %s Stripe terms and record it',
+    async (country, serviceAgreement) => {
+      mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
+      mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+      mockProfileDAO.findFirst.mockResolvedValue(null);
+      mockPaymentGatewayService.createConnectAccount.mockResolvedValue(makeGatewayResult() as any);
+      mockPaymentProcessorDAO.insert.mockResolvedValue({} as any);
+
+      await paymentService.createConnectAccount(CUID, { email: 'pm@example.com', country });
+
+      expect(mockPaymentGatewayService.createConnectAccount).toHaveBeenCalledWith(
+        'stripe',
+        expect.objectContaining({ serviceAgreement })
+      );
+      expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ serviceAgreement })
+      );
+    }
+  );
+
+  it("should ignore a vendor's processor when checking for an existing client account", async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
+    mockClientDAO.findFirst.mockResolvedValue(makeClient() as any);
+    mockProfileDAO.findFirst.mockResolvedValue(null);
+    mockPaymentGatewayService.createConnectAccount.mockResolvedValue(makeGatewayResult() as any);
+    mockPaymentProcessorDAO.insert.mockResolvedValue({} as any);
+
+    await paymentService.createConnectAccount(CUID, { email: 'pm@example.com', country: 'US' });
+
+    expect(mockPaymentProcessorDAO.findFirst).toHaveBeenCalledWith({
+      cuid: CUID,
+      ownerType: 'client',
+    });
   });
 
   it('should throw BadRequestError when a Connect account already exists', async () => {
@@ -1948,6 +2578,9 @@ describe('PaymentService - handleInvoicePaymentSucceeded', () => {
     paymentService = makeServiceWithMocks({
       paymentDAO: mockPaymentDAO,
       emitterService: mockEmitterService,
+      paymentGatewayService: {
+        getChargeDetails: jest.fn().mockResolvedValue({ success: true, data: {} }),
+      } as unknown as jest.Mocked<PaymentGatewayService>,
     });
   });
 
@@ -2058,8 +2691,9 @@ describe('PaymentService - handleInvoicePaymentFailed', () => {
 
   afterEach(() => jest.clearAllMocks());
 
-  it('should mark payment as FAILED and emit PAYMENT_FAILED event', async () => {
-    const payment = makePaymentRecord();
+  it('should mark payment as FAILED and emit PAYMENT_FAILED event once retries are exhausted', async () => {
+    // MAX_CHARGE_ATTEMPTS is 2 — this decline is the second attempt.
+    const payment = makePaymentRecord({ failure: { retryCount: 1 } });
     mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
     mockPaymentDAO.update.mockResolvedValue(payment as any);
 
@@ -2113,6 +2747,7 @@ describe('PaymentService - handleChargeRefunded', () => {
     cuid: CUID,
     gatewayChargeId: CHARGE_ID,
     status: PaymentRecordStatus.PAID,
+    baseAmount: 150000,
     ...overrides,
   });
 
@@ -2172,19 +2807,15 @@ describe('PaymentService - handleChargeRefunded', () => {
     expect(mockEmitterService.emit).not.toHaveBeenCalled();
   });
 
-  it('should default refund amount to 0 when amount_refunded is absent', async () => {
+  it('should ignore the event when amount_refunded is absent', async () => {
     const payment = makePaymentRecord();
     mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
     mockPaymentDAO.update.mockResolvedValue(payment as any);
 
     await paymentService.handleChargeRefunded(CHARGE_ID, {});
 
-    expect(mockPaymentDAO.update).toHaveBeenCalledWith(
-      { _id: payment._id, cuid: payment.cuid },
-      expect.objectContaining({
-        $set: expect.objectContaining({ 'refund.amount': 0 }),
-      })
-    );
+    expect(mockPaymentDAO.update).not.toHaveBeenCalled();
+    expect(mockEmitterService.emit).not.toHaveBeenCalled();
   });
 });
 
@@ -2631,6 +3262,7 @@ describe('PaymentService - updatePayoutSchedule', () => {
   beforeEach(() => {
     mockPaymentProcessorDAO = {
       findFirst: jest.fn(),
+      update: jest.fn(),
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
       updatePayoutSchedule: jest.fn(),
@@ -2661,27 +3293,40 @@ describe('PaymentService - updatePayoutSchedule', () => {
     );
   });
 
-  it('should update to daily without anchor', async () => {
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+  it('should save the weekday so a paused schedule resumes on the same day', async () => {
+    const processor = makeProcessor();
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(processor as any);
     mockPaymentGatewayService.updatePayoutSchedule.mockResolvedValue({
       success: true,
       data: null,
     } as any);
 
-    await paymentService.updatePayoutSchedule(CUID, 'daily');
+    await paymentService.updatePayoutSchedule(CUID, 'weekly', 'wednesday');
 
-    expect(mockPaymentGatewayService.updatePayoutSchedule).toHaveBeenCalledWith(
-      'stripe',
-      'acct_test_123',
-      'daily',
-      undefined
+    expect(mockPaymentProcessorDAO.update).toHaveBeenCalledWith(
+      { _id: processor._id },
+      { $set: { payoutWeeklyAnchor: 'wednesday' } }
     );
+  });
+
+  it('should not save the weekday when Stripe rejects the update', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockPaymentGatewayService.updatePayoutSchedule.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'Stripe update failed',
+    } as any);
+
+    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly', 'tuesday')).rejects.toThrow(
+      BadRequestError
+    );
+    expect(mockPaymentProcessorDAO.update).not.toHaveBeenCalled();
   });
 
   it('should throw BadRequestError when no Connect account exists', async () => {
     mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
 
-    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly')).rejects.toThrow(
+    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly', 'monday')).rejects.toThrow(
       BadRequestError
     );
     expect(mockPaymentGatewayService.updatePayoutSchedule).not.toHaveBeenCalled();
@@ -2692,7 +3337,7 @@ describe('PaymentService - updatePayoutSchedule', () => {
       makeProcessor({ payoutsEnabled: false }) as any
     );
 
-    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly')).rejects.toThrow(
+    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly', 'monday')).rejects.toThrow(
       BadRequestError
     );
     expect(mockPaymentGatewayService.updatePayoutSchedule).not.toHaveBeenCalled();
@@ -2706,8 +3351,198 @@ describe('PaymentService - updatePayoutSchedule', () => {
       message: 'Stripe update failed',
     } as any);
 
-    await expect(paymentService.updatePayoutSchedule(CUID, 'monthly')).rejects.toThrow(
+    await expect(paymentService.updatePayoutSchedule(CUID, 'weekly', 'monday')).rejects.toThrow(
       BadRequestError
+    );
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Instant payouts (getPayoutBalance quote + requestInstantPayout)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - instant payouts', () => {
+  let paymentService: PaymentService;
+  let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
+  let mockPaymentGatewayService: jest.Mocked<PaymentGatewayService>;
+
+  const makeProcessor = (overrides: Record<string, any> = {}) => ({
+    _id: new Types.ObjectId(),
+    cuid: CUID,
+    accountId: 'acct_landlord_1',
+    serviceAgreement: 'full',
+    payoutsEnabled: true,
+    payoutsBlocked: false,
+    payoutsPaused: false,
+    disputeStats: { total: 0, open: 0 },
+    ...overrides,
+  });
+
+  // $1,000 instant-eligible; the Platform Pricing Tool's 2.5% leaves $975
+  const makeBalance = (overrides: Record<string, any> = {}) => ({
+    available: [{ amount: 100000, currency: 'usd' }],
+    pending: [{ amount: 0, currency: 'usd' }],
+    instant_available: [
+      {
+        amount: 100000,
+        currency: 'usd',
+        net_available: [{ amount: 97500, destination: 'card_debit_1' }],
+      },
+    ],
+    ...overrides,
+  });
+
+  const mockBalance = (balance: Record<string, any>) =>
+    mockPaymentGatewayService.getConnectBalance.mockResolvedValue({
+      success: true,
+      data: balance,
+    } as any);
+
+  beforeEach(() => {
+    mockPaymentProcessorDAO = {
+      findFirst: jest.fn(),
+    } as unknown as jest.Mocked<PaymentProcessorDAO>;
+    mockPaymentGatewayService = {
+      getConnectBalance: jest.fn(),
+      createInstantPayout: jest.fn(),
+    } as unknown as jest.Mocked<PaymentGatewayService>;
+    paymentService = makeServiceWithMocks({
+      paymentProcessorDAO: mockPaymentProcessorDAO,
+      paymentGatewayService: mockPaymentGatewayService,
+    });
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('should quote the instant payout from Stripe net figures', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockBalance(makeBalance());
+
+    const result = await paymentService.getPayoutBalance(CUID);
+
+    expect(result.data.instant).toEqual({
+      eligible: true,
+      available: 100000,
+      net: 97500,
+      fee: 2500,
+      currency: 'usd',
+      destination: 'card_debit_1',
+    });
+  });
+
+  it.each([
+    ['country_not_supported', { serviceAgreement: 'recipient' }, {}],
+    ['payouts_blocked', { payoutsBlocked: true }, {}],
+    ['payouts_paused', { payoutsPaused: true }, {}],
+    ['open_disputes', { disputeStats: { total: 1, open: 1 } }, {}],
+    ['no_instant_balance', {}, { instant_available: [] }],
+    ['pricing_unavailable', {}, { instant_available: [{ amount: 100000, currency: 'usd' }] }],
+  ])(
+    'should mark instant payout ineligible (%s)',
+    async (reason, processorOverrides, balanceOverrides) => {
+      mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor(processorOverrides) as any);
+      mockBalance(makeBalance(balanceOverrides));
+
+      const result = await paymentService.getPayoutBalance(CUID);
+
+      expect(result.data.instant).toEqual(expect.objectContaining({ eligible: false, reason }));
+    }
+  );
+
+  it('should pay out the net amount to the listed destination with a per-request Stripe key', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockBalance(makeBalance());
+    mockPaymentGatewayService.createInstantPayout.mockResolvedValue({
+      success: true,
+      data: {
+        payoutId: 'po_instant_1',
+        amount: 97500,
+        currency: 'usd',
+        applicationFeeAmount: 2500,
+        arrivalDate: new Date(1760000000 * 1000),
+      },
+    } as any);
+
+    const result = await paymentService.requestInstantPayout(CUID, 'user-1', 'req-key-1');
+
+    expect(mockPaymentGatewayService.createInstantPayout).toHaveBeenCalledWith(
+      'stripe',
+      'acct_landlord_1',
+      {
+        amount: 97500,
+        currency: 'usd',
+        destination: 'card_debit_1',
+        idempotencyKey: 'instant-payout:acct_landlord_1:req-key-1',
+      }
+    );
+    expect(result.data).toEqual(
+      expect.objectContaining({ payoutId: 'po_instant_1', amount: 97500, fee: 2500 })
+    );
+  });
+
+  it("should cap the instant payout at Stripe's per-payout maximum", async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    // $20,000 instant balance, 2.5% fee → $19,500 net, above the $9,999 maximum
+    mockBalance(
+      makeBalance({
+        instant_available: [
+          {
+            amount: 2000000,
+            currency: 'usd',
+            net_available: [{ amount: 1950000, destination: 'card_debit_1' }],
+          },
+        ],
+      })
+    );
+    mockPaymentGatewayService.createInstantPayout.mockResolvedValue({
+      success: true,
+      data: {
+        payoutId: 'po_capped',
+        amount: 999900,
+        currency: 'usd',
+        applicationFeeAmount: 25638,
+        arrivalDate: new Date(1760000000 * 1000),
+      },
+    } as any);
+
+    const quote = (await paymentService.getPayoutBalance(CUID)).data.instant;
+    expect(quote).toEqual(
+      expect.objectContaining({ eligible: true, capped: true, net: 999900, fee: 25638 })
+    );
+
+    const result = await paymentService.requestInstantPayout(CUID, 'user-1', 'req-key-cap');
+
+    expect(mockPaymentGatewayService.createInstantPayout).toHaveBeenCalledWith(
+      'stripe',
+      'acct_landlord_1',
+      expect.objectContaining({ amount: 999900 })
+    );
+    expect(result.data.amount).toBe(999900);
+  });
+
+  it('should refuse an instant payout when the account is not eligible', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(
+      makeProcessor({ serviceAgreement: 'recipient' }) as any
+    );
+    mockBalance(makeBalance());
+
+    await expect(paymentService.requestInstantPayout(CUID, 'user-1', 'req-key-2')).rejects.toThrow(
+      BadRequestError
+    );
+    expect(mockPaymentGatewayService.createInstantPayout).not.toHaveBeenCalled();
+  });
+
+  it('should surface a Stripe failure as BadRequestError', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockBalance(makeBalance());
+    mockPaymentGatewayService.createInstantPayout.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'Debit card does not support instant payouts',
+    } as any);
+
+    await expect(paymentService.requestInstantPayout(CUID, 'user-1', 'req-key-3')).rejects.toThrow(
+      'Debit card does not support instant payouts'
     );
   });
 });
@@ -2727,11 +3562,12 @@ describe('PaymentService - chargeForMaintenance', () => {
   const CURRENT_USER_ID = new Types.ObjectId().toString();
   const TENANT_USER_ID = new Types.ObjectId().toString();
   const MRUID = 'MR-TEST-001';
+  const TENANT_UID = 'TENANTUID001';
   const PROFILE_OID = new Types.ObjectId();
 
   const makeBody = (overrides: Record<string, any> = {}) => ({
     mruid: MRUID,
-    tenantId: TENANT_USER_ID,
+    tenantUid: TENANT_UID,
     amount: 45000,
     description: 'Fix leaking pipe',
     ...overrides,
@@ -2773,6 +3609,32 @@ describe('PaymentService - chargeForMaintenance', () => {
     // Inject subscription plan config with getTransactionFeePercent for MaintenancePaymentService
     (paymentService as any).maintenancePaymentService.subscriptionPlanConfig = {
       getTransactionFeePercent: jest.fn().mockReturnValue(0),
+    };
+    // Charges are derived from the MR's approved invoice and require the tenant to belong to the client
+    (paymentService as any).maintenancePaymentService.maintenanceRequestDAO = {
+      getByMruid: jest.fn().mockResolvedValue({
+        mruid: MRUID,
+        cuid: CUID,
+        isBillable: true,
+        tenantId: new Types.ObjectId(TENANT_USER_ID),
+        propertyId: new Types.ObjectId(),
+        title: 'Leaking pipe',
+      }),
+    };
+    (paymentService as any).maintenancePaymentService.invoiceDAO = {
+      findByMaintenanceRequest: jest.fn().mockResolvedValue({
+        status: InvoiceStatus.APPROVED,
+        amountInCents: 45000,
+        currency: 'USD',
+        lineItems: [],
+      }),
+    };
+    (paymentService as any).maintenancePaymentService.userDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(TENANT_USER_ID) }),
+    };
+    // The endpoint takes the tenant's uid; PaymentService resolves it to the User._id
+    (paymentService as any).userDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId(TENANT_USER_ID) }),
     };
   });
 
@@ -2872,6 +3734,30 @@ describe('PaymentService - chargeForMaintenance', () => {
 
     expect(mockPaymentDAO.insert).not.toHaveBeenCalled();
   });
+
+  it('should resolve the tenant by uid within the client', async () => {
+    mockClientDAO.findFirst.mockResolvedValue({ cuid: CUID } as any);
+    mockProfileDAO.getProfileByUserId.mockResolvedValue({ _id: PROFILE_OID } as any);
+    mockPaymentDAO.insert.mockResolvedValue({} as any);
+
+    await paymentService.chargeForMaintenance(CUID, CURRENT_USER_ID, makeBody());
+
+    expect((paymentService as any).userDAO.findFirst).toHaveBeenCalledWith({
+      uid: TENANT_UID,
+      'cuids.cuid': CUID,
+    });
+    expect(mockProfileDAO.getProfileByUserId).toHaveBeenCalledWith(TENANT_USER_ID);
+  });
+
+  it('should throw NotFoundError for a tenant uid outside the client', async () => {
+    (paymentService as any).userDAO.findFirst.mockResolvedValue(null);
+
+    await expect(
+      paymentService.chargeForMaintenance(CUID, CURRENT_USER_ID, makeBody())
+    ).rejects.toThrow(NotFoundError);
+
+    expect(mockPaymentDAO.insert).not.toHaveBeenCalled();
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2891,7 +3777,8 @@ describe('PaymentService - markOverduePayments', () => {
     paymentType: PaymentRecordType.RENT,
     baseAmount: 100000,
     dueDate: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000), // 2 days ago
-    isManualEntry: true,
+    // Cron tracking record (cash / cheque lease) — PM-recorded manual entries are never touched
+    isManualEntry: false,
     ...overrides,
   });
 
@@ -2899,6 +3786,7 @@ describe('PaymentService - markOverduePayments', () => {
     mockPaymentDAO = {
       findOverduePayments: jest.fn(),
       updateById: jest.fn(),
+      update: jest.fn().mockResolvedValue({}),
     } as unknown as jest.Mocked<PaymentDAO>;
 
     mockEmitter = { emit: jest.fn(), on: jest.fn() };
@@ -2918,20 +3806,20 @@ describe('PaymentService - markOverduePayments', () => {
 
     await (paymentService as any).paymentCronService.markOverduePayments();
 
-    expect(mockPaymentDAO.updateById).toHaveBeenCalledTimes(2);
-    expect(mockPaymentDAO.updateById).toHaveBeenCalledWith(
-      p1._id.toString(),
-      expect.objectContaining({
-        $set: expect.objectContaining({
+    expect((mockPaymentDAO as any).update).toHaveBeenCalledTimes(2);
+    expect((mockPaymentDAO as any).update).toHaveBeenCalledWith(
+      { _id: p1._id, status: PaymentRecordStatus.PENDING, deletedAt: null },
+      {
+        $set: {
           status: PaymentRecordStatus.OVERDUE,
           overdueAt: expect.any(Date),
-        }),
-      })
+        },
+      }
     );
     expect(mockEmitter.emit).toHaveBeenCalledTimes(2);
   });
 
-  it('should skip auto-debit payments (gatewayPaymentId set and not manual)', async () => {
+  it('should skip auto-debit payments and PM-recorded manual entries', async () => {
     const manual = makeOverduePayment({ isManualEntry: true, gatewayPaymentId: 'inv_abc' });
     const autoDebit = makeOverduePayment({ isManualEntry: false, gatewayPaymentId: 'inv_xyz' });
     const noGateway = makeOverduePayment({ isManualEntry: false, gatewayPaymentId: undefined });
@@ -2940,15 +3828,15 @@ describe('PaymentService - markOverduePayments', () => {
       items: [manual, autoDebit, noGateway],
       total: 3,
     } as any);
-    mockPaymentDAO.updateById.mockResolvedValue(undefined as any);
 
     await (paymentService as any).paymentCronService.markOverduePayments();
 
-    // autoDebit should be skipped — only manual and noGateway should be updated
-    const updatedIds = mockPaymentDAO.updateById.mock.calls.map((c: any) => c[0]);
-    expect(updatedIds).not.toContain(autoDebit._id.toString());
-    expect(updatedIds).toContain(manual._id.toString());
-    expect(updatedIds).toContain(noGateway._id.toString());
+    // Only the cron tracking record without a Stripe invoice is flipped
+    const updatedIds = (mockPaymentDAO as any).update.mock.calls.map((c: any) => c[0]._id);
+    expect(updatedIds).toEqual([noGateway._id]);
+    expect(mockPaymentDAO.findOverduePayments.mock.calls[0][0]).toEqual({
+      isManualEntry: { $ne: true },
+    });
   });
 
   it('should do nothing when there are no past-due payments', async () => {
@@ -3001,14 +3889,14 @@ describe('PaymentService - getPaymentStats (RENT-only collection rate)', () => {
     mockClientDAO = {
       findFirst: jest.fn().mockResolvedValue({ cuid: CUID }),
     } as unknown as jest.Mocked<ClientDAO>;
-    mockPaymentDAO = { findByCuid: jest.fn() } as unknown as jest.Mocked<PaymentDAO>;
+    mockPaymentDAO = { list: jest.fn() } as unknown as jest.Mocked<PaymentDAO>;
     paymentService = makeServiceWithMocks({ clientDAO: mockClientDAO, paymentDAO: mockPaymentDAO });
   });
 
   afterEach(() => jest.clearAllMocks());
 
   it('should exclude MAINTENANCE payments from the collection rate calculation', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         // RENT: 60k collected out of 100k expected → 60%
         makeStat(PaymentRecordStatus.PAID, 60000, PaymentRecordType.RENT),
@@ -3027,7 +3915,7 @@ describe('PaymentService - getPaymentStats (RENT-only collection rate)', () => {
   });
 
   it('should exclude LATE_FEE payments from the collection rate', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         makeStat(PaymentRecordStatus.PAID, 100000, PaymentRecordType.RENT),
         makeStat(PaymentRecordStatus.PAID, 5000, PaymentRecordType.LATE_FEE),
@@ -3045,7 +3933,7 @@ describe('PaymentService - getPaymentStats (RENT-only collection rate)', () => {
   });
 
   it('should return 0 collection rate when no RENT payments exist', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         makeStat(PaymentRecordStatus.PAID, 30000, PaymentRecordType.MAINTENANCE),
         makeStat(PaymentRecordStatus.PAID, 5000, PaymentRecordType.LATE_FEE),
@@ -3060,7 +3948,7 @@ describe('PaymentService - getPaymentStats (RENT-only collection rate)', () => {
   });
 
   it('should include SECURITY_DEPOSIT and DEPOSIT_REFUND in totals but not collection rate', async () => {
-    mockPaymentDAO.findByCuid.mockResolvedValue({
+    mockPaymentDAO.list.mockResolvedValue({
       items: [
         makeStat(PaymentRecordStatus.PAID, 50000, PaymentRecordType.RENT),
         makeStat(PaymentRecordStatus.PAID, 150000, PaymentRecordType.SECURITY_DEPOSIT),
@@ -3111,6 +3999,12 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
     mockPaymentDAO = {
       list: jest.fn(),
       updateById: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({}),
+      // The cron re-reads each payment before charging — return the listed (still open) record
+      findFirst: jest.fn().mockImplementation(async (filter: any) => {
+        const listed = await mockPaymentDAO.list.mock.results[0]?.value;
+        return listed?.items.find((p: any) => p._id.equals(filter._id)) ?? null;
+      }),
     } as unknown as jest.Mocked<PaymentDAO>;
 
     mockClientDAO = {
@@ -3122,7 +4016,8 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
 
     mockGateway = {
-      payInvoice: jest.fn(),
+      payCharge: jest.fn(),
+      retrievePaymentMethod: jest.fn().mockResolvedValue({ success: true, data: { type: 'card' } }),
     } as unknown as jest.Mocked<PaymentGatewayService>;
 
     paymentService = makeServiceWithMocks({
@@ -3140,37 +4035,39 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).not.toHaveBeenCalled();
+    expect(mockGateway.payCharge).not.toHaveBeenCalled();
   });
 
-  it('queries only PENDING/OVERDUE rent with a gatewayPaymentId and dueDate <= now', async () => {
+  it('queries only PENDING/OVERDUE rent with a gatewayPaymentId due by the end of the client-local day', async () => {
     mockPaymentDAO.list.mockResolvedValue({ items: [], total: 0 } as any);
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
     const [query] = mockPaymentDAO.list.mock.calls[0] as [any];
-    expect(query.paymentType).toBe(PaymentRecordType.RENT);
+    expect(query.paymentType).toEqual({
+      $in: [PaymentRecordType.RENT, PaymentRecordType.SECURITY_DEPOSIT],
+    });
     expect(query.status.$in).toEqual(
       expect.arrayContaining([PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE])
     );
     expect(query.isManualEntry).toBe(false);
     expect(query.gatewayPaymentId.$exists).toBe(true);
-    expect(query.dueDate.$lte).toBeInstanceOf(Date);
+    expect(query.dueDate.$lt).toBeInstanceOf(Date);
   });
 
-  it('calls payInvoice for each due payment with the connected account id', async () => {
+  it('calls payCharge for each due payment with the connected account id', async () => {
     const p1 = makeDueRentPayment({ gatewayPaymentId: 'in_aaa' });
     const p2 = makeDueRentPayment({ gatewayPaymentId: 'in_bbb' });
     mockPaymentDAO.list.mockResolvedValue({ items: [p1, p2], total: 2 } as any);
     mockClientDAO.getClientByCuid.mockResolvedValue(makeClient() as any);
     mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: ACCOUNT_ID } as any);
-    mockGateway.payInvoice.mockResolvedValue({ success: true } as any);
+    mockGateway.payCharge.mockResolvedValue({ success: true } as any);
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(2);
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), 'in_aaa');
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), 'in_bbb');
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(2);
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), 'in_aaa');
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), 'in_bbb');
   });
 
   it('handles OVERDUE payments as well as PENDING', async () => {
@@ -3178,11 +4075,11 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
     mockPaymentDAO.list.mockResolvedValue({ items: [overdue], total: 1 } as any);
     mockClientDAO.getClientByCuid.mockResolvedValue(makeClient() as any);
     mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: ACCOUNT_ID } as any);
-    mockGateway.payInvoice.mockResolvedValue({ success: true } as any);
+    mockGateway.payCharge.mockResolvedValue({ success: true } as any);
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(1);
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(1);
   });
 
   it('skips payments when online payments are disabled for the client', async () => {
@@ -3192,7 +4089,7 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).not.toHaveBeenCalled();
+    expect(mockGateway.payCharge).not.toHaveBeenCalled();
     expect(mockPaymentProcessorDAO.findFirst).not.toHaveBeenCalled();
   });
 
@@ -3201,7 +4098,7 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
     mockPaymentDAO.list.mockResolvedValue({ items: payments, total: 3 } as any);
     mockClientDAO.getClientByCuid.mockResolvedValue(makeClient() as any);
     mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: ACCOUNT_ID } as any);
-    mockGateway.payInvoice.mockResolvedValue({ success: true } as any);
+    mockGateway.payCharge.mockResolvedValue({ success: true } as any);
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
@@ -3217,7 +4114,7 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).not.toHaveBeenCalled();
+    expect(mockGateway.payCharge).not.toHaveBeenCalled();
   });
 
   it('continues processing remaining payments after one Stripe charge fails', async () => {
@@ -3226,20 +4123,21 @@ describe('PaymentService - autoChargeDueRentPayments', () => {
     mockPaymentDAO.list.mockResolvedValue({ items: [p1, p2], total: 2 } as any);
     mockClientDAO.getClientByCuid.mockResolvedValue(makeClient() as any);
     mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: ACCOUNT_ID } as any);
-    mockGateway.payInvoice
+    mockGateway.payCharge
       .mockRejectedValueOnce(new Error('card_declined'))
       .mockResolvedValueOnce({ success: true } as any);
 
     await (paymentService as any).paymentCronService.autoChargeDueRentPayments();
 
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(2);
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(2);
   });
 
   it('is registered in getCronJobs with the correct schedule and service name', async () => {
     const jobs = await paymentService.getCronJobs();
-    const job = jobs.find((j) => j.name.startsWith('payment.auto-charge-due-rent.'));
+    const job = jobs.find((j) => j.name === 'payment.auto-charge-due-rent.hourly');
     expect(job).toBeDefined();
-    expect(job!.schedule).toBe('0 6 * * *');
+    // Runs hourly in UTC; each run charges the clients whose local time is 6 AM
+    expect(job!.schedule).toBe('0 * * * *');
     expect(job!.service).toBe('PaymentCronService');
     expect(job!.enabled).toBe(true);
     expect(typeof job!.handler).toBe('function');
@@ -3276,6 +4174,12 @@ describe('PaymentService - autoChargeOverdueMaintenancePayments', () => {
     mockPaymentDAO = {
       list: jest.fn(),
       updateById: jest.fn().mockResolvedValue({} as any),
+      update: jest.fn().mockResolvedValue({} as any),
+      // The cron re-reads each payment before charging — return the listed (still open) record
+      findFirst: jest.fn().mockImplementation(async (filter: any) => {
+        const listed = await mockPaymentDAO.list.mock.results[0]?.value;
+        return listed?.items.find((p: any) => p._id.equals(filter._id)) ?? null;
+      }),
     } as unknown as jest.Mocked<PaymentDAO>;
     mockClientDAO = {
       getClientByCuid: jest.fn().mockResolvedValue({
@@ -3361,25 +4265,14 @@ describe('PaymentService - buildLineItemsFromFees', () => {
     expect(items[1]).toEqual({ description: 'Pet Fee', amountInCents: 5000 });
   });
 
-  it('should include late fee with description containing days late', () => {
+  it('should NOT add a late fee to rent line items — late fees are billed as their own charge', () => {
     const fees = {
       ...baseFees,
       late: { daysLate: 10, fee: 7500, type: 'fixed', percentage: 0, gracePeriod: 5 },
     };
     const items = callBuild(fees);
-    expect(items).toHaveLength(2);
-    expect(items[1].description).toContain('Late Fee');
-    expect(items[1].description).toContain('10 days late');
-    expect(items[1].amountInCents).toBe(7500);
-  });
-
-  it('should include percentage in late fee description when type is percentage', () => {
-    const fees = {
-      ...baseFees,
-      late: { daysLate: 7, fee: 7500, type: 'percentage', percentage: 5, gracePeriod: 5 },
-    };
-    const items = callBuild(fees);
-    expect(items[1].description).toContain('5%');
+    expect(items).toHaveLength(1);
+    expect(items.find((i: any) => i.description.includes('Late Fee'))).toBeUndefined();
   });
 
   it('should NOT include deposits in line items (deposits invoiced separately)', () => {
@@ -3414,6 +4307,28 @@ describe('PaymentService - buildLineItemsFromFees', () => {
   it('should NOT include management fee when zero', () => {
     const items = callBuild(baseFees, { managementFee: 0 });
     expect(items).toHaveLength(1);
+  });
+
+  it('pro-rates the management fee on a mid-month first payment, like rent', () => {
+    // March 15: 17 of 31 days → ceil(12000 × 17 / 31) = 6581
+    const items = callBuild(baseFees, {
+      isFirstPayment: true,
+      startDate: new Date(2024, 2, 15),
+      managementFee: 12000,
+    });
+    expect(items[1]).toEqual({
+      description: 'Pro-rated Management Fee (17 of 31 days)',
+      amountInCents: 6581,
+    });
+  });
+
+  it('charges the full management fee when the first payment starts on the 1st', () => {
+    const items = callBuild(baseFees, {
+      isFirstPayment: true,
+      startDate: new Date(2024, 2, 1),
+      managementFee: 12000,
+    });
+    expect(items[1]).toEqual({ description: 'Management Fee', amountInCents: 12000 });
   });
 
   it('should throw when no valid fees produce line items', () => {
@@ -4120,9 +5035,8 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockSubscriptionDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<SubscriptionDAO>;
     mockGateway = {
-      createInvoice: jest.fn(),
-      finalizeInvoice: jest.fn(),
-      payInvoice: jest.fn(),
+      createCharge: jest.fn(),
+      payCharge: jest.fn(),
     } as unknown as jest.Mocked<PaymentGatewayService>;
 
     const mockPlanConfig = {
@@ -4147,12 +5061,11 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
       chargesEnabled: true,
     } as any);
     mockSubscriptionDAO.findFirst.mockResolvedValue({ planName: 'basic', deletedAt: null } as any);
-    mockGateway.createInvoice.mockResolvedValue({
+    mockGateway.createCharge.mockResolvedValue({
       success: true,
-      data: { invoiceId: INVOICE_ID },
+      data: { chargeId: INVOICE_ID },
     } as any);
-    mockGateway.finalizeInvoice.mockResolvedValue({ success: true } as any);
-    mockGateway.payInvoice.mockResolvedValue({ success: true } as any);
+    mockGateway.payCharge.mockResolvedValue({ success: true } as any);
     mockPaymentDAO.updateById.mockResolvedValue({} as any);
   });
 
@@ -4161,8 +5074,8 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
   it('creates invoice lazily and charges when gatewayPaymentId is null', async () => {
     const result = await paymentService.payPendingCharge(CUID, 'PYT-LAZY-001', TENANT_USER_ID);
 
-    expect(mockGateway.createInvoice).toHaveBeenCalledTimes(1);
-    expect(mockGateway.createInvoice).toHaveBeenCalledWith(
+    expect(mockGateway.createCharge).toHaveBeenCalledTimes(1);
+    expect(mockGateway.createCharge).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         tenantCustomerId: PLATFORM_CUSTOMER,
@@ -4172,8 +5085,7 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
         paymentMethodId: 'pm_xyz',
       })
     );
-    expect(mockGateway.finalizeInvoice).toHaveBeenCalledWith(expect.anything(), INVOICE_ID);
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), INVOICE_ID, {
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), INVOICE_ID, {
       paymentMethod: 'pm_xyz',
       mandate: 'mandate_abc',
     });
@@ -4190,7 +5102,7 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
       paymentService.payPendingCharge(CUID, 'PYT-LAZY-001', TENANT_USER_ID)
     ).rejects.toThrow(BadRequestError);
 
-    expect(mockGateway.createInvoice).not.toHaveBeenCalled();
+    expect(mockGateway.createCharge).not.toHaveBeenCalled();
   });
 
   it('skips invoice creation and pays directly when gatewayPaymentId already exists', async () => {
@@ -4201,9 +5113,8 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
 
     const result = await paymentService.payPendingCharge(CUID, 'PYT-LAZY-001', TENANT_USER_ID);
 
-    expect(mockGateway.createInvoice).not.toHaveBeenCalled();
-    expect(mockGateway.finalizeInvoice).not.toHaveBeenCalled();
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), existingInvoiceId, {
+    expect(mockGateway.createCharge).not.toHaveBeenCalled();
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), existingInvoiceId, {
       paymentMethod: 'pm_xyz',
       mandate: 'mandate_abc',
     });
@@ -4222,7 +5133,7 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
 
     const result = await paymentService.payPendingCharge(CUID, 'PYT-LAZY-001', TENANT_USER_ID);
 
-    expect(mockGateway.createInvoice).toHaveBeenCalledWith(
+    expect(mockGateway.createCharge).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         tenantCustomerId: PLATFORM_CUSTOMER,
@@ -4231,11 +5142,10 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
         lineItems: [{ description: 'Late fee for April', amountInCents: 15000 }],
       })
     );
-    expect(mockGateway.finalizeInvoice).toHaveBeenCalledWith(expect.anything(), INVOICE_ID);
     expect(mockPaymentDAO.updateById).toHaveBeenCalledWith(expect.any(String), {
       gatewayPaymentId: INVOICE_ID,
     });
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), INVOICE_ID, {
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), INVOICE_ID, {
       paymentMethod: 'pm_xyz',
       mandate: 'mandate_abc',
     });
@@ -4254,9 +5164,8 @@ describe('PaymentService - payPendingCharge (RENT lazy invoice)', () => {
 
     const result = await paymentService.payPendingCharge(CUID, 'PYT-LAZY-001', TENANT_USER_ID);
 
-    expect(mockGateway.createInvoice).not.toHaveBeenCalled();
-    expect(mockGateway.finalizeInvoice).not.toHaveBeenCalled();
-    expect(mockGateway.payInvoice).toHaveBeenCalledWith(expect.anything(), existingInvoiceId, {
+    expect(mockGateway.createCharge).not.toHaveBeenCalled();
+    expect(mockGateway.payCharge).toHaveBeenCalledWith(expect.anything(), existingInvoiceId, {
       paymentMethod: 'pm_xyz',
       mandate: 'mandate_abc',
     });
@@ -4324,6 +5233,8 @@ describe('MaintenancePaymentService - payVendor', () => {
     mockInvoiceDAO = {
       findByMaintenanceRequest: jest.fn(),
       updateById: jest.fn(),
+      // atomic payout claim (pending → processing)
+      update: jest.fn().mockResolvedValue({ vendorPayoutStatus: 'processing' }),
     } as unknown as jest.Mocked<InvoiceDAO>;
     mockPaymentProcessorDAO = {
       findFirst: jest.fn(),
@@ -4338,6 +5249,7 @@ describe('MaintenancePaymentService - payVendor', () => {
     mockUserDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<UserDAO>;
 
     service = new MaintenancePaymentService({
+      maintenanceRequestDAO: {} as any,
       invoiceDAO: mockInvoiceDAO,
       paymentDAO: mockPaymentDAO as any,
       paymentProcessorDAO: mockPaymentProcessorDAO,
@@ -4538,6 +5450,7 @@ describe('MaintenancePaymentService - handleMaintenanceInvoiceApproved', () => {
     mockEmitter = { emit: jest.fn(), on: jest.fn() };
 
     service = new MaintenancePaymentService({
+      maintenanceRequestDAO: {} as any,
       invoiceDAO: {} as any,
       paymentDAO: mockPaymentDAO,
       paymentProcessorDAO: {} as any,
@@ -4702,9 +5615,11 @@ describe('PaymentService — handleInvoicePaymentFailed — failure metadata', (
   let mockStripeService: any;
 
   const INVOICE_ID = 'in_test123';
+  // One prior failed attempt — with MAX_CHARGE_ATTEMPTS = 2 the next decline exhausts retries.
   const existingPayment = makePayment({
-    status: PaymentRecordStatus.PENDING,
+    status: PaymentRecordStatus.OVERDUE,
     gatewayPaymentId: INVOICE_ID,
+    failure: { retryCount: 1 },
   });
 
   beforeEach(() => {
@@ -4730,7 +5645,7 @@ describe('PaymentService — handleInvoicePaymentFailed — failure metadata', (
   it('persists failure.reason and failure.lastFailedAt when retries exhausted', async () => {
     // When no default_payment_method is present on the invoice data,
     // the code uses the default failureReason ('Payment failed').
-    // attempt_count=1, next_payment_attempt=undefined → exhausted → FAILED status.
+    // Our retry count (not Stripe's next_payment_attempt) drives exhaustion → FAILED.
     const invoiceData = {
       attempt_count: 1,
       next_payment_attempt: undefined,
@@ -5034,13 +5949,12 @@ describe('PaymentService - payPendingCharge (ACSS per-transaction limit)', () =>
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockSubscriptionDAO = { findFirst: jest.fn() } as unknown as jest.Mocked<SubscriptionDAO>;
     mockGateway = {
-      createInvoice: jest
+      createCharge: jest
         .fn()
-        .mockResolvedValue({ success: true, data: { invoiceId: INVOICE_ID } } as any),
-      finalizeInvoice: jest.fn().mockResolvedValue({ success: true } as any),
-      payInvoice: jest.fn().mockResolvedValue({ success: true } as any),
+        .mockResolvedValue({ success: true, data: { chargeId: INVOICE_ID } } as any),
+      payCharge: jest.fn().mockResolvedValue({ success: true } as any),
       retrievePaymentMethod: jest.fn(),
-      voidInvoice: jest.fn(),
+      cancelCharge: jest.fn(),
     } as unknown as jest.Mocked<PaymentGatewayService>;
 
     paymentService = makeServiceWithMocks({
@@ -5085,8 +5999,8 @@ describe('PaymentService - payPendingCharge (ACSS per-transaction limit)', () =>
 
     expect(result.success).toBe(true);
     expect(result.routeToCard).toBeUndefined();
-    expect(mockGateway.createInvoice).toHaveBeenCalledTimes(1);
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(1);
+    expect(mockGateway.createCharge).toHaveBeenCalledTimes(1);
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(1);
   });
 
   it('proceeds normally when ACSS mandate exists but amount is within limit', async () => {
@@ -5096,8 +6010,8 @@ describe('PaymentService - payPendingCharge (ACSS per-transaction limit)', () =>
     const result = await paymentService.payPendingCharge(CUID, 'PYT-ACSS-001', TENANT_USER_ID);
 
     expect(result.routeToCard).toBeUndefined();
-    expect(mockGateway.createInvoice).toHaveBeenCalledTimes(1);
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(1);
+    expect(mockGateway.createCharge).toHaveBeenCalledTimes(1);
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(1);
   });
 
   it('proceeds normally when amount is exactly at the limit', async () => {
@@ -5107,7 +6021,7 @@ describe('PaymentService - payPendingCharge (ACSS per-transaction limit)', () =>
     const result = await paymentService.payPendingCharge(CUID, 'PYT-ACSS-001', TENANT_USER_ID);
 
     expect(result.routeToCard).toBeUndefined();
-    expect(mockGateway.payInvoice).toHaveBeenCalledTimes(1);
+    expect(mockGateway.payCharge).toHaveBeenCalledTimes(1);
   });
 
   it('skips ACSS limit check when no mandate exists (card payment path)', async () => {
@@ -5136,6 +6050,11 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
   const TENANT_ID = new Types.ObjectId().toString();
   const REQUESTING_USER = new Types.ObjectId().toString();
   const PROFILE_ID = new Types.ObjectId();
+
+  const makeTenantUserDAO = () =>
+    ({
+      findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: new Types.ObjectId(TENANT_ID) })),
+    }) as any;
 
   const makeManualPaymentData = () => ({
     tenantId: TENANT_ID,
@@ -5176,6 +6095,7 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
       profileDAO: {
         findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
       } as any,
+      userDAO: makeTenantUserDAO(),
       subscriptionDAO: mockSubscriptionDAO,
     });
 
@@ -5195,19 +6115,22 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
     );
   });
 
-  it('resets counter when billing period has rolled over', async () => {
-    const lastMonth = new Date();
-    lastMonth.setMonth(lastMonth.getMonth() - 2);
+  it('never resets the counter itself — only the subscription webhook closes a billing period', async () => {
+    const twoMonthsAgo = new Date();
+    twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
 
     const mockSubscriptionDAO = {
       findFirst: jest.fn().mockReturnValue(
         Promise.resolve({
           cuid: CUID,
-          startDate: lastMonth,
-          manualRecords: { countThisPeriod: 20, periodStart: lastMonth },
+          startDate: twoMonthsAgo,
+          manualRecords: { countThisPeriod: 20, periodStart: twoMonthsAgo },
         })
       ),
       update: jest.fn().mockReturnValue(Promise.resolve(true)),
+      incrementUsageCounter: jest
+        .fn()
+        .mockReturnValue(Promise.resolve({ matched: true, modified: true })),
     } as any;
 
     const mockPaymentDAO = {
@@ -5220,6 +6143,7 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
       profileDAO: {
         findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
       } as any,
+      userDAO: makeTenantUserDAO(),
       subscriptionDAO: mockSubscriptionDAO,
     });
 
@@ -5232,13 +6156,10 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
 
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(mockSubscriptionDAO.update).toHaveBeenCalledWith(
-      { cuid: CUID },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          'manualRecords.countThisPeriod': 1,
-        }),
-      })
+    expect(mockSubscriptionDAO.update).not.toHaveBeenCalled();
+    expect(mockSubscriptionDAO.incrementUsageCounter).toHaveBeenCalledWith(
+      CUID,
+      'manualRecords.countThisPeriod'
     );
   });
 
@@ -5258,6 +6179,7 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
       profileDAO: {
         findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
       } as any,
+      userDAO: makeTenantUserDAO(),
       subscriptionDAO: mockSubscriptionDAO,
     });
 
@@ -5298,7 +6220,11 @@ describe('PaymentService - createCardPaymentSession', () => {
       ownerType: 'client',
     },
     profile: { _id: PROFILE_ID, user: new Types.ObjectId(TENANT_USER_ID) },
-    tenantUser: { _id: new Types.ObjectId(TENANT_USER_ID), email: 'tenant@example.com' },
+    tenantUser: {
+      _id: new Types.ObjectId(TENANT_USER_ID),
+      uid: 'TENANTUID001',
+      email: 'tenant@example.com',
+    },
     stripeSession: { id: 'cs_123', url: CHECKOUT_URL },
   });
 
@@ -5326,6 +6252,67 @@ describe('PaymentService - createCardPaymentSession', () => {
         metadata: expect.objectContaining({ pytuid: PYTUID, cuid: CUID }),
       })
     );
+  });
+
+  it('voids the open invoices (including split ones) before creating the checkout session', async () => {
+    const d = makeDefaults();
+    const payment = {
+      ...d.payment,
+      gatewayPaymentId: 'in_rent_1',
+      splitInvoices: [{ invoiceId: 'in_rent_1' }, { invoiceId: 'in_fees_1' }],
+    };
+    const mockStripe = {
+      createPaymentCheckoutSession: jest.fn().mockResolvedValue(d.stripeSession),
+    };
+    const mockGateway = { cancelCharge: jest.fn().mockResolvedValue({ success: true }) };
+    const paymentDAO = {
+      findFirst: jest.fn().mockResolvedValue(payment),
+      updateById: jest.fn().mockResolvedValue({}),
+    };
+    const svc = makeServiceWithMocks({
+      paymentDAO: paymentDAO as any,
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(d.processor) } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue(d.profile) } as any,
+      userDAO: { findFirst: jest.fn().mockResolvedValue(d.tenantUser) } as any,
+      paymentGatewayService: mockGateway as any,
+      stripeService: mockStripe,
+    });
+
+    await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    expect(mockGateway.cancelCharge.mock.calls.map((call: any[]) => call[1])).toEqual([
+      'in_rent_1',
+      'in_fees_1',
+    ]);
+    expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+      $unset: { gatewayPaymentId: 1, splitInvoices: 1 },
+    });
+    expect(mockGateway.cancelCharge.mock.invocationCallOrder[0]).toBeLessThan(
+      mockStripe.createPaymentCheckoutSession.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('refuses card checkout when the invoice cannot be voided (already paid or debit in flight)', async () => {
+    const d = makeDefaults();
+    const mockStripe = { createPaymentCheckoutSession: jest.fn() };
+    const svc = makeServiceWithMocks({
+      paymentDAO: {
+        findFirst: jest.fn().mockResolvedValue({ ...d.payment, gatewayPaymentId: 'in_rent_1' }),
+        updateById: jest.fn(),
+      } as any,
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(d.processor) } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue(d.profile) } as any,
+      userDAO: { findFirst: jest.fn().mockResolvedValue(d.tenantUser) } as any,
+      paymentGatewayService: {
+        cancelCharge: jest.fn().mockResolvedValue({ success: false, message: 'invoice is paid' }),
+      } as any,
+      stripeService: mockStripe,
+    });
+
+    await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      'already being processed'
+    );
+    expect(mockStripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
   });
 
   it('throws NotFoundError when payment does not exist', async () => {
@@ -5365,6 +6352,23 @@ describe('PaymentService - createCardPaymentSession', () => {
       BadRequestError
     );
   });
+
+  it.each([PaymentRecordStatus.REFUNDED, PaymentRecordStatus.PROCESSING])(
+    'refuses card checkout when payment is %s and never creates a session',
+    async (status) => {
+      const d = makeDefaults();
+      const mockStripe = { createPaymentCheckoutSession: jest.fn() };
+      const svc = makeServiceWithMocks({
+        paymentDAO: { findFirst: jest.fn().mockResolvedValue({ ...d.payment, status }) } as any,
+        stripeService: mockStripe,
+      });
+
+      await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+        'cannot be paid'
+      );
+      expect(mockStripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+    }
+  );
 
   it('throws BadRequestError when tenant does not own the payment', async () => {
     const d = makeDefaults();
@@ -5458,6 +6462,7 @@ describe('PaymentService - handleCardPaymentSessionCompleted', () => {
           paidAt: expect.any(Date),
           gatewayPaymentId: PAYMENT_INTENT_ID,
         }),
+        $unset: { cardCheckoutSessionId: '' },
       }
     );
     expect(mockEmitter.emit).toHaveBeenCalledWith(
@@ -5524,29 +6529,19 @@ describe('PaymentService — calculateRentFees fee model', () => {
 
   afterEach(() => jest.clearAllMocks());
 
-  it('uses ACH gateway fee ($0.80 flat) when paymentMethodType is auto-debit', () => {
-    // 1.99% on $1,500 = $29.85 applicationFee; gateway cost = $0.80; platformRevenue = $29.05
-    const result = (paymentService as any).rentPaymentService.calculateRentFees(
-      150000,
-      1.99,
-      'stripe',
-      'auto-debit'
-    );
+  it('uses the bank-debit gateway fee (1% + $0.40, max $5) when paymentMethodType is auto-debit', () => {
+    // 1.99% on $1,500 = $29.85 applicationFee; gateway cost = 1% + $0.40 capped at $5; platform nets $24.85
+    const result = subscriptionPlanConfig.calculateRentFees(150000, 1.99, 'stripe', 'auto-debit');
 
     expect(result.baseAmount).toBe(150000);
     expect(result.applicationFee).toBe(2985); // 1.99% of $1,500 in cents
-    expect(result.gatewayProcessingFee).toBe(80); // ACSS flat $0.80
-    expect(result.platformNetRevenue).toBe(2985 - 80); // $29.05
+    expect(result.gatewayProcessingFee).toBe(500); // $15.40 before the $5 cap
+    expect(result.platformNetRevenue).toBe(2985 - 500); // $24.85
   });
 
   it('uses card gateway fee (2.9% + $0.30) when paymentMethodType is card', () => {
     // 4.5% on $1,500 = $67.50; gateway = 2.9% × $1,500 + $0.30 = $43.80; platform nets $23.70
-    const result = (paymentService as any).rentPaymentService.calculateRentFees(
-      150000,
-      4.5,
-      'stripe',
-      'card'
-    );
+    const result = subscriptionPlanConfig.calculateRentFees(150000, 4.5, 'stripe', 'card');
 
     expect(result.baseAmount).toBe(150000);
     expect(result.applicationFee).toBe(6750); // 4.5% of $1,500
@@ -5555,24 +6550,14 @@ describe('PaymentService — calculateRentFees fee model', () => {
   });
 
   it('defaults to card gateway fee when no paymentMethodType provided', () => {
-    const result = (paymentService as any).rentPaymentService.calculateRentFees(150000, 4.5);
+    const result = subscriptionPlanConfig.calculateRentFees(150000, 4.5);
 
     expect(result.gatewayProcessingFee).toBe(4380);
   });
 
   it('ACH nets more platform revenue per transaction than card despite lower application fee', () => {
-    const ach = (paymentService as any).rentPaymentService.calculateRentFees(
-      150000,
-      1.99,
-      'stripe',
-      'auto-debit'
-    );
-    const card = (paymentService as any).rentPaymentService.calculateRentFees(
-      150000,
-      4.5,
-      'stripe',
-      'card'
-    );
+    const ach = subscriptionPlanConfig.calculateRentFees(150000, 1.99, 'stripe', 'auto-debit');
+    const card = subscriptionPlanConfig.calculateRentFees(150000, 4.5, 'stripe', 'card');
 
     expect(ach.platformNetRevenue).toBeGreaterThan(card.platformNetRevenue);
   });
@@ -5618,7 +6603,7 @@ describe('PaymentService — createCardCheckoutSession charges baseAmount only',
       findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_test_123', chargesEnabled: true }),
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockUserDAO = {
-      findFirst: jest.fn().mockResolvedValue({ email: 'tenant@test.com' }),
+      findFirst: jest.fn().mockResolvedValue({ uid: 'TENANTUID001', email: 'tenant@test.com' }),
     } as unknown as jest.Mocked<UserDAO>;
     mockStripeService = {
       createPaymentCheckoutSession: jest.fn().mockResolvedValue({
@@ -5692,6 +6677,8 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
     ...overrides,
   });
 
+  const APPROVED_INVOICE_ID = new Types.ObjectId();
+
   let webhookService: PaymentWebhookService;
   let mockPaymentDAO: jest.Mocked<PaymentDAO>;
   let mockInvoiceDAO: jest.Mocked<InvoiceDAO>;
@@ -5703,12 +6690,17 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
       update: jest.fn().mockResolvedValue({} as any),
     } as unknown as jest.Mocked<PaymentDAO>;
     mockInvoiceDAO = {
+      findFirst: jest.fn().mockResolvedValue({ _id: APPROVED_INVOICE_ID } as any),
       update: jest.fn().mockResolvedValue({} as any),
     } as unknown as jest.Mocked<InvoiceDAO>;
     mockEmitter = { emit: jest.fn(), on: jest.fn() };
 
     webhookService = new PaymentWebhookService({
-      paymentGatewayService: {} as any,
+      paymentGatewayService: {
+        getChargeDetails: jest
+          .fn()
+          .mockResolvedValue({ success: true, data: { chargeId: CHARGE_ID } }),
+      } as any,
       paymentProcessorDAO: {} as any,
       subscriptionPlanConfig: {
         getTransactionFeePercent: jest.fn().mockReturnValue(4.0),
@@ -5735,8 +6727,12 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
 
     await webhookService.handleInvoicePaymentSucceeded(INVOICE_ID, {});
 
+    expect(mockInvoiceDAO.findFirst).toHaveBeenCalledWith(
+      { mruid: MRUID, cuid: CUID, status: InvoiceStatus.APPROVED, isDeleted: false },
+      { sort: { createdAt: -1 } }
+    );
     expect(mockInvoiceDAO.update).toHaveBeenCalledWith(
-      { mruid: MRUID, cuid: CUID, isDeleted: false },
+      { _id: APPROVED_INVOICE_ID, cuid: CUID },
       {
         $set: expect.objectContaining({
           tenantPaymentStatus: TenantPaymentStatus.PAID,
@@ -5747,9 +6743,11 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
   });
 
   it('stamps Invoice tenantPaymentStatus=paid without stripeChargeId when charge is absent', async () => {
-    // Override the stripeService mock to return no chargeId for this test
+    // Override the gateway mock to return no chargeId for this test
     webhookService = new PaymentWebhookService({
-      paymentGatewayService: {} as any,
+      paymentGatewayService: {
+        getChargeDetails: jest.fn().mockResolvedValue({ success: true, data: {} }),
+      } as any,
       paymentProcessorDAO: {} as any,
       subscriptionPlanConfig: {
         getTransactionFeePercent: jest.fn().mockReturnValue(4.0),
@@ -5772,7 +6770,7 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
     await webhookService.handleInvoicePaymentSucceeded(INVOICE_ID, {});
 
     expect(mockInvoiceDAO.update).toHaveBeenCalledWith(
-      { mruid: MRUID, cuid: CUID, isDeleted: false },
+      { _id: APPROVED_INVOICE_ID, cuid: CUID },
       { $set: { tenantPaymentStatus: TenantPaymentStatus.PAID } }
     );
   });
@@ -5804,12 +6802,11 @@ describe('PaymentWebhookService - handleInvoicePaymentSucceeded - MAINTENANCE in
 
 // ═════════════════════════════════════════════════════════════════════════════
 // PaymentCronService - checkFundsAvailability
-// Twice-daily cron: checks Stripe Connect balance per PM account and flips
-// fundsAvailable on invoices where tenant has already paid.
+// Twice-daily cron: flips fundsAvailable on invoices once the tenant's maintenance
+// charge has succeeded (vendor transfers use source_transaction, so no balance check).
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe('PaymentCronService - checkFundsAvailability', () => {
-  const PM_ACCOUNT_ID = 'acct_pm_funds_test';
   const INVUID = 'INV-FUNDS-001';
   const MRUID = 'MR-FUNDS-001';
 
@@ -5829,68 +6826,64 @@ describe('PaymentCronService - checkFundsAvailability', () => {
 
   let cronService: PaymentCronService;
   let mockInvoiceDAO: jest.Mocked<InvoiceDAO>;
-  let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
-  let mockStripe: { getConnectBalance: jest.Mock };
+  let mockPaymentDAO: { findFirst: jest.Mock };
+  let mockGateway: { getConnectBalance: jest.Mock };
   let mockEmitter: { emit: jest.Mock; on: jest.Mock };
-  let mockClientDAO: jest.Mocked<ClientDAO>;
 
   beforeEach(() => {
     mockInvoiceDAO = {
       findPendingFundsCheck: jest.fn(),
       updateById: jest.fn().mockResolvedValue({} as any),
     } as unknown as jest.Mocked<InvoiceDAO>;
-    mockPaymentProcessorDAO = {
-      findFirst: jest.fn(),
-    } as unknown as jest.Mocked<PaymentProcessorDAO>;
-    mockStripe = { getConnectBalance: jest.fn() };
+    mockPaymentDAO = { findFirst: jest.fn().mockResolvedValue(null) };
+    mockGateway = { getConnectBalance: jest.fn() };
     mockEmitter = { emit: jest.fn(), on: jest.fn() };
-    mockClientDAO = {
-      getDistinctTimezones: jest.fn().mockResolvedValue(['UTC']),
-      getClientByCuid: jest.fn(),
-    } as unknown as jest.Mocked<ClientDAO>;
 
     cronService = new PaymentCronService({
       maintenancePaymentService: {
         payVendor: jest.fn().mockResolvedValue({ success: true }),
       } as any,
-      paymentGatewayService: {} as any,
-      paymentProcessorDAO: mockPaymentProcessorDAO,
+      paymentGatewayService: mockGateway as any,
+      paymentProcessorDAO: { findFirst: jest.fn() } as any,
       subscriptionPlanConfig: {} as any,
       emitterService: mockEmitter as unknown as EventEmitterService,
       subscriptionDAO: {} as any,
-      stripeService: mockStripe as unknown as StripeService,
       smsService: { sendToUser: jest.fn().mockResolvedValue({}) } as any,
       invoiceDAO: mockInvoiceDAO,
       queueFactory: { getQueue: jest.fn() } as any,
       profileDAO: {} as any,
-      paymentDAO: {} as any,
-      clientDAO: mockClientDAO,
+      paymentDAO: mockPaymentDAO as any,
+      clientDAO: { getClientByCuid: jest.fn() } as any,
       leaseDAO: {} as any,
     });
   });
 
   afterEach(() => jest.clearAllMocks());
 
-  it('returns early without Stripe call when no invoices need a funds check', async () => {
+  it('returns early when no invoices need a funds check', async () => {
     mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue([]);
 
     await (cronService as any).checkFundsAvailability();
 
-    expect(mockStripe.getConnectBalance).not.toHaveBeenCalled();
+    expect(mockPaymentDAO.findFirst).not.toHaveBeenCalled();
     expect(mockInvoiceDAO.updateById).not.toHaveBeenCalled();
     expect(mockEmitter.emit).not.toHaveBeenCalled();
   });
 
-  it('flips fundsAvailable and emits MAINTENANCE_FUNDS_AVAILABLE when Stripe balance is sufficient', async () => {
+  it('flips fundsAvailable and emits MAINTENANCE_FUNDS_AVAILABLE once the tenant charge succeeded', async () => {
     mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue([makeSettledInvoice()] as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: PM_ACCOUNT_ID } as any);
-    mockStripe.getConnectBalance.mockResolvedValue({
-      available: [{ currency: 'cad', amount: 200000 }],
-      pending: [],
-    });
+    mockPaymentDAO.findFirst.mockResolvedValue({ gatewayChargeId: 'ch_tenant' });
 
     await (cronService as any).checkFundsAvailability();
 
+    expect(mockPaymentDAO.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cuid: CUID,
+        maintenanceRequestUid: MRUID,
+        paymentType: PaymentRecordType.MAINTENANCE,
+        status: PaymentRecordStatus.PAID,
+      })
+    );
     expect(mockInvoiceDAO.updateById).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -5903,13 +6896,8 @@ describe('PaymentCronService - checkFundsAvailability', () => {
     );
   });
 
-  it('skips invoice without updating when Stripe balance is insufficient', async () => {
+  it('skips the invoice while no PAID tenant charge exists', async () => {
     mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue([makeSettledInvoice()] as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: PM_ACCOUNT_ID } as any);
-    mockStripe.getConnectBalance.mockResolvedValue({
-      available: [{ currency: 'cad', amount: 10000 }], // less than 50000
-      pending: [],
-    });
 
     await (cronService as any).checkFundsAvailability();
 
@@ -5917,34 +6905,17 @@ describe('PaymentCronService - checkFundsAvailability', () => {
     expect(mockEmitter.emit).not.toHaveBeenCalled();
   });
 
-  it('skips entire cuid batch when no payment processor account found', async () => {
-    mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue([makeSettledInvoice()] as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
+  it("never reads the PM's Connect balance (maintenance funds sit on the platform)", async () => {
+    mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue([
+      makeSettledInvoice({ invuid: 'INV-001' }),
+      makeSettledInvoice({ invuid: 'INV-002', cuid: 'CUID_2' }),
+    ] as any);
+    mockPaymentDAO.findFirst.mockResolvedValue({ gatewayChargeId: 'ch_tenant' });
 
     await (cronService as any).checkFundsAvailability();
 
-    expect(mockStripe.getConnectBalance).not.toHaveBeenCalled();
-    expect(mockInvoiceDAO.updateById).not.toHaveBeenCalled();
-  });
-
-  it('makes one Stripe balance call per unique PM account across multiple invoices', async () => {
-    const cuid2 = 'CUID_2';
-    const invoices = [
-      makeSettledInvoice({ invuid: 'INV-001', cuid: CUID }),
-      makeSettledInvoice({ invuid: 'INV-002', cuid: CUID }),
-      makeSettledInvoice({ invuid: 'INV-003', cuid: cuid2 }),
-    ];
-    mockInvoiceDAO.findPendingFundsCheck.mockResolvedValue(invoices as any);
-    mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: PM_ACCOUNT_ID } as any);
-    mockStripe.getConnectBalance.mockResolvedValue({
-      available: [{ currency: 'cad', amount: 999999 }],
-      pending: [],
-    });
-
-    await (cronService as any).checkFundsAvailability();
-
-    // 2 cuids → 2 Stripe balance calls (not 3 per invoice)
-    expect(mockStripe.getConnectBalance).toHaveBeenCalledTimes(2);
+    expect(mockGateway.getConnectBalance).not.toHaveBeenCalled();
+    expect(mockInvoiceDAO.updateById).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -5984,7 +6955,7 @@ describe('PaymentCronService - getCronJobs', () => {
 
   afterEach(() => jest.clearAllMocks());
 
-  it('returns fixed UTC jobs plus per-timezone variants', async () => {
+  it('returns fixed UTC jobs plus hourly client-local-time jobs', async () => {
     mockClientDAO.getDistinctTimezones.mockResolvedValue(['America/Vancouver', 'Africa/Lagos']);
 
     const jobs = await cronService.getCronJobs();
@@ -5997,32 +6968,27 @@ describe('PaymentCronService - getCronJobs', () => {
     expect(names).toContain('payment.check-funds-availability-morning');
     expect(names).toContain('payment.check-funds-availability-evening');
 
-    // Per-timezone variants for each timezone
-    for (const tz of ['America/Vancouver', 'Africa/Lagos']) {
-      expect(names).toContain(`payment.auto-charge-overdue-maintenance.${tz}`);
-      expect(names).toContain(`payment.auto-charge-due-rent.${tz}`);
-      expect(names).toContain(`payment.mark-overdue.${tz}`);
-    }
+    // One hourly job per operation — not one per timezone
+    expect(names).toContain('payment.auto-charge-overdue-maintenance.hourly');
+    expect(names).toContain('payment.auto-charge-due-rent.hourly');
+    expect(names).toContain('payment.mark-overdue.hourly');
+    expect(names).toContain('payment.pad-pre-debit-notices.hourly');
+    expect(names.some((n) => n.includes('America/Vancouver'))).toBe(false);
   });
 
-  it('falls back to UTC when getDistinctTimezones returns empty', async () => {
-    mockClientDAO.getDistinctTimezones.mockResolvedValue([]);
+  it('does not read client timezones at registration (they are read on each run)', async () => {
+    await cronService.getCronJobs();
 
-    const jobs = await cronService.getCronJobs();
-
-    const names = jobs.map((j) => j.name);
-    expect(names).toContain('payment.auto-charge-due-rent.UTC');
-    expect(names).toContain('payment.mark-overdue.UTC');
+    expect(mockClientDAO.getDistinctTimezones).not.toHaveBeenCalled();
   });
 
-  it('timezone-aware jobs carry the correct timezone field', async () => {
-    mockClientDAO.getDistinctTimezones.mockResolvedValue(['America/Vancouver']);
-
+  it('hourly client-local-time jobs run every hour in UTC', async () => {
     const jobs = await cronService.getCronJobs();
 
-    const tzJob = jobs.find((j) => j.name === 'payment.auto-charge-due-rent.America/Vancouver');
-    expect(tzJob).toBeDefined();
-    expect(tzJob!.timezone).toBe('America/Vancouver');
+    const hourlyJob = jobs.find((j) => j.name === 'payment.auto-charge-due-rent.hourly');
+    expect(hourlyJob).toBeDefined();
+    expect(hourlyJob!.schedule).toBe('0 * * * *');
+    expect(hourlyJob!.timezone).toBeUndefined();
   });
 
   it('funds availability jobs have no timezone field (fixed UTC)', async () => {
@@ -6033,5 +6999,154 @@ describe('PaymentCronService - getCronJobs', () => {
     const morningJob = jobs.find((j) => j.name === 'payment.check-funds-availability-morning');
     expect(morningJob).toBeDefined();
     expect(morningJob!.timezone).toBeUndefined();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// createCardPaymentSession — one payable checkout per charge, safe return URLs
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - createCardPaymentSession — session expiry and return URLs', () => {
+  const TENANT_USER_ID = new Types.ObjectId().toString();
+  const TENANT_UID = 'TENANTUID001';
+  const PROFILE_ID = new Types.ObjectId();
+  const FRONTEND = 'https://app.example.com';
+  let originalFrontendUrl: string;
+
+  const setup = (paymentOverrides: Record<string, any> = {}) => {
+    const payment = makePayment({ tenant: PROFILE_ID, currency: 'cad', ...paymentOverrides });
+    const paymentDAO = {
+      findFirst: jest.fn().mockResolvedValue(payment),
+      updateById: jest.fn().mockResolvedValue({}),
+    };
+    const gateway = {
+      cancelCharge: jest.fn().mockResolvedValue({ success: true }),
+      expireCheckoutSession: jest.fn().mockResolvedValue({
+        success: true,
+        data: { status: 'expired' },
+      }),
+    };
+    const stripe = {
+      createPaymentCheckoutSession: jest
+        .fn()
+        .mockResolvedValue({ id: 'cs_new', url: 'https://checkout.stripe.com/cs_new' }),
+    };
+    const svc = makeServiceWithMocks({
+      paymentDAO: paymentDAO as any,
+      paymentProcessorDAO: {
+        findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_1', chargesEnabled: true }),
+      } as any,
+      profileDAO: {
+        findFirst: jest.fn().mockResolvedValue({ _id: PROFILE_ID, user: TENANT_USER_ID }),
+      } as any,
+      userDAO: {
+        findFirst: jest.fn().mockResolvedValue({ uid: TENANT_UID, email: 't@example.com' }),
+      } as any,
+      paymentGatewayService: gateway as any,
+      stripeService: stripe,
+    });
+    return { svc, paymentDAO, gateway, stripe };
+  };
+
+  beforeAll(() => {
+    originalFrontendUrl = envVariables.FRONTEND.URL;
+    envVariables.FRONTEND.URL = FRONTEND;
+  });
+  afterAll(() => {
+    envVariables.FRONTEND.URL = originalFrontendUrl;
+  });
+
+  it('stores the new checkout session id on the payment', async () => {
+    const { svc, paymentDAO } = setup();
+
+    await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    expect(paymentDAO.updateById).toHaveBeenCalledWith(expect.any(String), {
+      $set: { cardCheckoutSessionId: 'cs_new' },
+    });
+  });
+
+  it('expires the previous open session before creating a new one', async () => {
+    const { svc, gateway, stripe, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_old' });
+
+    await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    expect(gateway.expireCheckoutSession).toHaveBeenCalledWith('stripe', 'cs_old');
+    expect(paymentDAO.updateById).toHaveBeenCalledWith(expect.any(String), {
+      $unset: { cardCheckoutSessionId: 1 },
+    });
+    expect(gateway.expireCheckoutSession.mock.invocationCallOrder[0]).toBeLessThan(
+      stripe.createPaymentCheckoutSession.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('refuses a new session when the previous one was already paid', async () => {
+    const { svc, gateway, stripe } = setup({ cardCheckoutSessionId: 'cs_old' });
+    gateway.expireCheckoutSession.mockResolvedValue({
+      success: true,
+      data: { status: 'complete' },
+    });
+
+    await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      'already been completed'
+    );
+    expect(stripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a new session when the previous one cannot be expired', async () => {
+    const { svc, gateway, stripe } = setup({ cardCheckoutSessionId: 'cs_old' });
+    gateway.expireCheckoutSession.mockResolvedValue({ success: false, data: null });
+
+    await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      BadRequestError
+    );
+    expect(stripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('builds the default return URLs with the tenant uid, never the User _id', async () => {
+    const { svc, stripe } = setup();
+
+    await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    const { successUrl, cancelUrl } = stripe.createPaymentCheckoutSession.mock.calls[0][0];
+    expect(successUrl).toBe(
+      `${FRONTEND}/tenants/${CUID}/${TENANT_UID}/payments/${PYTUID}?payment_success=true`
+    );
+    expect(cancelUrl).toBe(
+      `${FRONTEND}/tenants/${CUID}/${TENANT_UID}/payments/${PYTUID}?payment_cancelled=true`
+    );
+    expect(successUrl).not.toContain(TENANT_USER_ID);
+  });
+
+  it('refuses checkout when the tenant user cannot be found', async () => {
+    const { svc, stripe } = setup();
+    (svc as any).userDAO.findFirst = jest.fn().mockResolvedValue(null);
+
+    await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      'Tenant user not found'
+    );
+    expect(stripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [`/tenants/${CUID}/u1/payments?ok=1`, `${FRONTEND}/tenants/${CUID}/u1/payments?ok=1`],
+    [`${FRONTEND}/tenants/${CUID}/u1/payments`, `${FRONTEND}/tenants/${CUID}/u1/payments`],
+    ['https://evil.example.com/tenants/x/', null],
+    ['//evil.example.com/tenants/x/', null],
+    ['/tenants/OTHER_CUID/u1/payments', null],
+    [`${FRONTEND}.evil.com/tenants/${CUID}/`, null],
+  ])('resolves return URL %s safely', async (requested, expected) => {
+    const { svc, stripe } = setup();
+
+    await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID, { successUrl: requested });
+
+    const { successUrl } = stripe.createPaymentCheckoutSession.mock.calls[0][0];
+    if (expected) {
+      expect(successUrl).toBe(expected);
+    } else {
+      expect(successUrl).toMatch(
+        new RegExp(`^${FRONTEND}/tenants/${CUID}/.+payment_success=true$`)
+      );
+    }
   });
 });

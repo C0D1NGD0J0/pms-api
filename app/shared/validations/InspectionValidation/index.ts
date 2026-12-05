@@ -5,10 +5,11 @@ import {
   InspectionType,
 } from '@interfaces/inspection.interface';
 
-import { UtilsValidations, safeString } from '../UtilsValidation';
+import { typeErrors } from '../zodConfig';
+import { UtilsValidations, queryBoolean, safeString } from '../UtilsValidation';
 
 const conditionEnum = z.enum(Object.values(ConditionRating) as [string, ...string[]], {
-  errorMap: () => ({ message: 'Please select a valid condition rating' }),
+  error: 'Please select a valid condition rating',
 });
 
 const richTextSchema = (maxLen: number, fieldLabel = 'Notes') =>
@@ -29,6 +30,16 @@ const inspectionItemSchema = z.object({
   notes: z.string().max(500, 'Item notes cannot exceed 500 characters').optional(),
 });
 
+// Echo of already-saved room media. The service only uses `key` to match entries against the
+// stored inspection; everything else is taken from the database copy.
+const inspectionRoomMediaSchema = z.object({
+  key: z.string().min(1).max(1024).optional(),
+  url: z.string().url().max(4096).optional(),
+  status: z.enum(['pending', 'processing', 'active', 'inactive', 'deleted']).optional(),
+  filename: z.string().max(100).optional(),
+  description: z.string().max(150).optional(),
+});
+
 const inspectionRoomSchema = z.object({
   name: z
     .string()
@@ -39,11 +50,16 @@ const inspectionRoomSchema = z.object({
   items: z.array(inspectionItemSchema).optional(),
 });
 
+// Media can only be echoed back on update; new files arrive as multipart uploads.
+const inspectionRoomUpdateSchema = inspectionRoomSchema.extend({
+  media: z.array(inspectionRoomMediaSchema).max(50).optional(),
+});
+
 export const InspectionValidations = {
   createBody: z
     .object({
       type: z.enum(Object.values(InspectionType) as [string, ...string[]], {
-        errorMap: () => ({ message: 'Please select a valid inspection type' }),
+        error: 'Please select a valid inspection type',
       }),
       leaseId: safeString.pipe(z.string().min(1, 'Lease selection is required')).optional(),
       propertyId: safeString.optional(),
@@ -65,7 +81,7 @@ export const InspectionValidations = {
 
   approveBody: z.object({
     refundAmount: z
-      .number({ invalid_type_error: 'Refund amount must be a number' })
+      .number({ error: typeErrors({ invalidType: 'Refund amount must be a number' }) })
       .min(0, 'Refund amount cannot be negative')
       .optional(),
   }),
@@ -74,7 +90,7 @@ export const InspectionValidations = {
     .object({
       overallCondition: conditionEnum.optional(),
       overallNotes: richTextSchema(2000, 'Overall notes').optional(),
-      rooms: z.array(inspectionRoomSchema).optional(),
+      rooms: z.array(inspectionRoomUpdateSchema).optional(),
       mediaToRemove: z
         .array(
           z.object({
@@ -92,7 +108,7 @@ export const InspectionValidations = {
     overallCondition: conditionEnum.optional(),
     overallNotes: richTextSchema(2000, 'Overall notes').optional(),
     refundAmount: z
-      .number({ invalid_type_error: 'Refund amount must be a number' })
+      .number({ error: typeErrors({ invalidType: 'Refund amount must be a number' }) })
       .min(0, 'Refund amount cannot be negative')
       .optional(),
   }),
@@ -126,7 +142,7 @@ export const InspectionValidations = {
   }),
 
   reportQuery: z.object({
-    includePhotos: z.enum(['true', 'false']).optional().default('true'),
-    forceRegenerate: z.enum(['true', 'false']).optional().default('false'),
+    includePhotos: queryBoolean.default(true),
+    forceRegenerate: queryBoolean.default(false),
   }),
 };

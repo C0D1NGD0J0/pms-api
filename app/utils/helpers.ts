@@ -19,6 +19,23 @@ import {
 } from '@interfaces/utils.interface';
 
 import { JWT_KEY_NAMES } from './constants';
+import { ErrorLogArchive } from './errorLogArchive';
+
+let errorLogArchive: ErrorLogArchive | null = null;
+
+/** Shared S3 error-log archive; production only, and only when ERROR_LOG_ARCHIVE_ENABLED=true */
+export function getErrorLogArchive(): ErrorLogArchive | null {
+  const { ENV, ERROR_LOG_ARCHIVE_ENABLED } = envVariables.SERVER;
+  if (ENV !== 'production' || !ERROR_LOG_ARCHIVE_ENABLED) return null;
+  if (!errorLogArchive) {
+    errorLogArchive = new ErrorLogArchive({
+      flushIntervalMs: envVariables.SERVER.ERROR_LOG_ARCHIVE_FLUSH_MS,
+      environment: envVariables.SERVER.ENV,
+      processType: envVariables.SERVER.PROCESS_TYPE,
+    });
+  }
+  return errorLogArchive;
+}
 
 const loggers = new WeakMap<object, bunyan>();
 const loggerKeys = new Map<string, object>();
@@ -117,6 +134,7 @@ export function createLogger(name: string) {
   const resolvedEnv = envVariables.SERVER.ENV;
   const isDevLike = resolvedEnv === 'development' || resolvedEnv === 'dev';
   const forceConsole = envVariables.SERVER.ENABLE_CONSOLE_LOGS;
+  const archive = getErrorLogArchive();
 
   // Dev/ENABLE_CONSOLE_LOGS: colorized console output (type: 'raw')
   // Production: structured JSON to stdout for Railway log drains (type: 'stream')
@@ -127,6 +145,7 @@ export function createLogger(name: string) {
       isDevLike || forceConsole
         ? { type: 'raw' as const, stream: customStream }
         : { type: 'stream' as const, stream: process.stdout },
+      ...(archive ? [{ type: 'raw' as const, level: LOG_LEVELS.ERROR, stream: archive }] : []),
     ],
   });
   loggerKey = {};
@@ -271,6 +290,17 @@ export function hashGenerator(hashOpts: { byteLength?: number; algorithm?: strin
 }
 
 /**
+ * Returns a valid phone number in E.164 (+15145550123) so stored numbers match the model's format
+ * (e.g. "+1.514.555.0123" passes isValidPhoneNumber but not the model). Invalid or empty input is
+ * returned unchanged for validation to reject.
+ */
+export function toE164PhoneNumber(phoneNumber?: string): string | undefined {
+  if (!phoneNumber || !isValidPhoneNumber(phoneNumber)) return phoneNumber;
+  const trimmed = phoneNumber.trim();
+  return parsePhoneNumber(trimmed.startsWith('+') ? trimmed : `+${trimmed}`).number;
+}
+
+/**
  * Wraps an async Express request handler to properly catch and forward errors to Express error middleware
  * @param fn - The async request handler function to wrap
  * @returns A wrapped function that forwards errors to the next middleware
@@ -281,6 +311,11 @@ export function asyncWrapper(fn: AsyncRequestHandler) {
       return next(err);
     });
   };
+}
+
+/** One-way digest for single-use tokens we store (the plaintext only ever travels in the email link). */
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 /**
@@ -602,33 +637,67 @@ export const convertTimeToSecondsAndMilliseconds = (
   };
 };
 
+const NESTED_BODY_KEY_PATTERN = /^[^.[\]]+(?:\.[^.[\]]+|\[\d+\])*$/;
+const NESTED_BODY_KEY_SEGMENT = /([^.[\]]+)|\[(\d+)\]/g;
+const UNSAFE_BODY_KEY_SEGMENTS = new Set(['constructor', '__proto__', 'prototype']);
+const MAX_UNFLATTEN_ARRAY_INDEX = 1000;
+
 /**
- * Middleware to parse stringified JSON, booleans, and numbers in req.body
- * Useful for multipart/form-data where nested fields are sent as strings
+ * Splits "documents[0].documentType" into ['documents', 0, 'documentType'].
+ * Returns null for plain keys and for keys that can't be expanded safely
+ * (malformed, prototype-polluting segments, or oversized array indices).
  */
+const parseNestedBodyKey = (key: string): (string | number)[] | null => {
+  if (!NESTED_BODY_KEY_PATTERN.test(key) || (!key.includes('.') && !key.includes('['))) {
+    return null;
+  }
+
+  const segments: (string | number)[] = [];
+  for (const [, name, index] of key.matchAll(NESTED_BODY_KEY_SEGMENT)) {
+    if (name !== undefined) {
+      if (UNSAFE_BODY_KEY_SEGMENTS.has(name)) return null;
+      segments.push(name);
+    } else {
+      const arrayIndex = Number(index);
+      if (arrayIndex > MAX_UNFLATTEN_ARRAY_INDEX) return null;
+      segments.push(arrayIndex);
+    }
+  }
+  return segments;
+};
+
 /**
- * Expands flat dot-notation keys into nested objects, preserving values as-is.
- * "address.city": "Toronto"  →  { address: { city: "Toronto" } }
- * Bracket keys (e.g. "images[0]") pass through unchanged.
+ * Expands flat FormData keys into nested objects/arrays, preserving values as-is.
+ * "address.city": "Toronto"            →  { address: { city: "Toronto" } }
+ * "documents[0].documentType": "deed"  →  { documents: [{ documentType: "deed" }] }
+ * Multer already nests pure-bracket keys ("a[0]", "a[0][b]"); this handles the
+ * dot and mixed bracket+dot keys it leaves flat, merging into what multer built.
  */
 const unflattenBody = (body: Record<string, any>): Record<string, any> => {
   const out: Record<string, any> = {};
   for (const [key, value] of Object.entries(body)) {
-    if (!key.includes('.') || key.includes('[')) {
+    const segments = parseNestedBodyKey(key);
+    if (!segments) {
       out[key] = value;
       continue;
     }
-    const parts = key.split('.');
-    let cur = out;
-    for (let i = 0; i < parts.length - 1; i++) {
-      if (!(parts[i] in cur) || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
-      cur = cur[parts[i]];
+    let cur: Record<string | number, any> = out;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const segment = segments[i];
+      if (cur[segment] === null || typeof cur[segment] !== 'object') {
+        cur[segment] = typeof segments[i + 1] === 'number' ? [] : {};
+      }
+      cur = cur[segment];
     }
-    cur[parts[parts.length - 1]] = value;
+    cur[segments[segments.length - 1]] = value;
   }
   return out;
 };
 
+/**
+ * Middleware to parse stringified JSON, booleans, and numbers in req.body
+ * Useful for multipart/form-data where nested fields are sent as strings
+ */
 export const parseJsonFields = (req: Request) => {
   if (!req.body || typeof req.body !== 'object') return req.body;
 
@@ -687,47 +756,6 @@ export const getRequestDuration = (start: bigint): { durationInMs: number } => {
   return { durationInMs };
 };
 
-/**
- * Generates a secure random password for bulk user creation
- * @param length - The desired length of the password (default: 12)
- * @returns A secure random password string
- * @throws Error if password generation fails
- */
-export function generateDefaultPassword(length = 12): string {
-  try {
-    if (length < 8) {
-      throw new Error('Password length must be at least 8 characters');
-    }
-
-    // Define character sets for password generation
-    const lowercase = 'abcdefghijklmnopqrstuvwxyz';
-    const uppercase = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    const numbers = '0123456789';
-    const symbols = '!@#$%^&*';
-    const allChars = lowercase + uppercase + numbers + symbols;
-
-    // Ensure password has at least one character from each set
-    let password = '';
-    password += lowercase[crypto.randomInt(0, lowercase.length)];
-    password += uppercase[crypto.randomInt(0, uppercase.length)];
-    password += numbers[crypto.randomInt(0, numbers.length)];
-    password += symbols[crypto.randomInt(0, symbols.length)];
-
-    // Fill the rest of the password length with random characters
-    for (let i = 4; i < length; i++) {
-      password += allChars[crypto.randomInt(0, allChars.length)];
-    }
-
-    // Shuffle the password to avoid predictable patterns
-    return password
-      .split('')
-      .sort(() => Math.random() - 0.5)
-      .join('');
-  } catch (error) {
-    throw new Error(`Failed to generate default password: ${error.message}`);
-  }
-}
-
 export const buildDotNotation = (obj: any, prefix = ''): Record<string, any> => {
   const result: Record<string, any> = {};
 
@@ -743,6 +771,22 @@ export const buildDotNotation = (obj: any, prefix = ''): Record<string, any> => 
   }
 
   return result;
+};
+
+export const getValueAtPath = (source: any, path: string): any =>
+  path.split('.').reduce((current, key) => current?.[key], source);
+
+export const hasValueAtPath = (source: any, path: string): boolean =>
+  getValueAtPath(source, path) !== undefined;
+
+export const setValueAtPath = (target: any, path: string, value: unknown): void => {
+  const keys = path.split('.');
+  const lastKey = keys.pop()!;
+  const parent = keys.reduce((current, key) => {
+    if (!current[key]) current[key] = {};
+    return current[key];
+  }, target);
+  parent[lastKey] = value;
 };
 
 /**
@@ -826,4 +870,54 @@ export function preventTenantConflict(
 export function toId(field: any): string {
   if (field && typeof field === 'object' && field._id) return field._id.toString();
   return field?.toString() ?? '';
+}
+
+/**
+ * CSV imports send the user-confirmed "file header → field key" mapping as a
+ * JSON string form field alongside the file. Routes that run validateRequest arrive here
+ * already parsed (parseJsonFields), so accept both. Returns undefined when absent or malformed.
+ */
+export const parseColumnMappingField = (raw: unknown): Record<string, string> | undefined => {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return undefined;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const entries = Object.entries(parsed).filter(
+    (entry): entry is [string, string] => typeof entry[1] === 'string'
+  );
+  return Object.fromEntries(entries);
+};
+
+/**
+ * Yields every document matching the filter, reading one page at a time in _id order.
+ * A DAO's list() caps each call (20 by default, 1000 max), so cron and bulk jobs that must
+ * see every match use this. The _id cursor stays correct even when the caller updates
+ * documents so they no longer match the filter.
+ *
+ * @param pageSize - Documents per query, at most 1000 (list()'s cap); larger values are
+ * reduced to 1000 so a capped page is never mistaken for the last one.
+ */
+export async function* iterateInPages<T extends { _id: unknown }>(
+  dao: { list(filter: any, opts?: any): Promise<{ items: T[] }> },
+  filter: Record<string, any>,
+  opts?: { projection?: string | Record<string, any>; populate?: any },
+  pageSize: number = 200
+): AsyncGenerator<T> {
+  pageSize = Math.min(pageSize, 1000);
+  let lastId: unknown;
+  while (true) {
+    const pageFilter = lastId ? { $and: [filter, { _id: { $gt: lastId } }] } : filter;
+    const page = await dao.list(pageFilter, { ...opts, sort: { _id: 1 }, limit: pageSize });
+    const items = page.items || [];
+    yield* items;
+    if (items.length < pageSize) return;
+    lastId = items[items.length - 1]._id;
+  }
 }

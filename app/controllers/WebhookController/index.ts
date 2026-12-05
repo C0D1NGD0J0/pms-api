@@ -11,11 +11,13 @@ import { TwilioService } from '@services/external/twilio/twilio.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { BoldSignService } from '@services/external/esignature/boldSign.service';
 import { SubscriptionService } from '@services/subscription/subscription.service';
+import { PaymentWebhookService } from '@services/payments/paymentWebhook.service';
 import { IInvoiceWebhookPayload, InvoiceSource } from '@interfaces/maintenanceRequest.interface';
 import { MaintenanceInvoiceService } from '@services/maintenanceRequest/maintenanceInvoice.service';
 
 interface IConstructor {
   maintenanceInvoiceService: MaintenanceInvoiceService;
+  paymentWebhookService: PaymentWebhookService;
   subscriptionService: SubscriptionService;
   idempotencyCache: IdempotencyCache;
   boldSignService: BoldSignService;
@@ -33,6 +35,7 @@ export class WebhookController {
   private boldSignService: BoldSignService;
   private subscriptionService: SubscriptionService;
   private paymentService: PaymentService;
+  private paymentWebhookService: PaymentWebhookService;
   private clientService: ClientService;
   private idempotencyCache: IdempotencyCache;
   private maintenanceInvoiceService: MaintenanceInvoiceService;
@@ -46,6 +49,7 @@ export class WebhookController {
     subscriptionService,
     stripeService,
     paymentService,
+    paymentWebhookService,
     twilioService,
     clientService,
     idempotencyCache,
@@ -57,6 +61,7 @@ export class WebhookController {
     this.boldSignService = boldSignService;
     this.subscriptionService = subscriptionService;
     this.paymentService = paymentService;
+    this.paymentWebhookService = paymentWebhookService;
     this.twilioService = twilioService;
     this.clientService = clientService;
     this.idempotencyCache = idempotencyCache;
@@ -134,7 +139,16 @@ export class WebhookController {
       }
 
       const rawBody = (req as any).rawBody ?? req.body;
-      const event = await this.stripeService.verifyWebhookSignature(rawBody, signature);
+      let event: any;
+      try {
+        event = await this.stripeService.verifyWebhookSignature(rawBody, signature);
+      } catch (verificationError: any) {
+        this.log.error(
+          { error: verificationError.message },
+          'Stripe webhook signature verification failed'
+        );
+        return res.status(400).json({ success: false, message: verificationError.message });
+      }
       this.log.info({ type: event.type, id: event.id }, 'Processing Stripe webhook event');
 
       const claimed = await this.idempotencyCache.claimWebhookEvent(event.id);
@@ -172,8 +186,13 @@ export class WebhookController {
               stripeSubscriptionId: subscription.id,
               stripeCustomerId: subscription.customer,
               status: subscription.status,
-              currentPeriodStart: subscription.current_period_start,
-              currentPeriodEnd: subscription.current_period_end,
+              // Newer Stripe API versions moved the period onto the subscription items
+              currentPeriodStart:
+                subscription.current_period_start ??
+                subscription.items?.data?.[0]?.current_period_start,
+              currentPeriodEnd:
+                subscription.current_period_end ??
+                subscription.items?.data?.[0]?.current_period_end,
               items: subscription.items?.data,
             });
             break;
@@ -185,6 +204,23 @@ export class WebhookController {
               stripeSubscriptionId: subscription.id,
               canceledAt: subscription.canceled_at,
             });
+            break;
+          }
+
+          // Tenant charges are PaymentIntents tagged with our cuid. Card-checkout
+          // PaymentIntents (tagged with pytuid) settle via checkout.session.completed,
+          // and subscription PaymentIntents via invoice.* — both are skipped here.
+          case 'payment_intent.payment_failed':
+          case 'payment_intent.succeeded': {
+            const paymentIntent = event.data.object as any;
+            const isTenantCharge =
+              !!paymentIntent.metadata?.cuid && !paymentIntent.metadata?.pytuid;
+            if (!isTenantCharge) break;
+            if (event.type === 'payment_intent.succeeded') {
+              await this.paymentService.handlePaymentIntentSucceeded(paymentIntent);
+            } else {
+              await this.paymentService.handlePaymentIntentFailed(paymentIntent);
+            }
             break;
           }
 
@@ -217,12 +253,20 @@ export class WebhookController {
             break;
           }
 
+          case 'charge.dispute.updated': {
+            const dispute = event.data.object as any;
+            await this.paymentWebhookService.handleDisputeUpdated(dispute.id, dispute);
+            break;
+          }
+
           case 'charge.dispute.closed': {
             const dispute = event.data.object as any;
             if (dispute.status === 'won') {
               await this.paymentService.handleDisputeWon(dispute.id, dispute);
             } else if (dispute.status === 'lost') {
               await this.paymentService.handleDisputeLost(dispute.id, dispute);
+            } else if (dispute.status === 'warning_closed') {
+              await this.paymentWebhookService.handleDisputeWarningClosed(dispute.id, dispute);
             }
             break;
           }
@@ -241,7 +285,11 @@ export class WebhookController {
 
           case 'charge.refunded': {
             const charge = event.data.object as any;
-            await this.paymentService.handleChargeRefunded(charge.id, charge);
+            const previousAttributes = (event.data as any).previous_attributes;
+            await this.paymentService.handleChargeRefunded(charge.id, {
+              ...charge,
+              ...(previousAttributes && { previous_attributes: previousAttributes }),
+            });
             break;
           }
 
@@ -273,7 +321,9 @@ export class WebhookController {
         error: error.message,
         stack: error.stack,
       });
-      return res.status(400).json({
+      // Only processing failures reach here (bad signatures return 400 above). A 5xx marks the
+      // failure as ours in the Stripe Dashboard; Stripe retries either way.
+      return res.status(500).json({
         success: false,
         message: error.message || 'Webhook processing failed',
       });
@@ -289,11 +339,20 @@ export class WebhookController {
       }
 
       const rawBody = (req as any).rawBody ?? req.body;
-      const event = await this.stripeService.verifyWebhookSignature(
-        rawBody,
-        signature,
-        envVariables.STRIPE.CONNECT_WEBHOOK_SECRET
-      );
+      let event: any;
+      try {
+        event = await this.stripeService.verifyWebhookSignature(
+          rawBody,
+          signature,
+          envVariables.STRIPE.CONNECT_WEBHOOK_SECRET
+        );
+      } catch (verificationError: any) {
+        this.log.error(
+          { error: verificationError.message },
+          'Stripe Connect webhook signature verification failed'
+        );
+        return res.status(400).json({ success: false, message: verificationError.message });
+      }
       this.log.info(
         { type: event.type, id: event.id, account: event.account },
         'Processing Stripe Connect webhook event'
@@ -352,7 +411,7 @@ export class WebhookController {
         error: error.message,
         stack: error.stack,
       });
-      return res.status(400).json({
+      return res.status(500).json({
         success: false,
         message: error.message || 'Webhook processing failed',
       });

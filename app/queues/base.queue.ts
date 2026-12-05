@@ -1,5 +1,6 @@
 import Logger from 'bunyan';
 import Redis from 'ioredis';
+import * as Sentry from '@sentry/node';
 import { envVariables } from '@shared/config';
 import { createLogger } from '@utils/helpers';
 import { createBullBoard } from '@bull-board/api';
@@ -125,6 +126,58 @@ export type JobData = any;
 
 export let serverAdapter: ExpressAdapter;
 const bullMQAdapters: BullAdapter[] = [];
+/** Drops uploaded file bytes (CSV jobs) from job data before it's copied anywhere long-lived. */
+const omitUploadedFileContent = <D>(data: D): D => {
+  if (!data || typeof data !== 'object' || !('csvContentBase64' in data)) return data;
+  const { csvContentBase64: _content, ...rest } = data as Record<string, unknown>;
+  return rest as D;
+};
+
+// Sentry is on the free plan: each distinct permanent job failure is reported at most once per
+// throttle window per process. Every occurrence still reaches the logs, DLQ and S3 error archive.
+const MAX_THROTTLE_ENTRIES = 500;
+const jobFailureLastReportedAt = new Map<string, number>();
+
+const shouldReportJobFailure = (fingerprint: string): boolean => {
+  const now = Date.now();
+  const windowMs = envVariables.SERVER.SENTRY_JOB_FAILURE_THROTTLE_MS;
+  const lastReportedAt = jobFailureLastReportedAt.get(fingerprint);
+  if (lastReportedAt !== undefined && now - lastReportedAt < windowMs) return false;
+
+  if (jobFailureLastReportedAt.size >= MAX_THROTTLE_ENTRIES) {
+    for (const [key, reportedAt] of jobFailureLastReportedAt) {
+      if (now - reportedAt >= windowMs) jobFailureLastReportedAt.delete(key);
+    }
+    // Still full: forget only the oldest reports (a Map keeps insertion order), so the rest
+    // stay throttled instead of all reporting to Sentry again at once
+    for (const key of jobFailureLastReportedAt.keys()) {
+      if (jobFailureLastReportedAt.size < MAX_THROTTLE_ENTRIES) break;
+      jobFailureLastReportedAt.delete(key);
+    }
+  }
+  // Re-insert so the order follows the latest report
+  jobFailureLastReportedAt.delete(fingerprint);
+  jobFailureLastReportedAt.set(fingerprint, now);
+  return true;
+};
+
+const reportPermanentJobFailure = (queueName: string, job: Queue.Job, err: Error): void => {
+  const fingerprint = ['queue-job-failed', queueName, job.name, err.message];
+  if (!shouldReportJobFailure(fingerprint.join('|'))) return;
+
+  Sentry.withScope((scope) => {
+    scope.setFingerprint(fingerprint);
+    scope.setTags({
+      queue: queueName,
+      jobName: job.name,
+      jobId: String(job.id),
+      attemptsMade: String(job.attemptsMade),
+    });
+    scope.setContext('job', { data: omitUploadedFileContent(job.data) });
+    Sentry.captureException(err);
+  });
+};
+
 let sharedDLQ: Queue.Queue | null = null;
 
 const getSharedDLQ = (): Queue.Queue => {
@@ -132,6 +185,17 @@ const getSharedDLQ = (): Queue.Queue => {
     sharedDLQ = new Queue('dead-letter-queue', DEFAULT_QUEUE_OPTIONS);
   }
   return sharedDLQ;
+};
+
+/**
+ * Removes dead-letter entries older than `olderThanMs`. Nothing processes the DLQ, so entries
+ * sit in `wait` until removed; full failure history lives in Sentry and the S3 error archive.
+ */
+export const cleanSharedDLQ = async (olderThanMs: number): Promise<number> => {
+  const dlq = getSharedDLQ();
+  const removedWaiting = await dlq.clean(olderThanMs, 'wait');
+  const removedFailed = await dlq.clean(olderThanMs, 'failed');
+  return removedWaiting.length + removedFailed.length;
 };
 
 export const closeSharedDLQ = async (): Promise<void> => {
@@ -162,9 +226,15 @@ export class BaseQueue<T extends JobData = JobData> {
   protected dlq: Queue.Queue;
   protected queue: Queue.Queue;
 
-  constructor({ queueName }: { queueName: string }) {
+  constructor({
+    queueName,
+    limiter,
+  }: {
+    queueName: string;
+    limiter?: BullQueueOptions['limiter'];
+  }) {
     this.log = createLogger(queueName);
-    const queueOptions: BullQueueOptions = DEFAULT_QUEUE_OPTIONS;
+    const queueOptions: BullQueueOptions = { ...DEFAULT_QUEUE_OPTIONS, limiter };
 
     this.queue = new Queue(queueName, queueOptions);
     this.dlq = getSharedDLQ();
@@ -215,13 +285,23 @@ export class BaseQueue<T extends JobData = JobData> {
           { jobId: job.id, jobName: job.name },
           `Job ${job.id} reached max attempts. Moving to DLQ: ${this.dlq.name}`
         );
+        reportPermanentJobFailure(this.queue.name, job, err);
+        try {
+          await this.onJobFailedPermanently(job, err);
+        } catch (hookError: any) {
+          this.log.error(
+            { jobId: job.id, error: hookError },
+            `Permanent-failure hook for job ${job.id} failed: ${hookError.message}`
+          );
+        }
         try {
           await this.dlq.add(
             job.name,
             {
               originalJobId: job.id,
               originalQueue: this.queue.name,
-              data: job.data,
+              // Uploaded file contents stay out of the DLQ (it keeps jobs indefinitely)
+              data: omitUploadedFileContent(job.data),
               failedReason: err.message,
               failedStack: err.stack,
               failedTimestamp: new Date().toISOString(),
@@ -301,6 +381,12 @@ export class BaseQueue<T extends JobData = JobData> {
   /**
    * Add a job to the queue with type safety
    */
+  /**
+   * Runs once a job has failed for good (no retries left), whatever the cause: a thrown error,
+   * a timeout, or a stalled/crashed worker. Queues override it to tell the user.
+   */
+  protected async onJobFailedPermanently(_job: Queue.Job<T>, _error: Error): Promise<void> {}
+
   async addJobToQueue(name: string, data: T, options?: BullJobOptions): Promise<Queue.Job<T>> {
     try {
       const jobOptions = options || DEFAULT_JOB_OPTIONS;

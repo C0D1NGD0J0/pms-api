@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import request from 'supertest';
+import { Types } from 'mongoose';
 import { Application } from 'express';
 import { ROLES } from '@shared/constants/roles.constants';
+import { InvoiceStatus } from '@interfaces/invoice.interface';
 import { IClientDocument } from '@interfaces/client.interface';
 import { PaymentController } from '@controllers/PaymentController';
 import { setupAllExternalMocks } from '@tests/setup/externalMocks';
@@ -9,6 +11,7 @@ import { IProfileDocument, IUserDocument } from '@interfaces/index';
 import { PaymentService } from '@services/payments/payments.service';
 import { RentPaymentService } from '@services/payments/rentPayment.service';
 import { beforeEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { MaintenanceCategory } from '@interfaces/maintenanceRequest.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
@@ -18,8 +21,17 @@ import {
   PaymentMethod,
 } from '@interfaces/payments.interface';
 import {
+  createControllerTestApp,
+  clearTestDatabase,
+  createTestProfile,
+  createTestClient,
+  createTestUser,
+} from '@tests/helpers';
+import {
+  MaintenanceRequest,
   PaymentProcessor,
   Subscription,
+  Invoice,
   Payment,
   Profile,
   Client,
@@ -27,21 +39,16 @@ import {
   User,
 } from '@models/index';
 import {
+  MaintenanceRequestDAO,
   PaymentProcessorDAO,
   SubscriptionDAO,
+  InvoiceDAO,
   PaymentDAO,
   ProfileDAO,
   ClientDAO,
   LeaseDAO,
   UserDAO,
 } from '@dao/index';
-import {
-  createControllerTestApp,
-  clearTestDatabase,
-  createTestProfile,
-  createTestClient,
-  createTestUser,
-} from '@tests/helpers';
 
 describe('PaymentController Integration Tests', () => {
   let app: Application;
@@ -64,12 +71,12 @@ describe('PaymentController Integration Tests', () => {
   // Mock the gateway service — Stripe/PayPal are external service boundaries
   const mockCreateRefund = jest.fn();
   const mockRequestInvoice = jest.fn();
-  const mockHandleFiles = jest.fn();
+  // The manual-entry receipt is uploaded during the request (uploadRequestFiles)
+  const mockUploadRequestFiles = jest.fn();
   const mockPaymentGatewayService = {
     createRefund: mockCreateRefund,
     createCustomer: jest.fn(),
-    createInvoice: jest.fn(),
-    finalizeInvoice: jest.fn(),
+    createCharge: jest.fn(),
     verifyWebhook: jest.fn(),
   } as unknown as PaymentGatewayService;
 
@@ -101,13 +108,16 @@ describe('PaymentController Integration Tests', () => {
     const stripeService = {} as any;
 
     const maintenancePaymentService = new MaintenancePaymentService({
+      maintenanceRequestDAO: new MaintenanceRequestDAO({
+        maintenanceRequestModel: MaintenanceRequest,
+      }),
       subscriptionPlanConfig,
       paymentGatewayService: mockPaymentGatewayService,
       paymentProcessorDAO,
       emitterService,
       subscriptionDAO,
       smsService: {} as any,
-      invoiceDAO,
+      invoiceDAO: new InvoiceDAO({ invoiceModel: Invoice }),
       profileDAO,
       paymentDAO,
       clientDAO,
@@ -160,12 +170,15 @@ describe('PaymentController Integration Tests', () => {
       userDAO,
     });
 
-    mockHandleFiles.mockReturnValue(Promise.resolve({ hasFiles: false }));
+    mockUploadRequestFiles.mockReturnValue(Promise.resolve([]));
     mockRequestInvoice.mockReturnValue(Promise.resolve({ status: 'queued', jobId: 'job-123' }));
 
     const paymentController = new PaymentController({
       paymentService,
-      mediaUploadService: { handleFiles: mockHandleFiles } as any,
+      mediaUploadService: {
+        uploadRequestFiles: mockUploadRequestFiles,
+        removeUploadedFiles: jest.fn(),
+      } as any,
       invoiceService: { requestInvoice: mockRequestInvoice } as any,
       invoiceAIService: {} as any,
       cronService: {} as any,
@@ -231,7 +244,7 @@ describe('PaymentController Integration Tests', () => {
     resetContextOverrides();
     jest.clearAllMocks();
     // Restore default mock implementations cleared above
-    mockHandleFiles.mockReturnValue(Promise.resolve({ hasFiles: false }));
+    mockUploadRequestFiles.mockReturnValue(Promise.resolve([]));
     mockRequestInvoice.mockReturnValue(Promise.resolve({ status: 'queued', jobId: 'job-123' }));
 
     testPayment = await Payment.create({
@@ -303,8 +316,9 @@ describe('PaymentController Integration Tests', () => {
         .send({ amount: 50000, reason: 'Partial refund requested' })
         .expect(201);
 
+      // A partial refund keeps the payment PAID; refund.amount is the cumulative total
       expect(response.body.success).toBe(true);
-      expect(response.body.data.status).toBe(PaymentRecordStatus.REFUNDED);
+      expect(response.body.data.status).toBe(PaymentRecordStatus.PAID);
       expect(response.body.data.refund.amount).toBe(50000);
       expect(response.body.data.refund.reason).toBe('Partial refund requested');
     });
@@ -437,12 +451,43 @@ describe('PaymentController Integration Tests', () => {
       });
     });
 
+    // Charges are derived from the request's approved invoice — seed both
+    const seedBillableRequest = async (
+      mruid: string,
+      invoiceAmountInCents: number,
+      overrides: { isBillable?: boolean; invoiceStatus?: InvoiceStatus } = {}
+    ) => {
+      const maintenanceRequest = await MaintenanceRequest.create({
+        mruid,
+        cuid: localClient.cuid,
+        tenantId: tenantUser._id,
+        propertyId: new Types.ObjectId(),
+        title: 'Pipe replacement',
+        description: { text: 'Leaking pipe under the sink' },
+        category: Object.values(MaintenanceCategory)[0],
+        isBillable: overrides.isBillable ?? true,
+      });
+      await Invoice.create({
+        cuid: localClient.cuid,
+        maintenanceRequestId: maintenanceRequest._id,
+        mruid,
+        submittedBy: new Types.ObjectId(),
+        submittedAt: new Date(),
+        amountInCents: invoiceAmountInCents,
+        currency: 'USD',
+        description: 'Pipe replacement',
+        status: overrides.invoiceStatus ?? InvoiceStatus.APPROVED,
+      });
+    };
+
     it('should create a PENDING maintenance payment linked to the MR uid', async () => {
+      await seedBillableRequest('MR-TEST-001', 45000);
+
       const response = await request(app)
         .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
         .send({
           mruid: 'MR-TEST-001',
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           amount: 45000,
           description: 'Pipe replacement charge',
         })
@@ -463,12 +508,65 @@ describe('PaymentController Integration Tests', () => {
       expect(daysUntilDue).toBeLessThan(6);
     });
 
+    it('should charge the approved invoice amount, not the amount in the request body', async () => {
+      await seedBillableRequest('MR-TEST-005', 30000);
+
+      await request(app)
+        .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
+        .send({ mruid: 'MR-TEST-005', tenantUid: tenantUser.uid, amount: 1 })
+        .expect(201);
+
+      const created = await Payment.findOne({ maintenanceRequestUid: 'MR-TEST-005' });
+      expect(created!.baseAmount).toBe(30000);
+    });
+
+    it('should reject a charge when the invoice is not approved', async () => {
+      await seedBillableRequest('MR-TEST-006', 30000, { invoiceStatus: InvoiceStatus.PENDING });
+
+      await request(app)
+        .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
+        .send({ mruid: 'MR-TEST-006', tenantUid: tenantUser.uid, amount: 30000 })
+        .expect(400);
+
+      expect(await Payment.findOne({ maintenanceRequestUid: 'MR-TEST-006' })).toBeNull();
+    });
+
+    it('should reject a charge when the request is not billable', async () => {
+      await seedBillableRequest('MR-TEST-007', 30000, { isBillable: false });
+
+      await request(app)
+        .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
+        .send({ mruid: 'MR-TEST-007', tenantUid: tenantUser.uid, amount: 30000 })
+        .expect(400);
+    });
+
+    it('should create a new charge when the previous one was cancelled', async () => {
+      await seedBillableRequest('MR-TEST-008', 30000);
+      const firstResponse = await request(app)
+        .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
+        .send({ mruid: 'MR-TEST-008', tenantUid: tenantUser.uid, amount: 30000 })
+        .expect(201);
+      await Payment.updateOne(
+        { pytuid: firstResponse.body.data.pytuid },
+        { $set: { status: PaymentRecordStatus.CANCELLED } }
+      );
+
+      await request(app)
+        .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
+        .send({ mruid: 'MR-TEST-008', tenantUid: tenantUser.uid, amount: 30000 })
+        .expect(201);
+
+      const charges = await Payment.find({ maintenanceRequestUid: 'MR-TEST-008' });
+      expect(charges).toHaveLength(2);
+    });
+
     it('should use the provided description on the payment record', async () => {
+      await seedBillableRequest('MR-TEST-002', 20000);
       await request(app)
         .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
         .send({
           mruid: 'MR-TEST-002',
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           amount: 20000,
           description: 'HVAC filter replacement',
         })
@@ -479,11 +577,12 @@ describe('PaymentController Integration Tests', () => {
     });
 
     it('should return 404 when the tenant does not exist', async () => {
+      await seedBillableRequest('MR-TEST-003', 10000);
       const response = await request(app)
         .post(`/api/v1/payments/${localClient.cuid}/maintenance-charge`)
         .send({
           mruid: 'MR-TEST-003',
-          tenantId: '000000000000000000000000', // non-existent user ObjectId
+          tenantUid: 'NOSUCHTENANT', // no such tenant in this client
           amount: 10000,
         })
         .expect(404);
@@ -496,7 +595,7 @@ describe('PaymentController Integration Tests', () => {
         .post('/api/v1/payments/NONEXISTENT-CUID/maintenance-charge')
         .send({
           mruid: 'MR-TEST-004',
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           amount: 10000,
         })
         .expect(404);
@@ -519,6 +618,9 @@ describe('PaymentController Integration Tests', () => {
         },
         { upsert: true, new: true }
       );
+      // Tenant scoping resolves the user and profile, which the outer clear also removed
+      await User.collection.insertOne(adminUser.toObject());
+      await Profile.collection.insertOne(testProfile.toObject());
     });
 
     it('returns 200 with stats for admin role (client-wide)', async () => {
@@ -545,9 +647,9 @@ describe('PaymentController Integration Tests', () => {
       expect(typeof response.body.data.collected).toBe('number');
     });
 
-    it('returns 200 with filtered stats when tenantId query param is provided as admin', async () => {
+    it('returns 200 with filtered stats when tenantUid query param is provided as admin', async () => {
       const response = await request(app)
-        .get(`/api/v1/payments/${testClient.cuid}/stats?tenantId=${testProfile._id.toString()}`)
+        .get(`/api/v1/payments/${testClient.cuid}/stats?tenantUid=${adminUser.uid}`)
         .expect(200);
 
       expect(response.body.success).toBe(true);
@@ -585,7 +687,7 @@ describe('PaymentController Integration Tests', () => {
           paymentMethod: PaymentMethod.CASH,
           baseAmount: 120000,
           paidAt: new Date('2026-04-01').toISOString(),
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           period: { month: 4, year: 2026 },
         })
         .expect(201);
@@ -601,7 +703,7 @@ describe('PaymentController Integration Tests', () => {
           paymentMethod: PaymentMethod.CASH,
           baseAmount: 120000,
           paidAt: new Date('2026-04-01').toISOString(),
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           period: { month: 4, year: 2026 },
         })
         .expect(201);
@@ -625,7 +727,7 @@ describe('PaymentController Integration Tests', () => {
           paymentMethod: PaymentMethod.CASH,
           baseAmount: 80000,
           paidAt: new Date('2026-05-01').toISOString(),
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
           period: { month: 5, year: 2026 },
         })
         .expect(201);
@@ -641,7 +743,7 @@ describe('PaymentController Integration Tests', () => {
           paymentMethod: PaymentMethod.CASH,
           baseAmount: 100000,
           paidAt: new Date().toISOString(),
-          tenantId: tenantUser._id.toString(),
+          tenantUid: tenantUser.uid,
         })
         .expect(404);
 
@@ -656,7 +758,7 @@ describe('PaymentController Integration Tests', () => {
           paymentMethod: PaymentMethod.CASH,
           baseAmount: 100000,
           paidAt: new Date().toISOString(),
-          tenantId: '000000000000000000000000',
+          tenantUid: 'NONEXISTENT-UID',
         })
         .expect(404);
 

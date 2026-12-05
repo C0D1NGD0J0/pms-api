@@ -1,3 +1,5 @@
+import './zodConfig';
+
 export * from './MaintenanceRequestValidation';
 export * from './EmailTemplateValidation';
 export * from './NotificationValidation';
@@ -11,6 +13,7 @@ export * from './MetricsValidation';
 export * from './ProfileValidation';
 export * from './ExpenseValidation';
 export * from './ReportValidation';
+export * from './SearchValidation';
 export * from './ClientValidation';
 export * from './VendorValidation';
 export * from './UtilsValidation';

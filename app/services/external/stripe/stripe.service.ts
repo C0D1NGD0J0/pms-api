@@ -6,20 +6,23 @@ import { isValidPhoneNumber, CircuitBreaker, createLogger } from '@utils/index';
 import {
   IIdentityVerificationReport,
   ICreateIdentitySessionInput,
+  ICreateTenantChargeResponse,
   ICreateConnectAccountInput,
-  IFinalizeInvoiceResponse,
+  ICreateInstantPayoutInput,
   IIdentitySessionResponse,
+  ICreateTenantChargeInput,
   IConnectAccountResponse,
   IOnboardingLinkResponse,
   StripePaymentMethodType,
-  ICreateInvoiceResponse,
+  IInstantPayoutResponse,
   ICreateCheckoutInput,
   ICreateCustomerInput,
-  ICreateInvoiceInput,
+  ITenantChargeDetails,
   IPaymentProvider,
   IPaymentCustomer,
   ICheckoutSession,
   IPayoutSchedule,
+  IRefundParams,
 } from '@interfaces/paymentGateway.interface';
 
 export class StripeService implements IPaymentProvider {
@@ -424,18 +427,27 @@ export class StripeService implements IPaymentProvider {
     }
   }
 
-  async createRefund(params: {
-    chargeId: string;
-    amountInCents?: number;
-    reason?: string;
-  }): Promise<{ refundId: string; status: string; amount: number; currency: string }> {
-    const { chargeId, amountInCents, reason } = params;
+  async createRefund(
+    params: IRefundParams
+  ): Promise<{ refundId: string; status: string; amount: number; currency: string }> {
+    const { chargeId, amountInCents, reason, note, idempotencyKey, transferId } = params;
     try {
-      const refundParams: Stripe.RefundCreateParams = { charge: chargeId };
-      if (amountInCents) refundParams.amount = amountInCents;
-      if (reason) refundParams.reason = reason as Stripe.RefundCreateParams.Reason;
+      // Destination charges transferred the money to the connected account. Without
+      // reverse_transfer the platform balance funds the refund and the connected account keeps
+      // the money, so pull it back whenever the charge has a transfer. The application fee is
+      // kept (Stripe's default). Charges without a transfer (e.g. maintenance) can't reverse one.
+      const hasTransfer = transferId ?? (await this.stripe.charges.retrieve(chargeId)).transfer;
+      const refundParams: Stripe.RefundCreateParams = {
+        charge: chargeId,
+        ...(amountInCents && { amount: amountInCents }),
+        ...(reason && { reason }),
+        ...(note && { metadata: { note: note.slice(0, 500) } }),
+        ...(hasTransfer && { reverse_transfer: true }),
+      };
 
-      const refund = await this.withBreaker(() => this.stripe.refunds.create(refundParams));
+      const refund = await this.withBreaker(() =>
+        this.stripe.refunds.create(refundParams, idempotencyKey ? { idempotencyKey } : undefined)
+      );
       this.log.info({ chargeId, refundId: refund.id, amount: refund.amount }, 'Refund created');
       return {
         refundId: refund.id,
@@ -451,13 +463,18 @@ export class StripeService implements IPaymentProvider {
 
   async createTransferReversal(
     transferId: string,
-    amountInCents?: number
+    amountInCents?: number,
+    opts?: { metadata?: Record<string, string>; idempotencyKey?: string }
   ): Promise<{ reversalId: string; amount: number }> {
     try {
       const reversal = await this.withBreaker(() =>
         this.stripe.transfers.createReversal(
           transferId,
-          amountInCents ? { amount: amountInCents } : undefined
+          {
+            ...(amountInCents && { amount: amountInCents }),
+            ...(opts?.metadata && { metadata: opts.metadata }),
+          },
+          opts?.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined
         )
       );
       this.log.info(
@@ -471,22 +488,34 @@ export class StripeService implements IPaymentProvider {
     }
   }
 
+  // Capped at 100 reversals per transfer — more than enough for PMS rent disputes.
+  async getDisputeReversedAmount(transferId: string, disputeId: string): Promise<number> {
+    const reversals = await this.stripe.transfers.listReversals(transferId, { limit: 100 });
+    return reversals.data
+      .filter((reversal) => reversal.metadata?.disputeId === disputeId)
+      .reduce((total, reversal) => total + reversal.amount, 0);
+  }
+
   async createTransfer(params: {
     amountInCents: number;
     currency: string;
     destination: string;
     sourceTransaction?: string;
     metadata?: Record<string, string>;
+    idempotencyKey?: string;
   }): Promise<{ transferId: string; amount: number }> {
     try {
       const transfer = await this.withBreaker(() =>
-        this.stripe.transfers.create({
-          amount: params.amountInCents,
-          currency: params.currency,
-          destination: params.destination,
-          ...(params.sourceTransaction && { source_transaction: params.sourceTransaction }),
-          ...(params.metadata && { metadata: params.metadata }),
-        })
+        this.stripe.transfers.create(
+          {
+            amount: params.amountInCents,
+            currency: params.currency,
+            destination: params.destination,
+            ...(params.sourceTransaction && { source_transaction: params.sourceTransaction }),
+            ...(params.metadata && { metadata: params.metadata }),
+          },
+          params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
+        )
       );
       this.log.info(
         { transferId: transfer.id, amount: transfer.amount, destination: params.destination },
@@ -540,6 +569,7 @@ export class StripeService implements IPaymentProvider {
   async createConnectAccount(input: ICreateConnectAccountInput): Promise<IConnectAccountResponse> {
     try {
       const { email, country, businessType, businessProfile, prefill, metadata } = input;
+      const serviceAgreement = input.serviceAgreement ?? 'recipient';
 
       const account = await this.stripe.accounts.create({
         country,
@@ -548,9 +578,10 @@ export class StripeService implements IPaymentProvider {
         capabilities: {
           transfers: { requested: true },
         },
-        // 'recipient' service agreement — only requires 'transfers' capability,
-        // works for all countries including those without full Stripe support (e.g. NG).
-        tos_acceptance: { service_agreement: 'recipient' },
+        // 'recipient' only requires the 'transfers' capability and works in countries without
+        // full Stripe support (e.g. NG). 'full' is needed for instant payouts (US/CA landlords).
+        // Stripe can't change the agreement after the account is created.
+        tos_acceptance: { service_agreement: serviceAgreement },
         controller: {
           fees: {
             payer: 'application',
@@ -625,7 +656,7 @@ export class StripeService implements IPaymentProvider {
 
   async updatePayoutSchedule(
     accountId: string,
-    interval: 'manual' | 'daily' | 'weekly' | 'monthly',
+    interval: 'manual' | 'weekly',
     weeklyAnchor?: string
   ): Promise<void> {
     const schedule: Stripe.AccountUpdateParams.Settings.Payouts.Schedule = { interval };
@@ -666,9 +697,57 @@ export class StripeService implements IPaymentProvider {
 
   async getConnectBalance(accountId: string): Promise<Stripe.Balance> {
     try {
-      return await this.stripe.balance.retrieve({}, { stripeAccount: accountId });
+      // net_available (instant balance after the platform's instant payout fee) is only
+      // returned when expanded; without it instant payouts can't be priced
+      return await this.stripe.balance.retrieve(
+        { expand: ['instant_available.net_available'] },
+        { stripeAccount: accountId }
+      );
     } catch (error) {
       this.log.error({ error, accountId }, 'Error fetching Connect balance');
+      throw error;
+    }
+  }
+
+  /**
+   * Instant payout of the account's whole instant-eligible balance. The platform's fee is set in
+   * the Stripe Platform Pricing Tool and taken by Stripe as an application fee on the payout,
+   * so `amount` must be the net amount (instant_available.net_available) and `destination`
+   * the external account Stripe listed for it.
+   */
+  async createInstantPayout(
+    accountId: string,
+    input: ICreateInstantPayoutInput
+  ): Promise<IInstantPayoutResponse> {
+    try {
+      const payout = await this.stripe.payouts.create(
+        {
+          amount: input.amount,
+          currency: input.currency,
+          method: 'instant',
+          ...(input.destination && { destination: input.destination }),
+        },
+        { stripeAccount: accountId, idempotencyKey: input.idempotencyKey }
+      );
+      return {
+        payoutId: payout.id,
+        amount: payout.amount,
+        currency: payout.currency,
+        applicationFeeAmount: payout.application_fee_amount ?? null,
+        arrivalDate: new Date(payout.arrival_date * 1000),
+      };
+    } catch (error) {
+      this.log.error({ error, accountId }, 'Error creating instant payout');
+      throw error;
+    }
+  }
+
+  /** Refunds a platform application fee in full (e.g. the fee on a failed instant payout). */
+  async refundApplicationFee(applicationFeeId: string, idempotencyKey: string): Promise<void> {
+    try {
+      await this.stripe.applicationFees.createRefund(applicationFeeId, {}, { idempotencyKey });
+    } catch (error) {
+      this.log.error({ error, applicationFeeId }, 'Error refunding application fee');
       throw error;
     }
   }
@@ -751,95 +830,6 @@ export class StripeService implements IPaymentProvider {
     }
   }
 
-  async createInvoice(input: ICreateInvoiceInput): Promise<ICreateInvoiceResponse> {
-    try {
-      const {
-        tenantCustomerId,
-        connectedAccountId,
-        applicationFeeAmountInCents: applicationFeeAmount,
-        currency,
-        description,
-        lineItems,
-        paymentMethodId,
-        cuid,
-        leaseUid,
-      } = input;
-
-      // Destination charges (rent): application_fee_amount is all-inclusive — Stripe takes
-      // its processing fee from it, platform keeps the rest.
-      // Separate charges (maintenance): charge stays on platform, no transfer_data.
-      // Vendor is paid later via source_transaction transfer.
-      const invoiceParams: Stripe.InvoiceCreateParams = {
-        customer: tenantCustomerId,
-        currency,
-        ...(paymentMethodId && { default_payment_method: paymentMethodId }),
-        auto_advance: false,
-        collection_method: 'charge_automatically',
-        description,
-        metadata: {
-          cuid,
-          ...(leaseUid ? { leaseUid } : {}),
-        },
-        ...(!input.skipDestinationTransfer && {
-          application_fee_amount: applicationFeeAmount,
-          transfer_data: { destination: connectedAccountId },
-        }),
-      };
-
-      const invoice = await this.stripe.invoices.create(invoiceParams);
-
-      const itemResults = await Promise.allSettled(
-        lineItems.map((item) =>
-          this.stripe.invoiceItems.create({
-            customer: tenantCustomerId,
-            invoice: invoice.id,
-            amount: item.amountInCents,
-            currency,
-            description: item.description,
-          })
-        )
-      );
-
-      const failedItems = itemResults.reduce<{ index: number; reason: any }[]>((acc, r, i) => {
-        if (r.status === 'rejected') acc.push({ index: i, reason: r.reason });
-        return acc;
-      }, []);
-      const successCount = itemResults.filter((r) => r.status === 'fulfilled').length;
-
-      if (failedItems.length > 0) {
-        this.log.error(
-          {
-            invoiceId: invoice.id,
-            failedCount: failedItems.length,
-            successCount,
-            failures: failedItems.map(({ index, reason }) => ({
-              item: lineItems[index],
-              stripeCode: (reason as any)?.code ?? null,
-              stripeType: (reason as any)?.type ?? null,
-              stripeMessage: (reason as any)?.message ?? null,
-            })),
-          },
-          'Some invoice items failed to create'
-        );
-
-        throw new Error(
-          `Failed to add ${failedItems.length} of ${lineItems.length} invoice items. Invoice ${invoice.id} created but incomplete.`
-        );
-      }
-
-      return {
-        invoiceId: invoice.id,
-        amountDue: invoice.amount_due,
-        status: invoice.status || 'open',
-        hostedInvoiceUrl: invoice.hosted_invoice_url || undefined,
-        dueDate: invoice.due_date ? new Date(invoice.due_date * 1000) : undefined,
-      };
-    } catch (error) {
-      this.log.error({ error, input }, 'Error creating invoice');
-      throw error;
-    }
-  }
-
   async createInvoiceItem(params: {
     customerId: string;
     amountInCents: number;
@@ -904,21 +894,6 @@ export class StripeService implements IPaymentProvider {
     }
   }
 
-  async finalizeInvoice(invoiceId: string): Promise<IFinalizeInvoiceResponse> {
-    try {
-      const invoice = await this.stripe.invoices.finalizeInvoice(invoiceId);
-
-      return {
-        invoiceId: invoice.id,
-        status: invoice.status!,
-        hostedInvoiceUrl: invoice.hosted_invoice_url || undefined,
-      };
-    } catch (error) {
-      this.log.error({ error, invoiceId }, 'Error finalizing invoice');
-      throw error;
-    }
-  }
-
   async voidInvoice(invoiceId: string): Promise<void> {
     try {
       await this.withBreaker(() => this.stripe.invoices.voidInvoice(invoiceId));
@@ -938,6 +913,165 @@ export class StripeService implements IPaymentProvider {
       this.log.error({ error, invoiceId }, 'Error voiding invoice');
       throw error;
     }
+  }
+
+  /**
+   * Create a tenant charge as an unconfirmed PaymentIntent (charged later by
+   * confirmPaymentIntent). Destination charge for rent/deposits/late fees; for
+   * maintenance (skipDestinationTransfer) the charge stays on the platform.
+   */
+  async createPaymentIntent(input: ICreateTenantChargeInput): Promise<ICreateTenantChargeResponse> {
+    const {
+      tenantCustomerId,
+      connectedAccountId,
+      applicationFeeAmountInCents,
+      currency,
+      description,
+      lineItems,
+      paymentMethodId,
+      mandateId,
+      cuid,
+      leaseUid,
+      idempotencyKey,
+    } = input;
+    try {
+      const amount = lineItems.reduce((sum, item) => sum + item.amountInCents, 0);
+      // Metadata values are capped at 500 chars; the line items live on our Payment record.
+      const lineItemSummary = lineItems
+        .map((item) => `${item.description}: ${item.amountInCents}`)
+        .join('; ')
+        .slice(0, 500);
+
+      const paymentIntent = await this.withBreaker(() =>
+        this.stripe.paymentIntents.create(
+          {
+            amount,
+            currency,
+            customer: tenantCustomerId,
+            description,
+            ...(paymentMethodId && { payment_method: paymentMethodId }),
+            // Saved methods are charged off-session, so no redirect-based methods.
+            automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
+            metadata: {
+              cuid,
+              ...(leaseUid && { leaseUid }),
+              ...(mandateId && { mandateId }),
+              lineItems: lineItemSummary,
+            },
+            ...(!input.skipDestinationTransfer && {
+              application_fee_amount: applicationFeeAmountInCents,
+              transfer_data: { destination: connectedAccountId },
+            }),
+          },
+          idempotencyKey ? { idempotencyKey: `${idempotencyKey}:create` } : undefined
+        )
+      );
+
+      return {
+        chargeId: paymentIntent.id,
+        amount: paymentIntent.amount,
+        status: paymentIntent.status,
+      };
+    } catch (error) {
+      this.log.error({ error, cuid, leaseUid }, 'Error creating payment intent');
+      throw error;
+    }
+  }
+
+  /**
+   * Charge a tenant PaymentIntent off-session. Without an explicit mandate, the one
+   * stored at creation is used — but only for the payment method it was created with,
+   * so switching to a card never sends a bank mandate.
+   */
+  async confirmPaymentIntent(
+    paymentIntentId: string,
+    opts?: { paymentMethod?: string; mandate?: string }
+  ): Promise<void> {
+    try {
+      let mandate = opts?.mandate;
+      if (!mandate) {
+        const existing = await this.stripe.paymentIntents.retrieve(paymentIntentId);
+        const existingPaymentMethod = this.extractStripeObjectId(existing.payment_method);
+        const samePaymentMethod =
+          !opts?.paymentMethod || opts.paymentMethod === existingPaymentMethod;
+        mandate = samePaymentMethod ? existing.metadata?.mandateId || undefined : undefined;
+      }
+
+      await this.withBreaker(() =>
+        this.stripe.paymentIntents.confirm(paymentIntentId, {
+          ...(opts?.paymentMethod && { payment_method: opts.paymentMethod }),
+          ...(mandate && { mandate }),
+          off_session: true,
+        })
+      );
+    } catch (error: any) {
+      // Already charged (e.g. a retried cron job) — mirror invoice_already_paid.
+      if (error?.code === 'payment_intent_unexpected_state') {
+        const current = await this.stripe.paymentIntents.retrieve(paymentIntentId);
+        if (current.status === 'succeeded' || current.status === 'processing') return;
+      }
+      this.log.error({ error, paymentIntentId }, 'Error confirming payment intent');
+      throw error;
+    }
+  }
+
+  async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
+    try {
+      await this.withBreaker(() => this.stripe.paymentIntents.cancel(paymentIntentId));
+    } catch (error: any) {
+      // Already canceled — safe to ignore
+      if (error?.code === 'payment_intent_unexpected_state') {
+        const current = await this.stripe.paymentIntents.retrieve(paymentIntentId);
+        if (current.status === 'canceled') return;
+      }
+      this.log.error({ error, paymentIntentId }, 'Error canceling payment intent');
+      throw error;
+    }
+  }
+
+  /** Current state of a tenant PaymentIntent, mapped to the invoice status vocabulary. */
+  async getPaymentIntentDetails(paymentIntentId: string): Promise<ITenantChargeDetails> {
+    const paymentIntent = await this.stripe.paymentIntents.retrieve(paymentIntentId, {
+      expand: ['latest_charge'],
+    });
+    const latestCharge =
+      paymentIntent.latest_charge && typeof paymentIntent.latest_charge === 'object'
+        ? paymentIntent.latest_charge
+        : null;
+    const lastPaymentError = paymentIntent.last_payment_error
+      ? {
+          message: paymentIntent.last_payment_error.message,
+          code: paymentIntent.last_payment_error.code,
+          type: paymentIntent.last_payment_error.type,
+          payment_method: { type: paymentIntent.last_payment_error.payment_method?.type },
+        }
+      : undefined;
+
+    const statusMap: Record<Stripe.PaymentIntent.Status, ITenantChargeDetails['status']> = {
+      succeeded: 'paid',
+      canceled: 'void',
+      processing: 'open',
+      requires_payment_method: 'open',
+      requires_confirmation: 'open',
+      requires_action: 'open',
+      requires_capture: 'open',
+    };
+
+    return {
+      status: statusMap[paymentIntent.status] ?? null,
+      paymentIntentId: paymentIntent.id,
+      chargeId: latestCharge?.id ?? this.extractStripeObjectId(paymentIntent.latest_charge),
+      receiptUrl: latestCharge?.receipt_url ?? undefined,
+      paidAt:
+        paymentIntent.status === 'succeeded' && latestCharge?.created
+          ? new Date(latestCharge.created * 1000)
+          : undefined,
+      lastPaymentError,
+      paymentMethodType:
+        latestCharge?.payment_method_details?.type ??
+        lastPaymentError?.payment_method?.type ??
+        paymentIntent.payment_method_types?.[0],
+    };
   }
 
   async verifyWebhookSignature(
@@ -1021,6 +1155,9 @@ export class StripeService implements IPaymentProvider {
           mandate_options: {
             default_for: ['invoice', 'subscription'],
             transaction_type: 'personal',
+            // No payment_schedule / interval_description: Stripe rejects them alongside
+            // default_for (verified in test mode 2026-10-03) — invoice mandates are scheduled
+            // by the invoices themselves.
           },
           verification_method: 'automatic',
         };
@@ -1077,6 +1214,16 @@ export class StripeService implements IPaymentProvider {
       );
       throw error;
     }
+  }
+
+  async expireCheckoutSession(sessionId: string): Promise<{ status: string | null }> {
+    const session = await this.withBreaker(() => this.stripe.checkout.sessions.retrieve(sessionId));
+    if (session.status !== 'open') {
+      return { status: session.status };
+    }
+    const expired = await this.withBreaker(() => this.stripe.checkout.sessions.expire(sessionId));
+    this.log.info({ sessionId }, 'Expired checkout session');
+    return { status: expired.status };
   }
 
   async createPaymentCheckoutSession(params: {
@@ -1155,9 +1302,12 @@ export class StripeService implements IPaymentProvider {
   }
 
   /**
-   * Retrieve payment details for a Stripe invoice by expanding the payments
-   * sub-object. Since API v2025-03-31.basil, `charge` and `payment_intent`
-   * were removed from the Invoice top-level and moved into `payments.data[]`.
+   * Retrieve charge / PaymentIntent details for a Stripe invoice.
+   *
+   * The client is pinned to API `2025-02-24.acacia`, where the Invoice exposes
+   * `charge` and `payment_intent` at the top level (the `payments` sub-object
+   * does not exist and cannot be expanded). Newer versions (basil+) moved them
+   * into `payments.data[].payment`, so that shape is read as a fallback.
    */
   async getInvoicePaymentDetails(invoiceId: string): Promise<{
     chargeId?: string;
@@ -1172,49 +1322,82 @@ export class StripeService implements IPaymentProvider {
     paymentMethodType?: string;
   }> {
     try {
-      const invoice = await this.stripe.invoices.retrieve(invoiceId, {
-        expand: ['payments.data.payment.payment_intent'],
+      const invoice = (await this.stripe.invoices.retrieve(invoiceId)) as Record<string, any> &
+        Stripe.Invoice;
+
+      let paymentIntentId = this.extractStripeObjectId(invoice.payment_intent);
+      let chargeId = this.extractStripeObjectId(invoice.charge);
+
+      const usesInvoicePaymentsShape = !('payment_intent' in invoice) && !('charge' in invoice);
+      if (!paymentIntentId && !chargeId && usesInvoicePaymentsShape) {
+        const invoiceWithPayments = (await this.stripe.invoices.retrieve(invoiceId, {
+          expand: ['payments'],
+        })) as Record<string, any>;
+        const firstPayment = invoiceWithPayments.payments?.data?.[0]?.payment;
+        paymentIntentId = this.extractStripeObjectId(firstPayment?.payment_intent);
+        chargeId = this.extractStripeObjectId(firstPayment?.charge);
+      }
+
+      if (!paymentIntentId) {
+        return { ...(chargeId && { chargeId }) };
+      }
+
+      const paymentIntent = await this.stripe.paymentIntents.retrieve(paymentIntentId, {
+        expand: ['latest_charge'],
       });
+      const latestCharge =
+        paymentIntent.latest_charge && typeof paymentIntent.latest_charge === 'object'
+          ? paymentIntent.latest_charge
+          : null;
+      chargeId = chargeId ?? this.extractStripeObjectId(paymentIntent.latest_charge);
 
-      const firstPayment = (invoice as any).payments?.data?.[0];
-      const pi = firstPayment?.payment?.payment_intent;
-      const piObj = pi && typeof pi === 'object' ? pi : undefined;
-      const paymentIntentId = typeof pi === 'string' ? pi : piObj?.id;
-
-      // Extract charge ID from expanded PaymentIntent
-      let chargeId: string | undefined;
-      if (piObj?.latest_charge) {
-        chargeId =
-          typeof piObj.latest_charge === 'string' ? piObj.latest_charge : piObj.latest_charge.id;
-      }
-
-      // Fallback: if expansion didn't yield a charge (e.g. pi was a string),
-      // retrieve the PaymentIntent directly to get latest_charge.
-      if (!chargeId && paymentIntentId) {
-        try {
-          const piDirect = await this.stripe.paymentIntents.retrieve(paymentIntentId, {
-            expand: ['latest_charge'],
-          });
-          const charge = piDirect.latest_charge as Stripe.Charge | null;
-          chargeId =
-            charge?.id ??
-            (typeof piDirect.latest_charge === 'string' ? piDirect.latest_charge : undefined);
-        } catch (err) {
-          this.log.warn({ err, paymentIntentId }, 'Fallback PaymentIntent retrieve failed');
-        }
-      }
+      const lastPaymentError = paymentIntent.last_payment_error
+        ? {
+            message: paymentIntent.last_payment_error.message,
+            code: paymentIntent.last_payment_error.code,
+            type: paymentIntent.last_payment_error.type,
+            payment_method: { type: paymentIntent.last_payment_error.payment_method?.type },
+          }
+        : undefined;
 
       return {
         chargeId,
         paymentIntentId,
-        lastPaymentError: piObj?.last_payment_error ?? undefined,
+        receiptUrl: latestCharge?.receipt_url ?? undefined,
+        lastPaymentError,
         paymentMethodType:
-          piObj?.last_payment_error?.payment_method?.type ?? piObj?.payment_method_types?.[0],
+          latestCharge?.payment_method_details?.type ??
+          lastPaymentError?.payment_method?.type ??
+          paymentIntent.payment_method_types?.[0],
       };
     } catch (error) {
       this.log.warn({ error, invoiceId }, 'Could not retrieve invoice payment details');
       return {};
     }
+  }
+
+  /**
+   * Resolve the invoice a PaymentIntent belongs to. Used when a Charge webhook
+   * payload has no `invoice` field (basil+ endpoint versions). Retrieval runs on
+   * the pinned acacia version, where PaymentIntent still exposes `invoice`.
+   */
+  async getInvoiceIdForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    try {
+      const paymentIntent = (await this.stripe.paymentIntents.retrieve(
+        paymentIntentId
+      )) as Stripe.PaymentIntent & Record<string, any>;
+      return this.extractStripeObjectId(paymentIntent.invoice) ?? null;
+    } catch (error) {
+      this.log.warn({ error, paymentIntentId }, 'Could not resolve invoice for PaymentIntent');
+      return null;
+    }
+  }
+
+  private extractStripeObjectId(
+    value: string | { id?: string } | null | undefined
+  ): string | undefined {
+    if (!value) return undefined;
+    return typeof value === 'string' ? value : value.id;
   }
 
   async retrievePaymentMethod(paymentMethodId: string): Promise<{

@@ -76,26 +76,29 @@ describe('UserDAO Integration Tests', () => {
     });
   });
 
-  describe('isEmailUnique', () => {
-    it('should return false for existing email', async () => {
+  describe('isEmailTaken', () => {
+    beforeEach(async () => {
       await User.create({
         uid: 'uid-unique-test',
         email: 'unique@example.com',
+        pendingEmail: 'reserved@example.com',
         password: 'hashed',
         isActive: true,
         activecuid: 'CLIENT_1',
         cuids: [],
       });
-
-      const isUnique = await userDAO.isEmailUnique('unique@example.com');
-
-      expect(isUnique).toBe(false);
     });
 
-    it('should return true for new email', async () => {
-      const isUnique = await userDAO.isEmailUnique('newemail@example.com');
+    it('matches a login email or a pending email, ignoring case and whitespace', async () => {
+      expect(await userDAO.isEmailTaken(' Unique@Example.com ')).toBe(true);
+      expect(await userDAO.isEmailTaken('reserved@example.com')).toBe(true);
+    });
 
-      expect(isUnique).toBe(true);
+    it('is false for a new email or when the only match is the excluded user', async () => {
+      const owner = await User.findOne({ uid: 'uid-unique-test' });
+
+      expect(await userDAO.isEmailTaken('newemail@example.com')).toBe(false);
+      expect(await userDAO.isEmailTaken('unique@example.com', owner!._id.toString())).toBe(false);
     });
   });
 
@@ -119,7 +122,14 @@ describe('UserDAO Integration Tests', () => {
         password: 'hashed',
         isActive: true,
         activecuid: testCuid,
-        cuids: [{ cuid: testCuid, roles: ['tenant'], isConnected: true }],
+        cuids: [
+          {
+            cuid: testCuid,
+            roles: ['tenant'],
+            isConnected: true,
+            clientDisplayName: 'Test Client',
+          },
+        ],
       });
 
       // Create test profile
@@ -142,78 +152,10 @@ describe('UserDAO Integration Tests', () => {
       });
     });
 
-    it('should fetch tenant details with payment metrics', async () => {
-      // Create test payments
-      const payments = [
-        {
-          cuid: testCuid,
-          tenant: testTenantId,
-          pytuid: 'PAY_001',
-          invoiceNumber: 'INV-001',
-          baseAmount: 200000, // $2000 in cents
-          processingFee: 1000, // $10 in cents
-          status: PaymentRecordStatus.PAID,
-          paymentMethod: PaymentMethod.ONLINE,
-          paymentType: PaymentRecordType.RENT,
-          dueDate: new Date('2024-01-01'),
-          paidAt: new Date('2024-01-01'), // Paid on time
-          description: 'Rent payment',
-          period: { month: 1, year: 2024 },
-        },
-        {
-          cuid: testCuid,
-          tenant: testTenantId,
-          pytuid: 'PAY_002',
-          invoiceNumber: 'INV-002',
-          baseAmount: 200000,
-          processingFee: 1000,
-          status: PaymentRecordStatus.PAID,
-          paymentMethod: PaymentMethod.ONLINE,
-          paymentType: PaymentRecordType.RENT,
-          dueDate: new Date('2024-02-01'),
-          paidAt: new Date('2024-02-05'), // Paid 4 days late
-          description: 'Rent payment',
-          period: { month: 2, year: 2024 },
-        },
-        {
-          cuid: testCuid,
-          tenant: testTenantId,
-          pytuid: 'PAY_003',
-          invoiceNumber: 'INV-003',
-          baseAmount: 200000,
-          processingFee: 1000,
-          status: PaymentRecordStatus.PENDING,
-          paymentMethod: PaymentMethod.ONLINE,
-          paymentType: PaymentRecordType.RENT,
-          dueDate: new Date('2024-03-01'),
-          description: 'Rent payment',
-          period: { month: 3, year: 2024 },
-        },
-      ];
-
-      await Payment.insertMany(payments);
-
-      const tenant = await userDAO.getClientTenantDetails(testCuid, testTenantUid, []);
-
-      expect(tenant).not.toBeNull();
-      expect(tenant?.tenantMetrics).toBeDefined();
-
-      // Total paid should be 2 payments x (200000 + 1000) = 402000 cents = $4020
-      expect(tenant?.tenantMetrics?.totalRentPaid).toBe(402000);
-
-      // On-time rate should be 50% (1 out of 2 paid payments)
-      expect(tenant?.tenantMetrics?.onTimePaymentRate).toBe(50);
-
-      // Average delay should be 2 days ((0 + 4) / 2)
-      expect(tenant?.tenantMetrics?.averagePaymentDelay).toBe(2);
-
-      // Payment history should include all 3 payments (limited to 50)
-      expect(tenant?.tenantInfo?.paymentHistory).toHaveLength(3);
-      expect(tenant?.tenantInfo?.paymentHistory?.[0]?.amount).toBe(201000);
-    });
-
-    it('should populate payment history regardless of include parameter', async () => {
-      // Create one payment
+    // Payment history and metrics are filled in by UserService via
+    // PaymentDAO.getTenantPaymentMetrics (see paymentDAO.tenantMetrics.test.ts);
+    // the DAO returns placeholders only.
+    it('returns placeholder payment metrics regardless of stored payments', async () => {
       await Payment.create({
         cuid: testCuid,
         tenant: testTenantId,
@@ -230,24 +172,25 @@ describe('UserDAO Integration Tests', () => {
         period: { month: 1, year: 2024 },
       });
 
-      const tenant = await userDAO.getClientTenantDetails(
-        testCuid,
-        testTenantUid,
-        [] // Not requesting payment history explicitly
-      );
+      const tenant = await userDAO.getClientTenantDetails(testCuid, testTenantUid, ['all']);
 
       expect(tenant).not.toBeNull();
-      expect(tenant?.tenantInfo?.paymentHistory).toBeDefined();
-      expect(tenant?.tenantInfo?.paymentHistory).toHaveLength(1);
+      expect(tenant?.tenantMetrics?.totalRentPaid).toBe(0);
+      expect(tenant?.tenantMetrics?.averagePaymentDelay).toBe(0);
+      expect(tenant?.tenantInfo?.paymentHistory).toEqual([]);
     });
 
-    it('should handle tenants with no payments', async () => {
-      const tenant = await userDAO.getClientTenantDetails(testCuid, testTenantUid, []);
+    it('includes the paymentHistory placeholder only when payments are requested', async () => {
+      const withPayments = await userDAO.getClientTenantDetails(testCuid, testTenantUid, [
+        'payments',
+      ]);
+      expect(withPayments?.tenantInfo?.paymentHistory).toEqual([]);
 
-      expect(tenant).not.toBeNull();
-      expect(tenant?.tenantInfo?.paymentHistory).toEqual([]);
-      // Metrics should remain at default values
-      expect(tenant?.tenantMetrics?.totalRentPaid).toBe(0);
+      const withoutPayments = await userDAO.getClientTenantDetails(testCuid, testTenantUid, [
+        'lease',
+      ]);
+      expect(withoutPayments).not.toBeNull();
+      expect(withoutPayments?.tenantInfo?.paymentHistory).toBeUndefined();
     });
 
     it('should fetch lease history when requested', async () => {
@@ -410,49 +353,46 @@ describe('UserDAO Integration Tests', () => {
 
       expect(result.items).toHaveLength(0);
     });
-  });
 
-  describe('createBulkUserWithDefaults', () => {
-    it('should set requiresOnboarding to true on the cuid entry', async () => {
-      const client = await createTestClient();
-      const userData = {
-        email: `bulk-${Date.now()}@example.com`,
-        firstName: 'Bulk',
-        lastName: 'User',
-        role: ROLES.STAFF,
-        defaultPassword: 'TempPass123!',
-      };
+    it('should match users by profile name rather than User fields', async () => {
+      const bob = await User.findOne({ uid: 'uid-bob-001' });
+      await Profile.create({
+        puid: 'puid-bob-search',
+        user: bob!._id,
+        personalInfo: {
+          firstName: 'Roberto',
+          lastName: 'Jonesy',
+          displayName: 'Roberto Jonesy',
+          location: 'Toronto',
+          phoneNumber: '+15550001111',
+        },
+      });
 
-      const user = await userDAO.createBulkUserWithDefaults(
-        { cuid: client.cuid, clientDisplayName: client.displayName, id: client._id.toString() },
-        userData
+      const byFirstName = await userDAO.getUsersByFilteredType(
+        cuid,
+        { search: 'roberto' },
+        { limit: 10 }
+      );
+      const byFullName = await userDAO.getUsersByFilteredType(
+        cuid,
+        { search: 'Roberto Jonesy' },
+        { limit: 10 }
+      );
+      const byPhone = await userDAO.getUsersByFilteredType(
+        cuid,
+        { search: '5550001111' },
+        { limit: 10 }
       );
 
-      expect(user).not.toBeNull();
-      const cuidEntry = user.cuids.find((c) => c.cuid === client.cuid);
-      expect(cuidEntry).toBeDefined();
-      expect(cuidEntry!.requiresOnboarding).toBe(true);
+      expect(byFirstName.items.map((u: any) => u.uid)).toEqual(['uid-bob-001']);
+      expect(byFullName.items.map((u: any) => u.uid)).toEqual(['uid-bob-001']);
+      expect(byPhone.items.map((u: any) => u.uid)).toEqual(['uid-bob-001']);
     });
 
-    it('should create an active user with the given role', async () => {
-      const client = await createTestClient();
-      const email = `bulk-role-${Date.now()}@example.com`;
+    it('should treat regex characters in the search term literally', async () => {
+      const result = await userDAO.getUsersByFilteredType(cuid, { search: '.*' }, { limit: 10 });
 
-      const user = await userDAO.createBulkUserWithDefaults(
-        { cuid: client.cuid, clientDisplayName: client.displayName, id: client._id.toString() },
-        {
-          email,
-          firstName: 'Bulk',
-          lastName: 'User',
-          role: ROLES.TENANT,
-          defaultPassword: 'TempPass123!',
-        }
-      );
-
-      expect(user.isActive).toBe(true);
-      expect(user.email).toBe(email);
-      const cuidEntry = user.cuids.find((c) => c.cuid === client.cuid);
-      expect(cuidEntry!.roles).toContain(ROLES.TENANT);
+      expect(result.items).toHaveLength(0);
     });
   });
 
@@ -708,6 +648,25 @@ describe('UserDAO Integration Tests', () => {
       expect(result.items).toHaveLength(0);
     });
 
+    it('should match tenants by profile first and last name', async () => {
+      const alice = await User.findOne({ uid: 'uid-tenant-alice' });
+      await Profile.create({
+        puid: 'puid-alice-tenant-search',
+        user: alice!._id,
+        personalInfo: {
+          firstName: 'Alicia',
+          lastName: 'Keyes',
+          displayName: 'Alicia Keyes',
+          location: 'Toronto',
+        },
+      });
+
+      const byLastName = await userDAO.getTenantsByClient(cuid, { search: 'keyes' }, { limit: 10 });
+
+      expect(byLastName.items).toHaveLength(1);
+      expect(byLastName.items[0].email).toBe('alice.tenant@example.com');
+    });
+
     it('should return all tenants when search is omitted', async () => {
       const result = await userDAO.getTenantsByClient(cuid, {}, { limit: 10 });
 
@@ -820,6 +779,55 @@ describe('UserDAO Integration Tests', () => {
       const entry = updated!.cuids.find((c) => c.cuid === client.cuid);
       // requiresOnboarding must NOT be reset to true for an existing connection
       expect(entry!.requiresOnboarding).toBe(false);
+    });
+  });
+
+  describe('getTenantStats', () => {
+    const cuid = 'CLIENT_TENANT_STATS_001';
+
+    const createTenant = (uid: string) =>
+      User.create({
+        uid,
+        email: `${uid}@example.com`,
+        password: 'hashed',
+        isActive: true,
+        activecuid: cuid,
+        cuids: [{ cuid, roles: [ROLES.TENANT], isConnected: true, clientDisplayName: 'Test' }],
+      });
+
+    it('averages active-lease rent in whole cents and counts tenants without a lease', async () => {
+      const [first, second] = await Promise.all([
+        createTenant('uid-stats-1'),
+        createTenant('uid-stats-2'),
+        createTenant('uid-stats-3'), // no lease
+      ]);
+      // Raw inserts: the pipeline only reads tenantId, status and fees.rentAmount
+      // (luid and leaseNumber are unique indexes)
+      const activeLease = (tenantId: Types.ObjectId, rentAmount: number, n: number) => ({
+        luid: `L-STATS-${n}`,
+        leaseNumber: `LN-STATS-${n}`,
+        tenantId,
+        status: 'active',
+        fees: { rentAmount },
+      });
+      await Lease.collection.insertMany([
+        activeLease(first._id as Types.ObjectId, 100000, 1),
+        activeLease(second._id as Types.ObjectId, 100001, 2),
+      ]);
+
+      const stats = await userDAO.getTenantStats(cuid);
+
+      expect(stats.total).toBe(3);
+      expect(stats.activeLeases).toBe(2);
+      expect(stats.averageRent).toBe(100001); // 100000.5 rounded
+    });
+
+    it('returns an averageRent of 0 when no tenant has an active lease', async () => {
+      await createTenant('uid-stats-4');
+
+      const stats = await userDAO.getTenantStats(cuid);
+
+      expect(stats.averageRent).toBe(0);
     });
   });
 });

@@ -7,6 +7,7 @@ import { ProfileService } from '@services/profile/profile.service';
 import { ProfileDAO, ClientDAO, VendorDAO, UserDAO } from '@dao/index';
 import { PermissionService } from '@services/permission/permission.service';
 import { ProfileBackgroundCheckStatus } from '@interfaces/profile.interface';
+import { DEFAULT_NOTIFICATION_SETTINGS } from '@services/notification/notificationPolicy';
 
 import {
   setupAllExternalMocks,
@@ -149,8 +150,98 @@ describe('ProfileService Integration Tests - Write Operations', () => {
       const updatedProfile = await profileDAO.findFirst({ puid: profile.puid });
       expect(updatedProfile).toBeDefined();
       expect(updatedProfile?.employeeInfo).toBeDefined();
-      expect(updatedProfile?.employeeInfo?.department).toBe('management');
       expect(updatedProfile?.employeeInfo?.jobTitle).toBe('Property Manager');
+    });
+
+    it('ignores department and permissions, which change only through assignDepartment', async () => {
+      const client = await createTestClient();
+      const user = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+      const profile = await Profile.create({
+        puid: `puid-test-${Date.now()}-${Math.random()}`,
+        user: user._id,
+        personalInfo: {
+          firstName: 'Sam',
+          lastName: 'Staff',
+          displayName: 'Sam Staff',
+          location: 'Toronto',
+        },
+        employeeInfo: { department: 'maintenance', permissions: ['maintenance'] } as any,
+      });
+
+      // A staff member trying to widen their own access from a profile save
+      await profileService.updateEmployeeInfo(
+        profile._id.toString(),
+        client.cuid,
+        { department: 'management', permissions: ['users'], jobTitle: 'Technician' },
+        ROLES.STAFF
+      );
+
+      const updatedProfile = await profileDAO.findFirst({ puid: profile.puid });
+      expect(updatedProfile?.employeeInfo?.department).toBe('maintenance');
+      expect((updatedProfile?.employeeInfo as any)?.permissions).toEqual(['maintenance']);
+      expect(updatedProfile?.employeeInfo?.jobTitle).toBe('Technician');
+    });
+
+    describe('employee ID and start date', () => {
+      const createStaffProfile = async () => {
+        const client = await createTestClient();
+        const user = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+        const profile = await Profile.create({
+          puid: `puid-hr-${Date.now()}-${Math.random()}`,
+          user: user._id,
+          personalInfo: {
+            firstName: 'Hana',
+            lastName: 'Staff',
+            displayName: 'Hana Staff',
+            location: 'Toronto',
+          },
+          employeeInfo: { employeeId: 'EMP-001', startDate: new Date('2024-01-01') } as any,
+        });
+        return { client, profile };
+      };
+      const hrUpdate = { employeeId: 'EMP-999', startDate: new Date('2020-06-01') };
+
+      it.each([ROLES.SUPER_ADMIN, ROLES.ROOT_ADMIN])('lets %s set them', async (actorRole) => {
+        const { client, profile } = await createStaffProfile();
+
+        await profileService.updateEmployeeInfo(
+          profile._id.toString(),
+          client.cuid,
+          hrUpdate,
+          ROLES.STAFF,
+          actorRole
+        );
+
+        // employeeId is select: false
+        const updated = await Profile.findOne({ puid: profile.puid })
+          .select('+employeeInfo.employeeId')
+          .lean();
+        expect(updated?.employeeInfo?.employeeId).toBe('EMP-999');
+        expect(updated?.employeeInfo?.startDate).toEqual(new Date('2020-06-01'));
+      });
+
+      it.each([ROLES.ADMIN, ROLES.MANAGER, ROLES.STAFF])(
+        'ignores them from %s',
+        async (actorRole) => {
+          const { client, profile } = await createStaffProfile();
+
+          await profileService.updateEmployeeInfo(
+            profile._id.toString(),
+            client.cuid,
+            { ...hrUpdate, jobTitle: 'Coordinator' },
+            ROLES.STAFF,
+            actorRole
+          );
+
+          // employeeId is select: false
+          const updated = await Profile.findOne({ puid: profile.puid })
+            .select('+employeeInfo.employeeId')
+            .lean();
+          expect(updated?.employeeInfo?.employeeId).toBe('EMP-001');
+          expect(updated?.employeeInfo?.startDate).toEqual(new Date('2024-01-01'));
+          expect(updated?.employeeInfo?.jobTitle).toBe('Coordinator');
+        }
+      );
     });
 
     it('should throw BadRequestError for invalid employee data', async () => {
@@ -528,6 +619,43 @@ describe('ProfileService Integration Tests - Write Operations', () => {
       expect(hasConnection).toBe(true);
     });
 
+    it('should create the vendor entity, including serviceAreas, from invitation vendor data', async () => {
+      const client = await createTestClient();
+      const user = await createTestUser(client.cuid, { roles: [ROLES.VENDOR] });
+      await Profile.create({
+        user: user._id,
+        puid: `puid-${Date.now()}-${Math.random()}`,
+        personalInfo: {
+          firstName: 'Area',
+          lastName: 'Vendor',
+          displayName: 'Area Vendor',
+          location: 'Toronto, ON',
+        },
+      });
+
+      await profileService.initializeRoleInfo(
+        user._id.toString(),
+        client.cuid,
+        ROLES.VENDOR,
+        undefined,
+        {
+          isPrimaryVendor: true,
+          vendorEntityData: {
+            companyName: `Area Plumbing ${Date.now()}`,
+            businessType: 'Plumbing',
+            registrationNumber: `REG-${Date.now()}`,
+            serviceAreas: { maxDistance: 25 },
+          },
+        }
+      );
+
+      const vendor = await Vendor.findOne({
+        'connectedClients.primaryAccountHolderUserId': user._id,
+      }).lean();
+      expect(vendor?.serviceAreas?.maxDistance).toBe(25);
+      expect(vendor?.connectedClients[0].cuid).toBe(client.cuid);
+    });
+
     it('should throw NotFoundError when client not found', async () => {
       const client = await createTestClient();
       const user = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
@@ -572,9 +700,10 @@ describe('ProfileService Integration Tests - Read Operations', () => {
 
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
-      expect(result.data).toHaveProperty('messages');
       expect(result.data).toHaveProperty('announcements');
+      expect(result.data).toHaveProperty('leases');
       expect(result.data).toHaveProperty('emailNotifications');
+      expect(result.data).not.toHaveProperty('system');
     });
 
     it('should return default preferences when user profile not found', async () => {
@@ -587,20 +716,7 @@ describe('ProfileService Integration Tests - Read Operations', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.message).toMatch(/Default notification preferences retrieved/);
-      expect(result.data).toEqual({
-        messages: false,
-        comments: false,
-        announcements: true,
-        maintenance: true,
-        payments: true,
-        system: true,
-        propertyUpdates: true,
-        emailNotifications: true,
-        inAppNotifications: true,
-        smsNotifications: false,
-        emailFrequency: 'immediate',
-      });
+      expect(result.data).toEqual(DEFAULT_NOTIFICATION_SETTINGS);
     });
   });
 

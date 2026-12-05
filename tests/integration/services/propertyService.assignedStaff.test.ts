@@ -57,6 +57,21 @@ const mockPropertyCsvProcessor = {
   processCsv: jest.fn().mockResolvedValue({ success: true }),
 } as any;
 
+// Department grants are owned by permissions.json; here the departments listed below are
+// treated as lacking `property list:any` so the service-side scoping is exercised.
+const DEPARTMENTS_WITHOUT_PROPERTY_LIST_ANY = [
+  EmployeeDepartment.SECURITY,
+  EmployeeDepartment.MAINTENANCE,
+] as string[];
+const mockPermissionService = {
+  checkUserPermission: jest.fn(async (currentuser: ICurrentUser) => ({
+    granted: !DEPARTMENTS_WITHOUT_PROPERTY_LIST_ANY.includes(
+      currentuser.employeeInfo?.department as string
+    ),
+  })),
+  resolveStaffScope: jest.fn(() => undefined),
+};
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 const buildStaffCtx = (
   cuid: string,
@@ -145,7 +160,11 @@ describe('PropertyService — assignedStaff & department filtering', () => {
     leaseDAO = new LeaseDAO({ leaseModel: Lease });
 
     const propertyApprovalService = new PropertyApprovalService({
+      geoCoderService: mockGeoCoderService as any,
+      leaseDAO,
       propertyDAO,
+      propertyUnitDAO,
+      mediaUploadService: mockMediaUploadService as any,
       propertyCache: mockPropertyCache,
       notificationService: mockNotificationService,
     });
@@ -176,6 +195,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       propertyApprovalService,
       propertyStatsService,
       notificationService: mockNotificationService,
+      permissionService: mockPermissionService as any,
       subscriptionDAO: {} as any,
       paymentDAO: {} as any,
       maintenanceRequestDAO: {} as any,
@@ -199,7 +219,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const property = await createTestProperty(client.cuid, client._id);
 
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
-      const result = await propertyService.assignStaff(ctx, staffUser._id.toString());
+      const result = await propertyService.assignStaff(ctx, staffUser.uid);
 
       expect(result.success).toBe(true);
 
@@ -216,9 +236,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       const ctx = buildStaffCtx(client.cuid, 'non-existent-pid', adminUser._id.toString());
 
-      await expect(propertyService.assignStaff(ctx, staffUser._id.toString())).rejects.toThrow(
-        NotFoundError
-      );
+      await expect(propertyService.assignStaff(ctx, staffUser.uid)).rejects.toThrow(NotFoundError);
     });
 
     it('should reject if user is not found or not in cuid', async () => {
@@ -226,11 +244,15 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const adminUser = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
       const property = await createTestProperty(client.cuid, client._id);
 
-      // Use a valid ObjectId that doesn't belong to any user
-      const fakeUserId = new Types.ObjectId().toString();
+      // Staff are named by uid: an unknown uid and another client's user are both rejected
+      const otherClient = await createTestClient();
+      const otherClientUser = await createTestUser(otherClient.cuid, { roles: [ROLES.STAFF] });
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
 
-      await expect(propertyService.assignStaff(ctx, fakeUserId)).rejects.toThrow(NotFoundError);
+      await expect(propertyService.assignStaff(ctx, 'UNKNOWNUID01')).rejects.toThrow(NotFoundError);
+      await expect(propertyService.assignStaff(ctx, otherClientUser.uid)).rejects.toThrow(
+        NotFoundError
+      );
     });
 
     it('should reject if user is already the primary manager', async () => {
@@ -243,7 +265,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       const ctx = buildStaffCtx(client.cuid, property.pid, managerUser._id.toString());
 
-      await expect(propertyService.assignStaff(ctx, managerUser._id.toString())).rejects.toThrow(
+      await expect(propertyService.assignStaff(ctx, managerUser.uid)).rejects.toThrow(
         BadRequestError
       );
     });
@@ -261,7 +283,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
 
-      await expect(propertyService.assignStaff(ctx, staffUser._id.toString())).rejects.toThrow(
+      await expect(propertyService.assignStaff(ctx, staffUser.uid)).rejects.toThrow(
         BadRequestError
       );
     });
@@ -279,7 +301,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const extraStaff = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
 
-      await expect(propertyService.assignStaff(ctx, extraStaff._id.toString())).rejects.toThrow(
+      await expect(propertyService.assignStaff(ctx, extraStaff.uid)).rejects.toThrow(
         BadRequestError
       );
     });
@@ -301,7 +323,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       });
 
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
-      const result = await propertyService.unassignStaff(ctx, staffUser._id.toString());
+      const result = await propertyService.unassignStaff(ctx, staffUser.uid);
 
       expect(result.success).toBe(true);
 
@@ -315,9 +337,9 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       const ctx = buildStaffCtx(client.cuid, 'missing-pid', adminUser._id.toString());
 
-      await expect(
-        propertyService.unassignStaff(ctx, new Types.ObjectId().toString())
-      ).rejects.toThrow(NotFoundError);
+      await expect(propertyService.unassignStaff(ctx, adminUser.uid)).rejects.toThrow(
+        NotFoundError
+      );
     });
 
     it('should be a no-op when removing a user who is not in assignedStaff', async () => {
@@ -326,7 +348,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const property = await createTestProperty(client.cuid, client._id);
 
       const ctx = buildStaffCtx(client.cuid, property.pid, adminUser._id.toString());
-      const result = await propertyService.unassignStaff(ctx, new Types.ObjectId().toString());
+      const result = await propertyService.unassignStaff(ctx, adminUser.uid);
 
       expect(result.success).toBe(true);
 
@@ -355,7 +377,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const ctx = buildRequestContext(client.cuid, adminUser._id.toString(), ROLES.ADMIN);
       await propertyService.updateClientProperty(
         { cuid: client.cuid, pid: property.pid, currentuser: ctx.currentuser },
-        { managedBy: staffUser._id } as any
+        { managedBy: staffUser.uid } as any
       );
 
       // The staff user should have been pulled from assignedStaff
@@ -381,7 +403,7 @@ describe('PropertyService — assignedStaff & department filtering', () => {
       const ctx = buildRequestContext(client.cuid, adminUser._id.toString(), ROLES.ADMIN);
       await propertyService.updateClientProperty(
         { cuid: client.cuid, pid: property.pid, currentuser: ctx.currentuser },
-        { managedBy: newManager._id } as any
+        { managedBy: newManager.uid } as any
       );
 
       const updated = await Property.findById(property._id);
@@ -450,6 +472,57 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       const pids = result.data!.items.map((p: any) => p.pid);
       expect(pids).toContain(managedProp.pid);
+    });
+
+    it('scopes any staff member without property list:any, not only security', async () => {
+      const client = await createTestClient();
+      const maintUser = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+
+      const assignedProp = await createTestProperty(client.cuid, client._id);
+      const unassignedProp = await createTestProperty(client.cuid, client._id);
+      await Property.findByIdAndUpdate(assignedProp._id, {
+        $addToSet: { assignedStaff: maintUser._id },
+      });
+
+      const currentuser = buildCurrentUser(maintUser._id.toString(), client.cuid, ROLES.STAFF, {
+        department: EmployeeDepartment.MAINTENANCE,
+      });
+
+      const result = await propertyService.getClientProperties(client.cuid, currentuser, {
+        pagination: { page: 1, sort: {} },
+        filters: { searchTerm: '' },
+      } as any);
+
+      const pids = result.data!.items.map((p: any) => p.pid);
+      expect(pids).toEqual([assignedProp.pid]);
+      expect(pids).not.toContain(unassignedProp.pid);
+      expect(mockPermissionService.checkUserPermission).toHaveBeenCalledWith(
+        currentuser,
+        'property',
+        'list'
+      );
+    });
+
+    it('keeps the assignment scope when a search term is applied', async () => {
+      const client = await createTestClient();
+      const secUser = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+
+      const assignedProp = await createTestProperty(client.cuid, client._id, { name: 'Gate A' });
+      await createTestProperty(client.cuid, client._id, { name: 'Gate B' });
+      await Property.findByIdAndUpdate(assignedProp._id, {
+        $addToSet: { assignedStaff: secUser._id },
+      });
+
+      const currentuser = buildCurrentUser(secUser._id.toString(), client.cuid, ROLES.STAFF, {
+        department: EmployeeDepartment.SECURITY,
+      });
+
+      const result = await propertyService.getClientProperties(client.cuid, currentuser, {
+        pagination: { page: 1, sort: {} },
+        filters: { searchTerm: 'Gate' },
+      } as any);
+
+      expect(result.data!.items.map((p: any) => p.pid)).toEqual([assignedProp.pid]);
     });
 
     it('should return 404 for getClientProperty when security staff is not assigned', async () => {
@@ -570,6 +643,85 @@ describe('PropertyService — assignedStaff & department filtering', () => {
 
       // Should be the same object reference (no filtering)
       expect(filtered).toBe(property);
+    });
+  });
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Person names for assignment — real "First Last", not the public displayName
+  // ═══════════════════════════════════════════════════════════════════════════
+  describe('person names for assignment', () => {
+    const setNames = async (
+      profileId: Types.ObjectId | string,
+      firstName: string,
+      lastName: string,
+      displayName: string
+    ) =>
+      Profile.findByIdAndUpdate(profileId, {
+        $set: {
+          'personalInfo.firstName': firstName,
+          'personalInfo.lastName': lastName,
+          'personalInfo.displayName': displayName,
+        },
+      });
+
+    const createNamedStaff = async (
+      client: any,
+      firstName: string,
+      lastName: string,
+      displayName: string
+    ) => {
+      const user = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+      const profile = await createTestProfile(user._id, client._id, { type: 'employee' });
+      await setNames(profile._id, firstName, lastName, displayName);
+      return user;
+    };
+
+    it('getAssignableUsers returns the real fullName alongside the displayName', async () => {
+      const client = await createTestClient();
+      const staff = await createNamedStaff(client, 'Sam', 'Douglas', 'Nacho Reality Inc.');
+
+      const result = await propertyService.getAssignableUsers(
+        client.cuid,
+        buildCurrentUser(staff._id.toString(), client.cuid),
+        {}
+      );
+
+      const item = result.data.items.find((u: any) => u.email === staff.email) as any;
+      expect(item.fullName).toBe('Sam Douglas');
+      expect(item.displayName).toBe('Nacho Reality Inc.');
+    });
+
+    it('getAssignableUsers sorts by real name, not displayName', async () => {
+      const client = await createTestClient();
+      await createNamedStaff(client, 'Sam', 'Douglas', 'Nacho Reality Inc.');
+      await createNamedStaff(client, 'Aaron', 'Zimmer', 'Zed Holdings');
+
+      const result = await propertyService.getAssignableUsers(
+        client.cuid,
+        buildCurrentUser(new Types.ObjectId().toString(), client.cuid),
+        {}
+      );
+
+      const names = (result.data.items as any[])
+        .map((u) => u.fullName)
+        .filter((n) => n === 'Aaron Zimmer' || n === 'Sam Douglas');
+      expect(names).toEqual(['Aaron Zimmer', 'Sam Douglas']);
+    });
+
+    it('property detail lists assigned staff by real name, keeping displayName separately', async () => {
+      const client = await createTestClient();
+      const staff = await createNamedStaff(client, 'Sam', 'Douglas', 'Nacho Reality Inc.');
+      const property = await createTestProperty(client.cuid, client._id);
+      await Property.updateOne({ _id: property._id }, { $set: { assignedStaff: [staff._id] } });
+
+      const result = await propertyService.getClientProperty(
+        client.cuid,
+        property.pid,
+        buildCurrentUser(new Types.ObjectId().toString(), client.cuid)
+      );
+
+      const [assigned] = (result.data.property as any).assignedStaff;
+      expect(assigned.fullName).toBe('Sam Douglas');
+      expect(assigned.displayName).toBe('Nacho Reality Inc.');
     });
   });
 });

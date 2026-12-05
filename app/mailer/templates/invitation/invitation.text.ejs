@@ -13,7 +13,7 @@ Message from <%= inviterName %>:
 To accept this invitation, visit:
 <%= invitationUrl %>
 
-This invitation expires on <%= new Date(expiresAt).toLocaleDateString() %>.
+This invitation expires on <%= new Date(expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) %>.
 
 Next steps after accepting:
 - Create your account or sign in if you already have one
@@ -21,4 +21,7 @@ Next steps after accepting:
 - Start collaborating with the <%= companyName %> team
 
 If you weren't expecting this invitation, you can safely ignore this email.
+<% if (role === ROLES.TENANT && typeof isUSProperty !== 'undefined' && isUSProperty) { %>
+We support equal and fair access to housing for all applicants and residents.
+<% } %>
 

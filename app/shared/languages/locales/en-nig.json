@@ -104,11 +104,16 @@
       "singleUnitCannotBePartiallyOccupied": "Single-unit properties no fit be partially occupied",
       "occupancyStatusValidationFailed": "Occupancy status change validation fail",
       "csvFilePathMissing": "CSV file path no dey",
-      "csvValidationFailed": "We no fit validate csv for dis account."
+      "csvValidationFailed": "We no fit validate csv for dis account.",
+      "pendingChangesUpdated": "Somebody don change these changes after you open am. Check the latest one and try again.",
+      "structuralFieldsLocked": "You no fit change these fields because dis property don get lease before",
+      "lockedByLeaseHistory": "Dis one no fit change again because dis property don get lease before"
     },
     "success": {
       "csvImportStarted": "CSV import job don start",
-      "csvValidationStarted": "CSV validation process don start."
+      "csvValidationStarted": "CSV validation process don start.",
+      "changesSubmittedForApproval": "Property changes don go for approval",
+      "savedWithChangesForApproval": "Property don update. Some changes dey wait for manager approval."
     }
   },
   "propertyUnit": {
@@ -299,7 +304,6 @@
     "success": {
       "sent": "Invitation don send to {{email}}",
       "resent": "Invitation reminder don send to {{email}}",
-      "reactivated": "Invitation don reactivate and send to {{email}}",
       "revoked": "Invitation don revoke successfully",
       "accepted": "Invitation don accept successfully",
       "declined": "Invitation don decline successfully",
@@ -325,7 +329,30 @@
       "cannotResend": "We no fit resend dis invitation",
       "expired": "Invitation don expire",
       "noCsvFileUploaded": "No CSV file upload. Please select file to continue.",
-      "pendingInvitationExists": "Active invitation already dey for dis email address"
+      "pendingInvitationExists": "Active invitation already dey for dis email address",
+      "cannotInviteYourself": "You can't send an invitation to yourself",
+      "userAlreadyHasAccess": "This user already has access to this account",
+      "fileTooLarge": "The file is too large. The maximum size is 10 MB.",
+      "clientNotFound": "Account not found",
+      "insufficientPermissions": "You don't have permission to send invitations",
+      "roleNotInvitable": "The {{role}} role can't be granted by invitation",
+      "adminInviteRequiresAdmin": "Only admins can invite other admins",
+      "unverifiedTenantLimit": "Unverified accounts are limited to 5 pending tenant invitations. Verify your account to invite more.",
+      "seatLimitReached": "Seat limit reached. Your plan allows {{total}} seats."
+    },
+    "csv": {
+      "noValidRows": "No valid rows found in the CSV file",
+      "validationFailed": "The CSV file couldn't be validated: {{error}}",
+      "importFailed": "The CSV import couldn't be completed: {{error}}",
+      "seatCheckFailed": "Unable to verify seat availability. Please try again.",
+      "missingColumns": "Missing required columns: {{columns}}",
+      "duplicateEmailInFile": "This email also appears on row {{row}}",
+      "duplicateRegistrationNumber": "Duplicate registration number in this file: {{value}}",
+      "vendorNotFound": "Vendor {{vuid}} was not found",
+      "vendorNotConnected": "Vendor {{vuid}} is not connected to this account",
+      "vendorCompanyRequired": "Company name is required for a new vendor",
+      "validationCompleted": "{{valid}} of {{total}} rows are ready to invite",
+      "importCompleted": "{{created}} invitations created"
     }
   },
   "profile": {
@@ -352,7 +379,27 @@
       "validationFailed": "Lease validation fail. Please check the details and try again.",
       "overlappingLease": "Lease dates dey overlap with existing active lease for dis unit",
       "cannotCreateOwnLease": "You no fit create lease for yourself as tenant - conflict of interest",
-      "cannotUpdateOwnLease": "You no fit update your own lease information - conflict of interest"
+      "cannotUpdateOwnLease": "You no fit update your own lease information - conflict of interest",
+      "propertyNotApproved": "This property is still awaiting approval. Approve it before creating or renewing leases.",
+      "managementNotAuthorized": "This property has no active management agreement on file. Upload the owner's management agreement before creating or renewing leases.",
+      "ownershipUnverified": "Property ownership verification is required before leasing this property. Upload verification documents or request a grace period from your administrator.",
+      "rentFrequencyLocked": "How often rent is paid can't change once the tenancy is active",
+      "annualRentRequired": "Enter the annual rent for a tenancy paid yearly",
+      "annualLateFeeMustBeFixed": "Tenancies paid yearly can only use a fixed late fee",
+      "annualRequiresFixedTerm": "Lease wey dem dey pay every year must get fixed end date",
+      "annualMinimumTerm": "Lease wey dem dey pay every year must run at least 12 months — end date must reach one year after start",
+      "annualRentNotAvailable": "Yearly rent no dey available for property for dis country"
+    },
+    "warnings": {
+      "rentGuidelineExceeded": "Proposed rent exceeds the {{guidelinePercentage}}% {{jurisdiction}} guideline for {{year}} (max {{maxAllowedRent}}). Legal exceptions may apply."
+    }
+  },
+  "notification": {
+    "success": {
+      "marked_as_read": "Notification marked as read",
+      "all_marked_as_read": "All notifications marked as read",
+      "archived": "Notification archived",
+      "all_read_archived": "All read notifications archived"
     }
   }
 }

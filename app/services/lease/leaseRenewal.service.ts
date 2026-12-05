@@ -5,14 +5,19 @@ import { t } from '@shared/languages';
 import sanitizeHtml from 'sanitize-html';
 import { LeaseCache } from '@caching/index';
 import { UserService } from '@services/index';
+import { QueueFactory } from '@services/queue';
 import { PropertyDAO } from '@dao/propertyDAO';
+import { allowsAnnualRent } from '@utils/marketRules';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
+import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { IUserRole } from '@shared/constants/roles.constants';
-import { IPropertyDocument, ICronJob } from '@interfaces/index';
+import { LEASING_CHECK_SELECT } from '@utils/propertyLeasing';
+import { jurisdictionRulesConfig } from '@services/jurisdiction';
+import { getUidsByUserId } from '@services/property/propertyHelpers';
 import { InvalidRequestError, BadRequestError } from '@shared/customErrors';
+import { IPropertyDocument, ICurrentUser, ICronJob } from '@interfaces/index';
 import { InvitationDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
-import { ILeaseDocument, ILeaseFormData, LeaseStatus } from '@interfaces/lease.interface';
 import { EventEmitterService, NotificationService, InvitationService } from '@services/index';
 import {
   IPromiseReturnedData,
@@ -25,15 +30,42 @@ import {
   RecipientTypeEnum,
 } from '@interfaces/notification.interface';
 import {
+  ILeaseRequestData,
+  ILeaseRenewalData,
+  ILeaseDocument,
+  ILeaseFormData,
+  LeaseStatus,
+  ILeaseFees,
+} from '@interfaces/lease.interface';
+import {
   convertUserRoleToEnum,
   preventTenantConflict,
+  normalizeStateToCode,
   calcDaysRemaining,
   calcDaysElapsed,
   LEASE_CONSTANTS,
+  iterateInPages,
   createLogger,
+  MoneyUtils,
 } from '@utils/index';
 
-import { calculateRenewalMetadata, createSystemContext, findActiveLeasePDF } from './leaseHelpers';
+import {
+  assertAnnualRentAvailable,
+  calculateRenewalMetadata,
+  applyRentFrequencyRules,
+  validateAnnualLeaseTerm,
+  assertPropertyLeasable,
+  getLeaseMarketAddress,
+  createSystemContext,
+  findActiveLeasePDF,
+  queueLeasePdf,
+} from './leaseHelpers';
+
+/** The populated property's province; a lease's property address can also be a plain string. */
+const leasePropertyState = (lease: ILeaseDocument): string | undefined => {
+  const address = lease.propertyInfo?.address;
+  return typeof address === 'object' ? address?.state : undefined;
+};
 
 interface IConstructor {
   notificationService: NotificationService;
@@ -41,6 +73,7 @@ interface IConstructor {
   emitterService: EventEmitterService;
   propertyUnitDAO: PropertyUnitDAO;
   invitationDAO: InvitationDAO;
+  queueFactory: QueueFactory;
   userService: UserService;
   propertyDAO: PropertyDAO;
   leaseCache: LeaseCache;
@@ -59,6 +92,7 @@ export class LeaseRenewalService {
   private readonly leaseCache: LeaseCache;
   private readonly propertyDAO: PropertyDAO;
   private readonly userService: UserService;
+  private readonly queueFactory: QueueFactory;
   private readonly invitationDAO: InvitationDAO;
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly emitterService: EventEmitterService;
@@ -78,6 +112,7 @@ export class LeaseRenewalService {
     leaseDAO,
     userDAO,
     leaseCache,
+    queueFactory,
   }: IConstructor) {
     this.userDAO = userDAO;
     this.leaseDAO = leaseDAO;
@@ -86,6 +121,7 @@ export class LeaseRenewalService {
     this.leaseCache = leaseCache;
     this.propertyDAO = propertyDAO;
     this.userService = userService;
+    this.queueFactory = queueFactory;
     this.invitationDAO = invitationDAO;
     this.emitterService = emitterService;
     this.propertyUnitDAO = propertyUnitDAO;
@@ -98,6 +134,57 @@ export class LeaseRenewalService {
    * Get renewal form data for a lease
    * Returns pre-populated form data for creating a lease renewal
    */
+  /**
+   * Compute the rent-increase guideline for a lease's renewal, from the
+   * property's jurisdiction and the renewal year. Amounts are returned in both
+   * major units (to match the renewal form) and cents (for server-side
+   * comparison). Returns null when the jurisdiction is unsupported, the
+   * guideline year is unpublished, or rent is missing. Never throws — guideline
+   * info is advisory and must not block a renewal.
+   */
+  private computeRenewalGuideline(lease: ILeaseDocument): {
+    year: number;
+    guidelinePercentage: number;
+    currentRent: number;
+    maxAllowedRent: number;
+    currentRentCents: number;
+    maxAllowedRentCents: number;
+    source?: string;
+    exemptionNote?: string;
+    rentIncreaseForm: { code: string; name: string; url: string; description: string } | null;
+  } | null {
+    try {
+      const code = normalizeStateToCode(leasePropertyState(lease));
+      const currentRentCents = lease.fees?.rentAmount;
+      if (!code || !currentRentCents) return null;
+
+      const renewalYear = dayjs(lease.duration.endDate).add(1, 'day').year();
+      const guideline = jurisdictionRulesConfig.getRentGuideline(code, renewalYear);
+      if (!guideline) return null;
+
+      const jurisdiction = jurisdictionRulesConfig.getJurisdiction(code);
+      const maxAllowedRentCents = Math.round(currentRentCents * (1 + guideline.percentage / 100));
+      const form = jurisdictionRulesConfig.getFormsByContext(code, 'rentIncrease')[0];
+
+      return {
+        year: renewalYear,
+        guidelinePercentage: guideline.percentage,
+        currentRent: FinancialCalculator.fromCents(currentRentCents),
+        maxAllowedRent: FinancialCalculator.fromCents(maxAllowedRentCents),
+        currentRentCents,
+        maxAllowedRentCents,
+        source: guideline.source,
+        exemptionNote: jurisdiction?.rentIncreaseRules.notes,
+        rentIncreaseForm: form
+          ? { code: form.code, name: form.name, url: form.url, description: form.description }
+          : null,
+      };
+    } catch (err) {
+      this.log.warn('Failed to compute renewal rent guideline', { err });
+      return null;
+    }
+  }
+
   async getRenewalFormData(cxt: IRequestContext, luid: string): Promise<ISuccessReturnData<any>> {
     try {
       const { cuid } = cxt.request.params;
@@ -131,18 +218,48 @@ export class LeaseRenewalService {
       }
 
       // Calculate renewal metadata to get form data
-      const renewalMetadata = calculateRenewalMetadata(lease, true);
-      if (!renewalMetadata) {
+      const renewalFormData = calculateRenewalMetadata(lease, true)?.renewalFormData;
+      if (!renewalFormData) {
         throw new InvalidRequestError({
           message:
             'Unable to calculate renewal form data. Please ensure the lease has valid dates.',
         });
       }
 
+      // The form sends these public ids back with the renewal (same contract as lease edit)
+      const uidsByUserId = await getUidsByUserId(this.userDAO, [
+        lease.property.managedBy,
+        lease.tenantId,
+      ]);
+
+      const guideline = this.computeRenewalGuideline(lease);
+
       return {
         success: true,
         message: t('common.success.retrieved', { resource: 'Renewal form data' }),
-        data: renewalMetadata.renewalFormData,
+        data: {
+          ...renewalFormData,
+          property: {
+            ...renewalFormData.property,
+            managedBy: uidsByUserId.get(String(lease.property.managedBy)) ?? '',
+            // Whether rent can be billed yearly in the property's market (MARKET_RULES)
+            annualRentAllowed: allowsAnnualRent(
+              await getLeaseMarketAddress(this.propertyDAO, lease)
+            ),
+          },
+          tenantInfo: { uid: uidsByUserId.get(String(lease.tenantId)) ?? '' },
+          ...(guideline && {
+            rentGuideline: {
+              year: guideline.year,
+              guidelinePercentage: guideline.guidelinePercentage,
+              maxAllowedRent: guideline.maxAllowedRent,
+              currentRent: guideline.currentRent,
+              source: guideline.source,
+              exemptionNote: guideline.exemptionNote,
+              rentIncreaseForm: guideline.rentIncreaseForm,
+            },
+          }),
+        },
       };
     } catch (error: any) {
       this.log.error('Error getting renewal form data:', error);
@@ -157,11 +274,11 @@ export class LeaseRenewalService {
   async createDraftLeaseRenewal(
     cuid: string,
     luid: string,
-    renewalData: Partial<ILeaseFormData>,
+    renewalData: ILeaseRenewalData,
     ctx: IRequestContext | null = null,
     validateLeaseDataFn?: (
       cuid: string,
-      data: ILeaseFormData,
+      data: ILeaseRequestData,
       property: IPropertyDocument
     ) => Promise<{ hasErrors: boolean; errors: any }>
   ): IPromiseReturnedData<ILeaseDocument> {
@@ -205,6 +322,10 @@ export class LeaseRenewalService {
         message: 'Only active or recently expired leases can be renewed',
       });
     }
+
+    // A renewal is a new contract, so it needs the same ownership checks as lease creation. The
+    // auto-renewal cron catches this per lease and notifies the property manager with the reason
+    await this.assertRenewalPropertyLeasable(cuid, existingLease);
 
     if (!isSystemCall) {
       const renewalMeta = calculateRenewalMetadata(existingLease);
@@ -263,21 +384,15 @@ export class LeaseRenewalService {
           const { startDate, endDate } = renewalData.duration;
           if (startDate && endDate) {
             if (new Date(startDate) >= new Date(endDate)) {
-              return {
-                success: false,
-                error: 'Renewal start date must be before end date',
-                message: 'Invalid renewal duration',
-                data: null,
-              };
+              throw new BadRequestError({
+                message: 'Renewal start date must be before end date',
+              });
             }
             // Renewal should start after original lease ends
             if (new Date(startDate) <= existingLease.duration.endDate) {
-              return {
-                success: false,
-                error: 'Renewal start date must be after original lease end date',
-                message: 'Invalid renewal start date',
-                data: null,
-              };
+              throw new BadRequestError({
+                message: 'Renewal start date must be after original lease end date',
+              });
             }
           }
         }
@@ -285,23 +400,17 @@ export class LeaseRenewalService {
         // Validate fee amounts if provided
         if (renewalData.fees) {
           if (renewalData.fees.rentAmount !== undefined && renewalData.fees.rentAmount < 0) {
-            return {
-              success: false,
-              error: 'Monthly rent cannot be negative',
-              message: 'Invalid renewal fees',
-              data: null,
-            };
+            throw new BadRequestError({
+              message: 'Monthly rent cannot be negative',
+            });
           }
           if (
             renewalData.fees.securityDeposit !== undefined &&
             renewalData.fees.securityDeposit < 0
           ) {
-            return {
-              success: false,
-              error: 'Security deposit cannot be negative',
-              message: 'Invalid renewal fees',
-              data: null,
-            };
+            throw new BadRequestError({
+              message: 'Security deposit cannot be negative',
+            });
           }
         }
       }
@@ -318,28 +427,53 @@ export class LeaseRenewalService {
       delete cleanLease.propertyInfo;
       delete cleanLease.propertyUnitInfo;
 
+      // Only cron-created renewals wait for approval, unless the lease opts into auto-approval
+      const requiresApproval =
+        isSystemCall && existingLease.renewalOptions?.autoApproveRenewal !== true;
+
+      // Renewal money input is in major units (same as create/edit) — stored as cents
+      const renewalFees = {
+        ...cleanLease.fees,
+        ...(renewalData.fees && MoneyUtils.parseMoneyInput(renewalData.fees)),
+      };
+      applyRentFrequencyRules(renewalFees);
+      assertAnnualRentAvailable(
+        renewalFees.paymentFrequency,
+        await getLeaseMarketAddress(this.propertyDAO, existingLease),
+        existingLease.fees?.paymentFrequency
+      );
+      // Dates someone entered; the cron's default renewal dates are left as they are
+      if (renewalData.duration) {
+        validateAnnualLeaseTerm({
+          paymentFrequency: renewalFees.paymentFrequency,
+          type: cleanLease.type,
+          startDate: renewalData.duration.startDate,
+          endDate: renewalData.duration.endDate,
+        });
+      }
+
       const newLeaseData = {
         ...cleanLease,
         previousLeaseId: existingLease._id,
         status: LeaseStatus.DRAFT_RENEWAL,
-        approvalStatus:
-          isSystemCall && existingLease.renewalOptions?.requireApproval !== false
-            ? 'pending'
-            : 'approved',
+        approvalStatus: requiresApproval ? 'pending' : 'approved',
+        // Same property, unit and tenant as the lease; only the manager can be reassigned
+        property: renewalData.property?.managedBy
+          ? { ...cleanLease.property, managedBy: renewalData.property.managedBy }
+          : cleanLease.property,
         duration: renewalData.duration || {
           startDate: defaultStartDate,
           endDate: defaultEndDate,
           moveInDate: defaultStartDate,
         },
 
-        fees: {
-          ...existingLease.fees,
-          ...renewalData.fees,
-        },
+        fees: renewalFees,
 
         renewalOptions: renewalData.renewalOptions || existingLease.renewalOptions,
         utilitiesIncluded: renewalData.utilitiesIncluded || existingLease.utilitiesIncluded,
-        petPolicy: renewalData.petPolicy || existingLease.petPolicy,
+        petPolicy: renewalData.petPolicy
+          ? { ...cleanLease.petPolicy, ...MoneyUtils.parsePetPolicyFees(renewalData.petPolicy) }
+          : existingLease.petPolicy,
         coTenants: renewalData.coTenants || existingLease.coTenants,
         legalTerms: renewalData.legalTerms || existingLease.legalTerms,
 
@@ -382,14 +516,16 @@ export class LeaseRenewalService {
       };
 
       // For system-generated renewals, automatically approve if configured
-      const autoApprove = !ctx && existingLease.renewalOptions?.autoRenew;
+      const autoApprove = isSystemCall && existingLease.renewalOptions?.autoApproveRenewal === true;
       if (autoApprove) {
         newLeaseData.approvalStatus = 'approved';
+        // No one reviews an auto-approved renewal, so it keeps the original lease's signing method
+        newLeaseData.signingMethod = existingLease.signingMethod;
         newLeaseData.approvalDetails.push({
           action: 'approved',
           actor: systemId,
           timestamp: new Date(),
-          notes: 'Auto-approved due to auto-renewal configuration',
+          notes: 'Auto-approved via renewalOptions.autoApproveRenewal=true',
         });
       }
 
@@ -501,7 +637,31 @@ export class LeaseRenewalService {
       }
     }
 
-    return { data: renewalLease.data, success: renewalLease.success };
+    // Advisory rent-guideline warning (never blocks the renewal). Based on the
+    // original lease's current rent vs. the jurisdiction guideline.
+    const warnings: Array<{ type: string; message: string; [key: string]: any }> = [];
+    const guideline = this.computeRenewalGuideline(existingLease);
+    const proposedRentCents = renewalLease.data?.fees?.rentAmount;
+    if (guideline && proposedRentCents && proposedRentCents > guideline.maxAllowedRentCents) {
+      warnings.push({
+        type: 'rentGuidelineExceeded',
+        message: t('lease.warnings.rentGuidelineExceeded', {
+          guidelinePercentage: guideline.guidelinePercentage,
+          jurisdiction: leasePropertyState(existingLease) ?? '',
+          year: guideline.year,
+          maxAllowedRent: guideline.maxAllowedRent,
+        }),
+        year: guideline.year,
+        guidelinePercentage: guideline.guidelinePercentage,
+        maxAllowedRent: guideline.maxAllowedRent,
+      });
+    }
+
+    return {
+      data: renewalLease.data,
+      success: renewalLease.success,
+      ...(warnings.length > 0 && { warnings }),
+    };
   }
 
   /**
@@ -515,26 +675,24 @@ export class LeaseRenewalService {
     try {
       const today = new Date();
 
-      // Find leases with auto-renewal enabled
-      const eligibleLeases = await this.leaseDAO.list(
+      let checkedCount = 0;
+      let createdCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+
+      const eligibleLeases = iterateInPages(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'renewalOptions.autoRenew': true,
           'renewalOptions.daysBeforeExpiryToGenerateRenewal': { $exists: true },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
+        { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] }
       );
 
-      this.log.info(`Checking ${eligibleLeases.items.length} leases with auto-renewal enabled`);
-
-      let createdCount = 0;
-      let skippedCount = 0;
-      let errorCount = 0;
-
-      for (const lease of eligibleLeases.items) {
+      for await (const lease of eligibleLeases) {
+        checkedCount++;
         try {
           // Calculate if it's time to create renewal
           const daysBeforeExpiry =
@@ -563,7 +721,7 @@ export class LeaseRenewalService {
           }
 
           // Determine if auto-approve or needs admin review
-          const autoApprove = lease.renewalOptions?.requireApproval === false;
+          const autoApprove = lease.renewalOptions?.autoApproveRenewal === true;
 
           // Warn if conflicting settings detected
           if (
@@ -590,35 +748,18 @@ export class LeaseRenewalService {
           );
 
           if (renewalResult.success) {
-            // If auto-approve, validate and update status to ready_for_signature
-            if (autoApprove) {
-              // Check if lease documents exist before setting ready_for_signature
-              if (
-                !renewalResult.data.leaseDocuments ||
-                renewalResult.data.leaseDocuments.length === 0
-              ) {
-                this.log.warn(
-                  `Renewal ${renewalResult.data.luid} requires approval but has no lease documents yet. ` +
-                    'Will remain in draft_renewal until PDF is generated.'
-                );
-              } else {
-                await this.leaseDAO.updateById(renewalResult.data._id.toString(), {
-                  status: 'ready_for_signature',
-                  approvalStatus: 'approved',
-                  $push: {
-                    approvalDetails: {
-                      action: 'auto_approved',
-                      actor: new Types.ObjectId('000000000000000000000000'),
-                      timestamp: new Date(),
-                      notes: 'Auto-approved via renewalOptions.requireApproval=false',
-                    },
-                  },
-                });
+            // Auto-approved renewals follow the manual approval path: ready for signature now,
+            // PDF queued so the auto-send cron can send it once the document exists.
+            // The approval itself was recorded in approvalDetails when the renewal was created.
+            if (autoApprove && renewalResult.data.status === LeaseStatus.DRAFT_RENEWAL) {
+              await this.leaseDAO.updateById(renewalResult.data._id.toString(), {
+                status: LeaseStatus.READY_FOR_SIGNATURE,
+              });
+              await this.queueRenewalPdfGeneration(renewalResult.data, 'system');
 
-                this.log.info(
-                  `Auto-approved renewal ${renewalResult.data.luid} - ready for signature`
-                );
-              }
+              this.log.info(
+                `Auto-approved renewal ${renewalResult.data.luid} - ready for signature`
+              );
             }
 
             createdCount++;
@@ -680,7 +821,7 @@ export class LeaseRenewalService {
       }
 
       this.log.info('Auto-renewal draft creation completed', {
-        total: eligibleLeases.items.length,
+        total: checkedCount,
         created: createdCount,
         skipped: skippedCount,
         errors: errorCount,
@@ -706,7 +847,8 @@ export class LeaseRenewalService {
 
     try {
       // Find renewals in ready_for_signature status that are approved
-      const readyRenewals = await this.leaseDAO.list(
+      const readyRenewals = iterateInPages(
+        this.leaseDAO,
         {
           status: LeaseStatus.READY_FOR_SIGNATURE,
           approvalStatus: 'approved',
@@ -715,16 +857,18 @@ export class LeaseRenewalService {
         },
         {
           populate: ['previousLeaseId', 'tenantInfo', 'propertyInfo'],
+          // eSignature.provider is select:false on the schema
+          projection: '+eSignature.provider',
         }
       );
 
-      this.log.info(`Found ${readyRenewals.items.length} renewals in ready_for_signature status`);
-
+      let checkedCount = 0;
       let sentCount = 0;
       let skippedCount = 0;
       let errorCount = 0;
 
-      for (const renewal of readyRenewals.items) {
+      for await (const renewal of readyRenewals) {
+        checkedCount++;
         try {
           const originalLease = renewal.previousLeaseId as any;
 
@@ -856,7 +1000,7 @@ export class LeaseRenewalService {
       }
 
       this.log.info('Auto-send renewals completed', {
-        total: readyRenewals.items.length,
+        total: checkedCount,
         sent: sentCount,
         skipped: skippedCount,
         errors: errorCount,
@@ -870,204 +1014,161 @@ export class LeaseRenewalService {
     }
   }
 
-  /**
-   * Approve a draft renewal for signature
-   * Called by admin/property manager to approve a draft renewal
-   */
   async approveRenewalForSignature(
     cuid: string,
     luid: string,
-    renewalData: Partial<ILeaseFormData>,
-    ctx: IRequestContext
-  ): IPromiseReturnedData<ILeaseDocument | null> {
+    currentuser: ICurrentUser,
+    renewalData: Partial<ILeaseFormData> = {}
+  ): Promise<ISuccessReturnData<ILeaseDocument>> {
     this.log.info(`Approving renewal ${luid} for signature`);
 
-    try {
-      // Find the renewal lease
-      const renewal = await this.leaseDAO.findFirst({
-        luid,
-        cuid,
-        deletedAt: null,
+    const renewal = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
+    if (!renewal) {
+      throw new BadRequestError({ message: 'Renewal lease not found' });
+    }
+    if (renewal.status !== LeaseStatus.DRAFT_RENEWAL) {
+      throw new BadRequestError({
+        message: `Cannot approve renewal with status ${renewal.status}. Must be draft_renewal.`,
       });
+    }
+    // The draft may have been created before verification lapsed or an agreement expired
+    await this.assertRenewalPropertyLeasable(cuid, renewal);
 
-      if (!renewal) {
-        return {
-          data: null,
-          success: false,
-          error: 'Renewal lease not found',
-          message: 'Renewal lease not found',
-        };
-      }
-
-      // Validate status
-      if (renewal.status !== 'draft_renewal') {
-        return {
-          data: null,
-          success: false,
-          error: `Cannot approve renewal with status ${renewal.status}. Must be draft_renewal.`,
-          message: `Cannot approve renewal with status ${renewal.status}`,
-        };
-      }
-
-      // If renewalData is provided, validate and apply updates before approving
-      const updateData: any = {
-        status: 'ready_for_signature',
-        approvalStatus: 'approved',
-        $push: {
-          approvalDetails: {
-            action: 'approved',
-            timestamp: new Date(),
-            actor: ctx?.currentuser.sub,
-            notes:
-              renewalData && Object.keys(renewalData).length > 0
-                ? 'Approved for signature with modifications by admin/property manager'
-                : 'Approved for signature by admin/property manager',
-          },
-          lastModifiedBy: {
-            action: 'approved_for_signature',
-            userId: ctx?.currentuser.sub || 'system',
-            name: ctx?.currentuser.fullname || 'Admin',
-            date: new Date(),
-          },
+    const hasModifications = Object.keys(renewalData).length > 0;
+    const updateData: any = {
+      status: 'ready_for_signature',
+      approvalStatus: 'approved',
+      $push: {
+        approvalDetails: {
+          action: 'approved',
+          timestamp: new Date(),
+          actor: currentuser.sub,
+          notes: hasModifications
+            ? 'Approved for signature with modifications by admin/property manager'
+            : 'Approved for signature by admin/property manager',
         },
-      };
+        lastModifiedBy: {
+          // lastModifiedBy has no 'approved' action; the approval itself is in approvalDetails
+          action: 'updated',
+          userId: currentuser.sub || 'system',
+          name: currentuser.fullname || 'Admin',
+          date: new Date(),
+        },
+      },
+    };
 
-      // Apply renewalData updates if provided
-      if (renewalData && Object.keys(renewalData).length > 0) {
-        // Sanitize legalTerms HTML/text content if provided
-        if (renewalData.legalTerms) {
-          renewalData.legalTerms = {
-            text: renewalData.legalTerms.text
-              ? sanitizeHtml(renewalData.legalTerms.text)
-              : undefined,
-            html: renewalData.legalTerms.html
-              ? sanitizeHtml(renewalData.legalTerms.html)
-              : undefined,
-            url: renewalData.legalTerms.url,
-          };
-        }
+    if (hasModifications) {
+      if (renewalData.legalTerms) {
+        renewalData.legalTerms = {
+          text: renewalData.legalTerms.text ? sanitizeHtml(renewalData.legalTerms.text) : undefined,
+          html: renewalData.legalTerms.html ? sanitizeHtml(renewalData.legalTerms.html) : undefined,
+          url: renewalData.legalTerms.url,
+        };
+      }
 
-        // Validate renewal updates before applying
-        // Check duration dates are valid
-        if (renewalData.duration) {
-          const { startDate, endDate } = renewalData.duration;
-          if (startDate && endDate) {
-            if (new Date(startDate) >= new Date(endDate)) {
-              return {
-                success: false,
-                error: 'Renewal start date must be before end date',
-                message: 'Invalid renewal duration',
-                data: null,
-              };
-            }
-            // Renewal should start after original lease ends
-            const originalLease = await this.leaseDAO.findFirst({ _id: renewal.previousLeaseId });
-            if (originalLease && new Date(startDate) <= originalLease.duration.endDate) {
-              return {
-                success: false,
-                error: 'Renewal start date must be after original lease end date',
-                message: 'Invalid renewal start date',
-                data: null,
-              };
-            }
+      if (renewalData.duration) {
+        const { startDate, endDate } = renewalData.duration;
+        if (startDate && endDate) {
+          if (new Date(startDate) >= new Date(endDate)) {
+            throw new BadRequestError({ message: 'Renewal start date must be before end date' });
+          }
+          const originalLease = await this.leaseDAO.findFirst({ _id: renewal.previousLeaseId });
+          if (originalLease && new Date(startDate) <= originalLease.duration.endDate) {
+            throw new BadRequestError({
+              message: 'Renewal start date must be after original lease end date',
+            });
           }
         }
+      }
 
-        // Validate fee amounts if provided
-        if (renewalData.fees) {
-          if (renewalData.fees.rentAmount !== undefined && renewalData.fees.rentAmount < 0) {
-            return {
-              success: false,
-              error: 'Monthly rent cannot be negative',
-              message: 'Invalid renewal fees',
-              data: null,
-            };
-          }
-          if (
-            renewalData.fees.securityDeposit !== undefined &&
-            renewalData.fees.securityDeposit < 0
-          ) {
-            return {
-              success: false,
-              error: 'Security deposit cannot be negative',
-              message: 'Invalid renewal fees',
-              data: null,
-            };
-          }
-        }
-
-        // Extract fields we DON'T want to update during approval
-        const { property, tenantInfo, leaseNumber, ...allowedUpdates } = renewalData;
-
-        // Merge all allowed updates into updateData at once
-        Object.assign(updateData, allowedUpdates);
-
-        this.log.info(`Applying renewal data updates to ${luid}`, {
-          updatedFields: Object.keys(allowedUpdates),
+      const requestedFrequency = (renewalData.fees as Partial<ILeaseFees> | undefined)
+        ?.paymentFrequency;
+      // Same market rule as the draft: yearly rent only where it's offered (MARKET_RULES)
+      assertAnnualRentAvailable(
+        requestedFrequency,
+        await getLeaseMarketAddress(this.propertyDAO, renewal),
+        renewal.fees?.paymentFrequency
+      );
+      if (renewalData.duration || requestedFrequency) {
+        validateAnnualLeaseTerm({
+          paymentFrequency: requestedFrequency ?? renewal.fees?.paymentFrequency,
+          type: renewal.type,
+          startDate: renewalData.duration?.startDate ?? renewal.duration?.startDate,
+          endDate: renewalData.duration?.endDate ?? renewal.duration?.endDate,
         });
       }
 
-      // Update status to ready_for_signature (with optional data updates)
-      const updated = await this.leaseDAO.updateById(renewal._id.toString(), updateData);
-
-      if (!updated) {
-        return {
-          data: null,
-          success: false,
-          error: 'Failed to update renewal status',
-          message: 'Failed to update renewal status',
-        };
+      if (renewalData.fees?.rentAmount !== undefined && renewalData.fees.rentAmount < 0) {
+        throw new BadRequestError({ message: 'Monthly rent cannot be negative' });
+      }
+      if (renewalData.fees?.securityDeposit !== undefined && renewalData.fees.securityDeposit < 0) {
+        throw new BadRequestError({ message: 'Security deposit cannot be negative' });
       }
 
-      // Get original lease for context
-      if (!renewal.previousLeaseId) {
-        throw new Error('Previous lease ID is missing on renewal');
+      // property, tenant and lease number never change on approval
+      const { property, tenantInfo, leaseNumber, fees, petPolicy, ...allowedUpdates } = renewalData;
+      Object.assign(updateData, allowedUpdates);
+
+      // Money input is in major units; set per-field so a partial edit keeps the other fees
+      if (fees) {
+        const parsedFees = MoneyUtils.parseMoneyInput(fees);
+        applyRentFrequencyRules(parsedFees, { fees: renewal.fees, status: renewal.status });
+        for (const [field, value] of Object.entries(parsedFees)) {
+          updateData[`fees.${field}`] = value;
+        }
+      }
+      if (petPolicy) {
+        for (const [field, value] of Object.entries(MoneyUtils.parsePetPolicyFees(petPolicy))) {
+          updateData[`petPolicy.${field}`] = value;
+        }
       }
 
-      const originalLease = await this.leaseDAO.findById(renewal.previousLeaseId?.toString());
-
-      await this.notificationService.notifyLeaseLifecycleEvent({
-        eventType: 'renewal_approved',
-        lease: {
-          luid: renewal.luid,
-          leaseNumber: renewal.leaseNumber,
-          cuid: renewal.cuid,
-          tenantId: renewal.tenantId.toString(),
-          propertyAddress:
-            (typeof renewal.property?.address === 'string'
-              ? renewal.property?.address
-              : renewal.property?.address?.fullAddress) || 'Property',
-          endDate: renewal.duration.endDate,
-          startDate: renewal.duration.startDate,
-        },
-        recipients: {
-          tenant: true,
-          propertyManager: renewal.propertyInfo?.managedBy?.toString(),
-          createdBy: originalLease?.createdBy?.toString(),
-        },
-        metadata: {
-          approvedBy: ctx?.currentuser.fullname || 'Admin',
-          approvedAt: new Date().toISOString(),
-          originalLeaseId: originalLease?.luid,
-        },
+      this.log.info(`Applying renewal data updates to ${luid}`, {
+        updatedFields: Object.keys(allowedUpdates),
       });
-
-      this.log.info(`Renewal ${luid} approved for signature`);
-
-      return {
-        success: true,
-        data: updated,
-        message: 'Renewal approved for signature',
-      };
-    } catch (error: any) {
-      this.log.error(`Error approving renewal ${luid}`, error);
-      return {
-        data: null,
-        success: false,
-        error: error.message || 'Failed to approve renewal',
-        message: 'Failed to approve renewal for signature',
-      };
     }
+
+    const updated = await this.leaseDAO.updateById(renewal._id.toString(), updateData);
+    if (!updated) {
+      throw new BadRequestError({ message: 'Failed to update renewal status' });
+    }
+
+    if (!renewal.previousLeaseId) {
+      throw new Error('Previous lease ID is missing on renewal');
+    }
+
+    await this.queueRenewalPdfGeneration(updated, currentuser.sub || 'system');
+
+    const originalLease = await this.leaseDAO.findById(renewal.previousLeaseId.toString());
+
+    await this.notificationService.notifyLeaseLifecycleEvent({
+      eventType: 'renewal_approved',
+      lease: {
+        luid: renewal.luid,
+        leaseNumber: renewal.leaseNumber,
+        cuid: renewal.cuid,
+        tenantId: renewal.tenantId.toString(),
+        propertyAddress:
+          (typeof renewal.property?.address === 'string'
+            ? renewal.property?.address
+            : renewal.property?.address?.fullAddress) || 'Property',
+        endDate: renewal.duration.endDate,
+        startDate: renewal.duration.startDate,
+      },
+      recipients: {
+        tenant: true,
+        propertyManager: renewal.propertyInfo?.managedBy?.toString(),
+        createdBy: originalLease?.createdBy?.toString(),
+      },
+      metadata: {
+        approvedBy: currentuser.fullname || 'Admin',
+        approvedAt: new Date().toISOString(),
+        originalLeaseId: originalLease?.luid,
+      },
+    });
+
+    this.log.info(`Renewal ${luid} approved for signature`);
+    return { success: true, data: updated, message: 'Renewal approved for signature' };
   }
 
   /**
@@ -1077,15 +1178,43 @@ export class LeaseRenewalService {
   async renewLease(
     cuid: string,
     luid: string,
-    renewalData: Partial<ILeaseFormData>,
+    renewalData: ILeaseRenewalData,
     ctx: IRequestContext,
     validateLeaseDataFn?: (
       cuid: string,
-      data: ILeaseFormData,
+      data: ILeaseRequestData,
       property: IPropertyDocument
     ) => Promise<{ hasErrors: boolean; errors: any }>
   ): IPromiseReturnedData<ILeaseDocument> {
     return await this.createDraftLeaseRenewal(cuid, luid, renewalData, ctx, validateLeaseDataFn);
+  }
+
+  /**
+   * Renewals are created without documents; generate the agreement once approved so it can be
+   * sent for signature (auto-send skips renewals that have no active PDF).
+   */
+  /** The lease's property must pass the full leasing ownership checks (see assertPropertyLeasable). */
+  private async assertRenewalPropertyLeasable(cuid: string, lease: ILeaseDocument): Promise<void> {
+    const propertyRef = lease.property.id as any;
+    const property = await this.propertyDAO.findFirst(
+      { _id: propertyRef?._id ?? propertyRef, cuid, deletedAt: null },
+      { select: LEASING_CHECK_SELECT }
+    );
+    if (!property) {
+      throw new BadRequestError({ message: t('common.errors.notFound', { resource: 'Property' }) });
+    }
+    assertPropertyLeasable(property);
+  }
+
+  private async queueRenewalPdfGeneration(renewal: ILeaseDocument, actorId: string): Promise<void> {
+    try {
+      await queueLeasePdf(this.queueFactory, renewal, actorId);
+    } catch (error) {
+      this.log.error('Failed to queue renewal PDF generation', {
+        renewalId: renewal.luid,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
   }
 
   /**

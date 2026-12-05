@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { isValidObjectId } from 'mongoose';
+
+dayjs.extend(utc);
+
+import '../zodConfig';
 import {
   NotificationDAO,
   PropertyUnitDAO,
@@ -20,6 +25,46 @@ export const safeString = z
   .string()
   .refine((val) => !/[${}]/.test(val), { message: 'Invalid characters in field' });
 
+// Blank form inputs arrive as '' (or null) — treat them as not provided
+export const emptyToUndefined = (value: unknown) =>
+  value === '' || value === null ? undefined : value;
+
+export const optionalBlank = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess(emptyToUndefined, schema.optional());
+
+const withoutDefault = (field: z.ZodType): z.ZodType =>
+  field instanceof z.ZodDefault ? withoutDefault(field.unwrap() as z.ZodType) : field;
+
+/**
+ * `.partial()` for PATCH payloads. Zod 4 applies a field's `.default()` even when the field is
+ * optional, so a plain `.partial()` would fill omitted fields with their create-time defaults and
+ * overwrite stored values. This drops those defaults: omitted fields stay undefined.
+ */
+export const partialWithoutDefaults = <T extends z.ZodObject>(schema: T) => {
+  const shapeWithoutDefaults = Object.fromEntries(
+    Object.entries(schema.shape).map(([key, field]) => [key, withoutDefault(field as z.ZodType)])
+  );
+  return schema.extend(shapeWithoutDefaults).partial() as unknown as ReturnType<T['partial']>;
+};
+
+export const objectIdString = z.string().regex(/^[a-f\d]{24}$/i, 'Must be a valid ID');
+
+// Public identifiers (cuid, uid, vuid, pid, ...) from generateShortUID(): 12 chars of nanoid's
+// alphabet, uppercased
+export const SHORT_UID_REGEX = /^[A-Z0-9_-]{12}$/;
+export const shortUidString = z.string().trim().regex(SHORT_UID_REGEX, 'Must be a valid ID');
+
+export const phoneNumber = z
+  .string()
+  .trim()
+  .regex(/^\+?[\d\s\-()]+$/, 'Invalid phone number format');
+
+// Query strings and multipart fields carry 'true'/'false'; z.coerce.boolean() would read 'false' as true
+export const queryBoolean = z.union([
+  z.boolean(),
+  z.enum(['true', 'false']).transform((value) => value === 'true'),
+]);
+
 export const getContainer = async () => {
   const { container } = await import('@di/setup');
   return container;
@@ -37,14 +82,18 @@ export const calendarDate = (errorMessage?: string) =>
     .refine(
       (val): boolean => {
         if (val instanceof Date) return dayjs(val).isValid();
-        const parsed = dayjs(val as string);
+        // Parse as UTC so the check is timezone-stable: dayjs(val) would parse a
+        // date-only string at LOCAL midnight, and toISOString() could then shift
+        // the date portion a day in non-UTC timezones (rejecting valid dates).
+        const parsed = dayjs.utc(val as string);
         // isValid() alone doesn't reject overflow dates (dayjs normalises them);
         // the startsWith check catches them by comparing the UTC date portion.
         return parsed.isValid() && parsed.toISOString().startsWith((val as string).split('T')[0]);
       },
       { message: errorMessage ?? 'Invalid date: this day does not exist in the calendar' }
     )
-    .transform((val) => (val instanceof Date ? val : dayjs(val as string).toDate()));
+    // Same UTC parse as the check above: a date-only string is stored as UTC midnight of that day
+    .transform((val) => (val instanceof Date ? val : dayjs.utc(val as string).toDate()));
 
 export const ValidateCuidSchema = z.object({
   cuid: z.string().refine(

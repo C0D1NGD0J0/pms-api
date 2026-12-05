@@ -5,11 +5,13 @@ import { t } from '@shared/languages';
 import { LeaseCache } from '@caching/index';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { QueueFactory } from '@services/queue';
+import { ESignatureQueue } from '@queues/index';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { BadRequestError } from '@shared/customErrors';
-import { ESignatureQueue, PdfQueue } from '@queues/index';
 import { EventTypes } from '@interfaces/events.interface';
+import { IResourceEvent } from '@interfaces/sse.interface';
 import { ProfileDAO, ClientDAO, LeaseDAO } from '@dao/index';
+import { LEASING_CHECK_SELECT } from '@utils/propertyLeasing';
 import { OwnershipType } from '@interfaces/property.interface';
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
 import { PROPERTY_APPROVAL_ROLES, PROPERTY_STAFF_ROLES, createLogger } from '@utils/index';
@@ -26,6 +28,7 @@ import {
   ResourceContext,
 } from '@interfaces/utils.interface';
 import {
+  LeaseESignatureCompletedPayload,
   LeaseESignatureFailedPayload,
   LeaseESignatureSentPayload,
   ILeaseESignatureStatusEnum,
@@ -37,12 +40,15 @@ import {
   validateLeaseReadyForSignature,
   fetchPropertyManagerWithUser,
   validateResourceAvailable,
+  findActiveLeaseAgreement,
+  assertPropertyLeasable,
   fetchTenantWithUser,
-  findActiveLeasePDF,
   fetchPropertyUnit,
   validateUserRole,
   fetchLeaseByLuid,
   buildSenderInfo,
+  getRefIdString,
+  queueLeasePdf,
 } from './leaseHelpers';
 
 interface IConstructor {
@@ -98,7 +104,6 @@ export class LeaseSignatureService {
     this.log = createLogger('LeaseSignatureService');
     this.notificationService = notificationService;
     this.sseService = sseService;
-    this.setupEventListeners();
   }
 
   private readonly onESignatureSent = this.handleESignatureSent.bind(this);
@@ -107,7 +112,7 @@ export class LeaseSignatureService {
   /**
    * Setup event listeners for signature-related events
    */
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.LEASE_ESIGNATURE_SENT, this.onESignatureSent);
     this.emitterService.on(EventTypes.LEASE_ESIGNATURE_FAILED, this.onESignatureFailed);
   }
@@ -140,7 +145,7 @@ export class LeaseSignatureService {
       lease.status = LeaseStatus.READY_FOR_SIGNATURE;
     }
 
-    validateLeaseReadyForSignature(lease);
+    validateLeaseReadyForSignature(lease, client.settings?.timeZone);
     if (lease.signingMethod !== 'electronic') {
       throw new BadRequestError({
         message: 'Lease must be set to electronic signing method to use e-signature',
@@ -151,12 +156,15 @@ export class LeaseSignatureService {
 
     const property = await this.propertyDAO.findFirst(
       { _id: lease.property.id, deletedAt: null },
-      { select: '+owner +authorization' }
+      { select: LEASING_CHECK_SELECT }
     );
     if (!property) {
       throw new BadRequestError({ message: t('common.errors.notFound', { resource: 'Property' }) });
     }
     validateResourceAvailable(property, 'property');
+    // Verification may have lapsed (grace period expired) since the lease was drafted. Management
+    // authorization isn't required here: without it the external owner signs directly
+    assertPropertyLeasable(property, { requireManagementAuth: false });
     if (lease.property.unitId) {
       const propertyUnit = await fetchPropertyUnit(
         this.propertyUnitDAO,
@@ -184,19 +192,9 @@ export class LeaseSignatureService {
 
     const senderInfo = buildSenderInfo(client);
 
-    const leasePDF = findActiveLeasePDF(lease);
+    const leasePDF = findActiveLeaseAgreement(lease);
     if (!leasePDF || !leasePDF.key) {
-      const pdfGeneratorQueue = this.queueFactory.getQueue('pdfGeneratorQueue') as PdfQueue;
-      await pdfGeneratorQueue.addToPdfQueue({
-        resource: {
-          resourceId: lease._id.toString(),
-          resourceName: 'lease',
-          actorId: cxt.currentuser?.sub || 'system',
-          resourceType: 'document',
-          fieldName: 'leaseDocument',
-        },
-        cuid,
-        templateType: lease.property.propertyType || 'residential-single-family',
+      await queueLeasePdf(this.queueFactory, lease, cxt.currentuser?.sub || 'system', {
         senderInfo,
       });
 
@@ -234,60 +232,6 @@ export class LeaseSignatureService {
         processId: job?.id,
       },
     };
-  }
-
-  /**
-   * Mark a lease as manually signed
-   */
-  async markAsManualySigned(
-    cuid: string,
-    leaseId: string,
-    signedBy: { name: string; email: string; role: string }[],
-    userId: string
-  ): IPromiseReturnedData<ILeaseDocument> {
-    const lease = await this.leaseDAO.findFirst({ luid: leaseId, cuid, deletedAt: null });
-    if (!lease) {
-      throw new BadRequestError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
-    }
-
-    if (lease.status !== LeaseStatus.READY_FOR_SIGNATURE && lease.status !== LeaseStatus.DRAFT) {
-      throw new BadRequestError({ message: 'Lease is not in a signable state' });
-    }
-
-    const now = new Date();
-    const signatures = signedBy.map((signer) => ({
-      signatureMethod: 'manual' as const,
-      userId: new Types.ObjectId(userId),
-      role: signer.role,
-      signedAt: now,
-      landlordInfo:
-        signer.role === 'landlord' ? { name: signer.name, email: signer.email } : undefined,
-    }));
-
-    const updated = await this.leaseDAO.update(
-      { _id: lease._id },
-      {
-        $set: {
-          status: LeaseStatus.ACTIVE,
-          signingMethod: 'manual',
-          signedDate: now,
-          updatedAt: now,
-        },
-        $push: { signatures: { $each: signatures } },
-      }
-    );
-
-    if (!updated) {
-      throw new BadRequestError({
-        message: t('common.errors.operationFailed', { action: 'mark lease as signed' }),
-      });
-    }
-
-    this.log.info(
-      { leaseId, cuid, signerCount: signedBy.length },
-      'Lease marked as manually signed'
-    );
-    return { success: true, data: updated };
   }
 
   /**
@@ -423,8 +367,9 @@ export class LeaseSignatureService {
         { _id: new Types.ObjectId(leaseId) },
         {
           $set: {
-            'eSignature.status': 'failed',
-            'eSignature.error': error,
+            'eSignature.status': ILeaseESignatureStatusEnum.FAILED,
+            'eSignature.errorMessage': error,
+            'eSignature.failedAt': new Date(),
             updatedAt: new Date(),
           },
         }
@@ -502,51 +447,38 @@ export class LeaseSignatureService {
           break;
 
         case 'Completed':
-          result = await this.leaseDAO.update(
-            { _id: lease._id },
-            {
-              'eSignature.status': ILeaseESignatureStatusEnum.COMPLETED,
-              'eSignature.completedAt': new Date(data?.completedDate || Date.now()),
-              status: LeaseStatus.ACTIVE,
-              updatedAt: new Date(),
-            }
-          );
+          const completedAt = new Date(data?.completedDate || Date.now());
+          // BoldSign retries a webhook whose response it didn't see: only the first one activates
+          const alreadyActivated =
+            lease.status === LeaseStatus.ACTIVE &&
+            lease.eSignature?.status === ILeaseESignatureStatusEnum.SIGNED;
 
-          this.emitterService.emit(EventTypes.LEASE_ESIGNATURE_COMPLETED, {
-            leaseId: lease._id.toString(),
-            luid: lease.luid,
-            cuid: lease.cuid,
-            tenantId: lease.tenantId.toString(),
-            propertyId: lease.property.id.toString(),
-            propertyUnitId: lease.property.unitId?.toString(),
-            propertyManagerId: lease.createdBy.toString(),
-            documentId,
-            completedAt: new Date(data?.completedDate || Date.now()),
-            signers: data?.signers || [],
-          });
+          if (!alreadyActivated) {
+            result = await this.leaseDAO.update(
+              { _id: lease._id },
+              {
+                // 'signed' (not 'completed') — the lease model only activates electronic leases with eSignature.status === 'signed'
+                'eSignature.status': ILeaseESignatureStatusEnum.SIGNED,
+                'eSignature.completedAt': completedAt,
+                status: LeaseStatus.ACTIVE,
+                signedDate: completedAt,
+                activatedAt: new Date(),
+                updatedAt: new Date(),
+              }
+            );
+          }
 
-          // Push real-time SSE refresh signal to both tenant and PM so their
-          // lease list / lease detail pages refetch without a manual reload.
-          const ssePayload = {
-            resource: 'lease',
-            action: 'status-changed',
-            resourceUId: lease.luid,
-            status: LeaseStatus.ACTIVE,
-          };
-          await Promise.allSettled([
-            this.sseService.sendToUser(
-              lease.tenantId.toString(),
-              lease.cuid,
-              ssePayload,
-              'resource-event'
-            ),
-            this.sseService.sendToUser(
-              lease.createdBy.toString(),
-              lease.cuid,
-              ssePayload,
-              'resource-event'
-            ),
-          ]);
+          // Fetched by the worker, never inline: a failed download here would make BoldSign
+          // redeliver the webhook. Queued even on a redelivery — the jobId dedupes it.
+          await this.queueSignedDocumentStorage(lease, documentId);
+
+          if (!alreadyActivated) {
+            await this.announceLeaseActivated(lease, {
+              signers: data?.signers || [],
+              documentId,
+              completedAt,
+            });
+          }
           break;
 
         case 'Declined':
@@ -719,6 +651,75 @@ export class LeaseSignatureService {
         stack: error.stack,
       });
       throw error;
+    }
+  }
+
+  /**
+   * Side effects shared by every route to ACTIVE (completed e-signature, manual activation):
+   * fresh caches, LEASE_ESIGNATURE_COMPLETED (rent, deposit, unit occupancy, emails) and an
+   * SSE refresh for the tenant and the lease's creator.
+   */
+  async announceLeaseActivated(
+    lease: Pick<ILeaseDocument, '_id' | 'luid' | 'cuid' | 'tenantId' | 'createdBy' | 'property'>,
+    details: Pick<LeaseESignatureCompletedPayload, 'documentId' | 'signers' | 'completedAt'>
+  ): Promise<void> {
+    const tenantId = getRefIdString(lease.tenantId);
+    const propertyId = getRefIdString(lease.property.id);
+
+    await Promise.allSettled([
+      this.leaseCache.invalidateLease(lease.cuid, lease.luid),
+      this.leaseCache.invalidateLeaseLists(lease.cuid),
+    ]);
+
+    this.emitterService.emit(EventTypes.LEASE_ESIGNATURE_COMPLETED, {
+      leaseId: lease._id.toString(),
+      luid: lease.luid,
+      cuid: lease.cuid,
+      tenantId,
+      propertyId,
+      propertyUnitId: lease.property.unitId ? getRefIdString(lease.property.unitId) : undefined,
+      propertyManagerId: lease.createdBy.toString(),
+      ...details,
+    });
+
+    // Push real-time SSE refresh signal to both tenant and PM so their
+    // lease list / lease detail pages refetch without a manual reload.
+    const ssePayload: IResourceEvent = {
+      resource: 'lease',
+      action: 'status-changed',
+      resourceUId: lease.luid,
+      status: LeaseStatus.ACTIVE,
+    };
+    await Promise.allSettled([
+      this.sseService.sendToUser(tenantId, lease.cuid, ssePayload, 'resource-event'),
+      this.sseService.sendToUser(
+        lease.createdBy.toString(),
+        lease.cuid,
+        ssePayload,
+        'resource-event'
+      ),
+    ]);
+  }
+
+  private async queueSignedDocumentStorage(
+    lease: Pick<ILeaseDocument, '_id' | 'luid' | 'cuid'>,
+    documentId: string
+  ): Promise<void> {
+    try {
+      const eSignatureQueue = this.queueFactory.getQueue('eSignatureQueue') as ESignatureQueue;
+      await eSignatureQueue.addToStoreSignedDocumentQueue({
+        leaseId: lease._id.toString(),
+        luid: lease.luid,
+        cuid: lease.cuid,
+        documentId,
+      });
+    } catch (error: any) {
+      // The lease is still active; the signed copy can be stored by re-queueing this job
+      this.log.error('Failed to queue signed document storage', {
+        luid: lease.luid,
+        documentId,
+        error: error?.message,
+      });
     }
   }
 

@@ -79,7 +79,6 @@ const makeService = (mocks: Record<string, Record<string, jest.Mock>> = {}) => {
     getUserById: jest.fn(),
     getActiveUserByEmail: jest.fn(),
     getUserPasskeys: jest.fn().mockResolvedValue([]),
-    hasPasskeys: jest.fn().mockResolvedValue(false),
     findByPasskeyCredentialId: jest.fn(),
     addPasskey: jest.fn(),
     removePasskey: jest.fn(),
@@ -89,6 +88,7 @@ const makeService = (mocks: Record<string, Record<string, jest.Mock>> = {}) => {
 
   const profileDAO = {
     findFirst: jest.fn().mockResolvedValue({
+      _id: 'profile-1',
       personalInfo: { firstName: 'Test', lastName: 'User' },
       settings: { loginType: 'password' },
     }),
@@ -145,6 +145,8 @@ describe('WebAuthnService', () => {
           rpID: 'localhost',
           userName: 'test@example.com',
           attestationType: 'none',
+          // Login only uses the discoverable flow, so new passkeys must be discoverable
+          authenticatorSelection: expect.objectContaining({ residentKey: 'required' }),
         })
       );
     });
@@ -182,6 +184,14 @@ describe('WebAuthnService', () => {
 
   describe('verifyRegistration', () => {
     const mockRegResponse = { id: 'new-cred', response: {}, type: 'public-key' };
+    const verifiedRegistration = {
+      verified: true,
+      registrationInfo: {
+        credential: { id: 'new-cred-id', publicKey: new Uint8Array([1]), counter: 0 },
+        credentialDeviceType: 'singleDevice',
+        credentialBackedUp: false,
+      },
+    };
 
     it('verifies registration and saves passkey to DB', async () => {
       mockVerifyRegResponse.mockResolvedValue({
@@ -225,6 +235,35 @@ describe('WebAuthnService', () => {
       );
     });
 
+    it('sets loginType to passkey when the first passkey is registered', async () => {
+      mockVerifyRegResponse.mockResolvedValue(verifiedRegistration);
+      const { service, profileDAO } = makeService({
+        authCache: {
+          getAndDeleteWebAuthnRegChallenge: jest.fn().mockResolvedValue('stored-challenge'),
+        } as any,
+      });
+
+      await service.verifyRegistration('user-123', mockRegResponse as any, 'MacBook Touch ID');
+
+      expect(profileDAO.updateById).toHaveBeenCalledWith('profile-1', {
+        'settings.loginType': 'passkey',
+      });
+    });
+
+    it('keeps the chosen loginType when adding another passkey', async () => {
+      mockVerifyRegResponse.mockResolvedValue(verifiedRegistration);
+      const { service, profileDAO } = makeService({
+        userDAO: { getUserPasskeys: jest.fn().mockResolvedValue([makePasskey()]) } as any,
+        authCache: {
+          getAndDeleteWebAuthnRegChallenge: jest.fn().mockResolvedValue('stored-challenge'),
+        } as any,
+      });
+
+      await service.verifyRegistration('user-123', mockRegResponse as any, 'iPhone');
+
+      expect(profileDAO.updateById).not.toHaveBeenCalled();
+    });
+
     it('throws BadRequestError if challenge expired', async () => {
       const { service } = makeService({
         authCache: {
@@ -254,61 +293,29 @@ describe('WebAuthnService', () => {
 
   // ── generateAuthenticationOptions ───────────────────────────────────────
 
-  describe('generateAuthenticationOptions', () => {
-    it('generates options with allowCredentials from stored passkeys', async () => {
-      const passkey = makePasskey();
-      const mockOptions = { challenge: 'auth-challenge', rpId: 'localhost' };
-      mockGenerateAuthOptions.mockResolvedValue(mockOptions);
+  describe('generateDiscoverableAuthOptions', () => {
+    it('keys the challenge by a random session ID, not by email', async () => {
+      mockGenerateAuthOptions.mockResolvedValue({ challenge: 'auth-challenge', rpId: 'localhost' });
+      const { service, authCache } = makeService();
 
-      const { service, authCache } = makeService({
-        userDAO: {
-          getActiveUserByEmail: jest.fn().mockResolvedValue(makeUser()),
-          getUserPasskeys: jest.fn().mockResolvedValue([passkey]),
-        } as any,
-      });
+      const first = await service.generateDiscoverableAuthOptions();
+      const second = await service.generateDiscoverableAuthOptions();
 
-      const result = await service.generateAuthenticationOptions('test@example.com');
-
-      expect(result).toEqual(mockOptions);
+      expect(first.sessionId).toMatch(/^[0-9a-f]{64}$/);
+      expect(second.sessionId).not.toBe(first.sessionId);
       expect(authCache.saveWebAuthnAuthChallenge).toHaveBeenCalledWith(
-        'test@example.com',
+        first.sessionId,
         'auth-challenge'
       );
       expect(mockGenerateAuthOptions).toHaveBeenCalledWith(
-        expect.objectContaining({
-          rpID: 'localhost',
-          allowCredentials: [expect.objectContaining({ id: 'cred-abc-123' })],
-        })
-      );
-    });
-
-    it('throws NotFoundError if user not found', async () => {
-      const { service } = makeService({
-        userDAO: { getActiveUserByEmail: jest.fn().mockResolvedValue(null) } as any,
-      });
-
-      await expect(service.generateAuthenticationOptions('nobody@example.com')).rejects.toThrow(
-        NotFoundError
-      );
-    });
-
-    it('throws BadRequestError if user has no passkeys', async () => {
-      const { service } = makeService({
-        userDAO: {
-          getActiveUserByEmail: jest.fn().mockResolvedValue(makeUser()),
-          getUserPasskeys: jest.fn().mockResolvedValue([]),
-        } as any,
-      });
-
-      await expect(service.generateAuthenticationOptions('test@example.com')).rejects.toThrow(
-        BadRequestError
+        expect.not.objectContaining({ allowCredentials: expect.anything() })
       );
     });
   });
 
-  // ── verifyAuthentication ────────────────────────────────────────────────
+  // ── verifyDiscoverableAuthentication ────────────────────────────────────────────────
 
-  describe('verifyAuthentication', () => {
+  describe('verifyDiscoverableAuthentication', () => {
     const mockAuthResponse = {
       id: 'cred-abc-123',
       response: {},
@@ -335,8 +342,8 @@ describe('WebAuthnService', () => {
         } as any,
       });
 
-      const result = await service.verifyAuthentication(
-        'test@example.com',
+      const result = await service.verifyDiscoverableAuthentication(
+        'session-1',
         mockAuthResponse as any
       );
 
@@ -352,7 +359,7 @@ describe('WebAuthnService', () => {
       });
 
       await expect(
-        service.verifyAuthentication('test@example.com', mockAuthResponse as any)
+        service.verifyDiscoverableAuthentication('session-1', mockAuthResponse as any)
       ).rejects.toThrow(BadRequestError);
     });
 
@@ -367,7 +374,7 @@ describe('WebAuthnService', () => {
       });
 
       await expect(
-        service.verifyAuthentication('test@example.com', mockAuthResponse as any)
+        service.verifyDiscoverableAuthentication('session-1', mockAuthResponse as any)
       ).rejects.toThrow(UnauthorizedError);
     });
 
@@ -387,7 +394,7 @@ describe('WebAuthnService', () => {
       });
 
       await expect(
-        service.verifyAuthentication('test@example.com', mockAuthResponse as any)
+        service.verifyDiscoverableAuthentication('session-1', mockAuthResponse as any)
       ).rejects.toThrow(UnauthorizedError);
     });
   });

@@ -4,6 +4,7 @@ import { StandardSuccessSchema, StandardErrorSchema, openApiRegistry } from './r
 import {
   MaintenanceRequestSummarySchema,
   MaintenanceRequestDetailSchema,
+  PropertyComplianceSchema,
   InvitationSummarySchema,
   InspectionSummarySchema,
   InspectionDetailSchema,
@@ -129,6 +130,26 @@ const err422 = {
   },
 } as const;
 
+const err409 = {
+  409: {
+    description: 'Conflict',
+    content: { 'application/json': { schema: StandardErrorSchema } },
+  },
+} as const;
+
+const EmailChangeStatusSchema = z
+  .object({
+    uid: z.string(),
+    email: z.string().email(),
+    pendingEmail: z.string().email().nullable(),
+    expiresAt: z.string().datetime().nullable(),
+  })
+  .openapi('EmailChangeStatus');
+
+const EmailChangeRequestSchema = z
+  .object({ newEmail: z.string().email() })
+  .openapi('EmailChangeRequest');
+
 const paginationQuery = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),
@@ -250,6 +271,16 @@ openApiRegistry.registerPath({
     },
   },
   responses: { ...ok200, ...err400, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'patch',
+  path: '/auth/email_change/confirm',
+  summary: 'Confirm a login email change with the emailed token (signs out every session)',
+  tags: ['Auth'],
+  security: [],
+  request: { query: z.object({ t: z.string().length(64) }) },
+  responses: { ...ok200, ...err400, ...err409, ...err422 },
 });
 
 openApiRegistry.registerPath({
@@ -617,6 +648,40 @@ openApiRegistry.registerPath({
   responses: { ...ok200, ...err401 },
 });
 
+const PropertyComplianceDataSchema = z.object({ compliance: PropertyComplianceSchema });
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/properties/{cuid}/compliance',
+  summary: 'Get jurisdiction compliance for a province (no saved property needed)',
+  description:
+    'Rent-increase guideline, notice rules and government forms for a free-text state/province. Missing or unsupported provinces return `isSupported: false`.',
+  tags: ['Properties'],
+  request: {
+    params: cuidParams,
+    query: z.object({ state: z.string().optional().openapi({ example: 'ON' }) }),
+  },
+  responses: {
+    ...successWith(PropertyComplianceDataSchema, 'PropertyComplianceByState'),
+    ...err401,
+    ...err403,
+  },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/properties/{cuid}/{pid}/compliance',
+  summary: "Get jurisdiction compliance for a property's province",
+  tags: ['Properties'],
+  request: { params: z.object({ cuid: z.string(), pid: z.string() }) },
+  responses: {
+    ...successWith(PropertyComplianceDataSchema, 'PropertyCompliance'),
+    ...err401,
+    ...err403,
+    ...err404,
+  },
+});
+
 openApiRegistry.registerPath({
   method: 'post',
   path: '/properties/{cuid}/{pid}/staff',
@@ -902,10 +967,11 @@ openApiRegistry.registerPath({
 openApiRegistry.registerPath({
   method: 'post',
   path: '/leases/{cuid}/{luid}/activate',
-  summary: 'Activate a lease',
+  summary:
+    'Manually activate a lease (multipart/form-data: signedDocument PDF, signedDate, moveInDate?, notes?, signedBy?)',
   tags: ['Leases'],
   request: { params: z.object({ cuid: z.string(), luid: z.string() }) },
-  responses: { ...ok200, ...err401, ...err400 },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
 });
 
 openApiRegistry.registerPath({
@@ -1302,10 +1368,23 @@ openApiRegistry.registerPath({
 openApiRegistry.registerPath({
   method: 'patch',
   path: '/payments/{cuid}/payout-account/schedule',
-  summary: 'Update payout schedule',
+  summary: 'Update weekly payout day',
+  description:
+    'Payouts are weekly only (daily and monthly are not offered); body sets the weekday.',
   tags: ['Payments'],
   request: { params: cuidParams },
   responses: { ...ok200, ...err401, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/payments/{cuid}/payout-account/instant-payout',
+  summary: 'Request an instant payout',
+  description:
+    'Pays out the whole instant-eligible balance. The platform fee is taken by Stripe; requires an Idempotency-Key header.',
+  tags: ['Payments'],
+  request: { params: cuidParams },
+  responses: { ...ok200, ...err400, ...err401, ...err403 },
 });
 
 openApiRegistry.registerPath({
@@ -1544,6 +1623,37 @@ openApiRegistry.registerPath({
   tags: ['Users'],
   request: { params: z.object({ cuid: z.string(), uid: z.string() }) },
   responses: { ...ok200, ...err401, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/users/{cuid}/users/{uid}/email-change',
+  summary:
+    'Request a login email change for yourself or a tenant (verified via the new address); ' +
+    'posting the address already pending re-sends the link',
+  tags: ['Users'],
+  request: {
+    params: z.object({ cuid: z.string(), uid: z.string() }),
+    body: { content: { 'application/json': { schema: EmailChangeRequestSchema } } },
+  },
+  responses: {
+    ...successWith(EmailChangeStatusSchema, 'EmailChangeStatus'),
+    ...err400,
+    ...err401,
+    ...err403,
+    ...err404,
+    ...err409,
+    ...err422,
+  },
+});
+
+openApiRegistry.registerPath({
+  method: 'delete',
+  path: '/users/{cuid}/users/{uid}/email-change',
+  summary: 'Cancel a pending login email change',
+  tags: ['Users'],
+  request: { params: z.object({ cuid: z.string(), uid: z.string() }) },
+  responses: { ...ok200, ...err400, ...err401, ...err403, ...err404 },
 });
 
 openApiRegistry.registerPath({
@@ -2126,6 +2236,19 @@ openApiRegistry.registerPath({
 });
 
 // ════════════════════════════════════════════════════════════════════
+// SEARCH
+// ════════════════════════════════════════════════════════════════════
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/search/{cuid}',
+  summary: 'Search properties, tenants, leases and service requests (max 5 per type)',
+  tags: ['Search'],
+  request: { params: cuidParams, query: z.object({ q: z.string().min(2).max(100) }) },
+  responses: { ...ok200, ...err401, ...err422 },
+});
+
+// ════════════════════════════════════════════════════════════════════
 // INSPECTIONS
 // ════════════════════════════════════════════════════════════════════
 
@@ -2539,6 +2662,15 @@ openApiRegistry.registerPath({
   tags: ['GuestPasses'],
   request: { params: cuidParams, query: paginationQuery },
   responses: { ...ok200, ...err401 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/guest-passes/{cuid}/properties',
+  summary: 'List properties the caller can check visitors in at',
+  tags: ['GuestPasses'],
+  request: { params: cuidParams },
+  responses: { ...ok200, ...err401, ...err403 },
 });
 
 openApiRegistry.registerPath({

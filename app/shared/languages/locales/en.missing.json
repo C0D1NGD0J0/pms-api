@@ -42,13 +42,11 @@
       "chargePaid": {
         "title": "Maintenance Charge Paid",
         "message": "Tenant has paid the maintenance charge for request {{mruid}}"
+      },
+      "fundsAvailable": {
+        "title": "notifications.maintenance.fundsAvailable.title",
+        "message": "notifications.maintenance.fundsAvailable.message"
       }
-    }
-  },
-  "notification": {
-    "success": {
-      "all_marked_as_read": "notification.success.all_marked_as_read",
-      "marked_as_read": "notification.success.marked_as_read"
     }
   },
   "tenant": {
@@ -64,14 +62,6 @@
   "auth": {
     "success": {
       "otpSent": "auth.success.otpSent"
-    },
-    "errors": {
-      "forbidden": "auth.errors.forbidden"
-    }
-  },
-  "profile": {
-    "success": {
-      "employeeInfoUpdated": "profile.success.employeeInfoUpdated"
     }
   }
 }

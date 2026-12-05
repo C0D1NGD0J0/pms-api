@@ -1,7 +1,7 @@
 import { Document, Types } from 'mongoose';
 
-import { IInvoice } from './invoice.interface';
 import { MediaDocumentStatus } from './property.interface';
+import { IInvoiceAttachment, IInvoice } from './invoice.interface';
 
 export enum MaintenanceCategory {
   PEST_CONTROL = 'pest_control',
@@ -55,13 +55,6 @@ export enum InvoiceStatus {
 }
 
 export interface IMaintenanceRequest {
-  pendingMaintenanceStatus?: {
-    propertyId: Types.ObjectId;
-    unitId?: Types.ObjectId;
-    requestedBy: Types.ObjectId;
-    requestedAt: Date;
-    displayName: string;
-  };
   availabilityInfo?: {
     preferredDate?: Date; // specific dates tenant prefers
     options: AvailabilityWindow[]; // when tenant is available
@@ -80,6 +73,7 @@ export interface IMaintenanceRequest {
   propertyUnitId?: Types.ObjectId | string;
   priority: MaintenanceRequestPriority;
   assignedBy?: Types.ObjectId | string; // User who assigned the request
+  createdBy?: Types.ObjectId | string; // User who filed the request (absent on older records)
   managedBy?: Types.ObjectId | string;
   propertyId: Types.ObjectId | string;
   tenantId?: Types.ObjectId | string; // User with role=tenant
@@ -119,7 +113,6 @@ export interface ICreateMaintenanceRequest {
   };
   priority?: MaintenanceRequestPriority;
   media: MaintenanceRequestMedia[];
-  setMaintenanceStatus?: boolean; // Take property/unit offline for maintenance
   category: MaintenanceCategory;
   locationDescription?: string;
   permissionToEnter: boolean;
@@ -136,13 +129,14 @@ export interface IMaintenanceFilters {
   status?: MaintenanceRequestStatus | MaintenanceRequestStatus[];
   priority?: MaintenanceRequestPriority;
   category?: MaintenanceCategory;
-  assignedTechnicianSub?: string; // MongoDB _id of technician; filters by assignedTechnician.userId
+  assignedTechnicianUid?: string; // user UID of the assigned technician
   managedByUid?: string; // user resource UID of the staff member managing the property
   isBillable?: boolean;
   vendorUid?: string; // user resource UID of vendor
   tenantUid?: string; // user resource UID of tenant
   dateFrom?: string;
   dateTo?: string;
+  search?: string; // matches title or mruid
   puid?: string; // property unit resource UID
   pid?: string; // property resource UID
 }
@@ -239,10 +233,23 @@ export interface IInvoiceWebhookPayload {
   cuid: string;
 }
 
-export interface IRespondToAssignmentPayload {
-  technician?: { name: string; phone?: string; email?: string; userId?: string }; // optional on accept
-  action: 'accept' | 'decline';
-  reason?: string; // required when action === 'decline'
+export interface ISubmitInvoicePayload {
+  attachment?: IInvoiceAttachment;
+  lineItems?: IInvoiceLineItem[];
+  externalInvoiceUrl?: string;
+  externalInvoiceId?: string;
+  source?: InvoiceSource;
+  description: string;
+  currency?: string;
+  amount: number;
+}
+
+export interface ITechnician {
+  userId?: Types.ObjectId | string; // internal ref — never serialized to clients
+  phone?: string;
+  email?: string;
+  name: string;
+  uid?: string; // public user UID; absent on documents written before the uid contract
 }
 
 export interface IVendorSuggestion {
@@ -254,6 +261,12 @@ export interface IVendorSuggestion {
   vuid: string;
 }
 
+export interface IRespondToAssignmentPayload {
+  technician?: { name: string; phone?: string; email?: string; uid?: string }; // optional on accept
+  action: 'accept' | 'decline';
+  reason?: string; // required when action === 'decline'
+}
+
 export interface MaintenanceRequestMedia {
   status: MediaDocumentStatus;
   uploadedBy: Types.ObjectId;
@@ -263,16 +276,6 @@ export interface MaintenanceRequestMedia {
   uploadedAt: Date;
   key?: string;
   url: string;
-}
-
-export interface ISubmitInvoicePayload {
-  lineItems?: IInvoiceLineItem[];
-  externalInvoiceUrl?: string;
-  externalInvoiceId?: string;
-  source?: InvoiceSource;
-  description: string;
-  currency?: string;
-  amount: number;
 }
 
 export interface IMaintenanceRequestDocument extends IMaintenanceRequest, Document {
@@ -323,13 +326,6 @@ export interface IAssignVendorPayload {
   scheduledDate?: string;
   estimatedCost?: number;
   vuid: string; // vendor resource UID
-}
-
-export interface ITechnician {
-  userId?: Types.ObjectId | string;
-  phone?: string;
-  email?: string;
-  name: string;
 }
 
 export interface IReviewWorkOrderPayload {

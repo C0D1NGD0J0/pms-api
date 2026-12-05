@@ -1,17 +1,24 @@
 import dayjs from 'dayjs';
 import crypto from 'crypto';
 import Logger from 'bunyan';
+import bcrypt from 'bcryptjs';
 import { Lease } from '@models/index';
-import { UnauthorizedError, NotFoundError } from '@shared/customErrors';
+import { t } from '@shared/languages';
 import { type QueryFilter, PipelineStage, Types, Model } from 'mongoose';
 import { hashGenerator, createLogger, escapeRegExp } from '@utils/index';
 import { IPasskeyCredential, IUserDocument } from '@interfaces/user.interface';
 import { ListResultWithPagination, IInvitationDocument } from '@interfaces/index';
+import { UnauthorizedError, ConflictError, NotFoundError } from '@shared/customErrors';
 import { resolveHighestRole, IUserRoleType, ROLES } from '@shared/constants/roles.constants';
 
 import { BaseDAO } from './baseDAO';
 import { IFindOptions, dynamic } from './interfaces/baseDAO.interface';
 import { IUserFilterOptions, IUserDAO } from './interfaces/userDAO.interface';
+
+// Hashed once, with the same cost as real passwords (user.model.ts genSalt(10))
+let timingSafeDummyHash: Promise<string> | null = null;
+const getTimingSafeDummyHash = () =>
+  (timingSafeDummyHash ??= bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10));
 
 export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
   protected logger: Logger;
@@ -33,9 +40,36 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       passwordResetToken: 0,
       activationTokenExpiresAt: 0,
       passwordResetTokenExpiresAt: 0,
+      emailChangeToken: 0,
+      emailChangeTokenExpiresAt: 0,
       'profile.__v': 0,
     },
   };
+
+  // Names and phone numbers live on the profile, so this stage must run after PROFILE_LOOKUP_STAGES
+  private static buildNameEmailSearchStage(search: string): PipelineStage.Match {
+    const escapedSearch = escapeRegExp(search.trim());
+    const searchRegex = new RegExp(escapedSearch, 'i');
+    const fullNameExpr = {
+      $concat: [
+        { $ifNull: ['$profile.personalInfo.firstName', ''] },
+        ' ',
+        { $ifNull: ['$profile.personalInfo.lastName', ''] },
+      ],
+    };
+    return {
+      $match: {
+        $or: [
+          { $expr: { $regexMatch: { input: fullNameExpr, regex: escapedSearch, options: 'i' } } },
+          { email: { $regex: searchRegex } },
+          { 'profile.personalInfo.firstName': { $regex: searchRegex } },
+          { 'profile.personalInfo.lastName': { $regex: searchRegex } },
+          { 'profile.personalInfo.displayName': { $regex: searchRegex } },
+          { 'profile.personalInfo.phoneNumber': { $regex: searchRegex } },
+        ],
+      },
+    };
+  }
 
   private async paginateAggregation(
     pipeline: PipelineStage[],
@@ -119,7 +153,11 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
   async verifyCredentials(email: string, password: string): Promise<IUserDocument | null> {
     try {
       const user = await this.getActiveUserByEmail(email, { select: '+password' });
-      if (!user) return null;
+      if (!user) {
+        // Same bcrypt cost as a real account, so response time doesn't reveal unknown emails
+        await bcrypt.compare(password, await getTimingSafeDummyHash());
+        return null;
+      }
 
       const isValid = await user.validatePassword(password);
       return isValid ? user : null;
@@ -302,17 +340,11 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
         query['cuids.roles'] = Array.isArray(role) ? { $in: role } : role;
       }
 
-      if (search && search.trim()) {
-        const searchRegex = new RegExp(escapeRegExp(search.trim()), 'i');
-        query.$or = [
-          { firstName: { $regex: searchRegex } },
-          { lastName: { $regex: searchRegex } },
-          { email: { $regex: searchRegex } },
-          { phoneNumber: { $regex: searchRegex } },
-        ];
-      }
-
       const pipeline: PipelineStage[] = [{ $match: query }, ...UserDAO.PROFILE_LOOKUP_STAGES];
+
+      if (search && search.trim()) {
+        pipeline.push(UserDAO.buildNameEmailSearchStage(search));
+      }
 
       if (department) {
         pipeline.push({
@@ -360,16 +392,6 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       ];
 
       return await this.aggregate(pipeline);
-    } catch (error) {
-      this.logger.error(error.message || error);
-      throw this.throwErrorHandler(error);
-    }
-  }
-
-  async isEmailUnique(email: string): Promise<boolean> {
-    try {
-      const user = await this.getActiveUserByEmail(email);
-      return !user;
     } catch (error) {
       this.logger.error(error.message || error);
       throw this.throwErrorHandler(error);
@@ -489,6 +511,96 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
 
       return user;
     } catch (error) {
+      this.logger.error(error.message || error);
+      throw this.throwErrorHandler(error);
+    }
+  }
+
+  /** Checks both login emails and emails reserved by an in-flight email change. */
+  async isEmailTaken(email: string, excludeUserId?: string): Promise<boolean> {
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+      const filter: QueryFilter<IUserDocument> = {
+        $or: [{ email: normalizedEmail }, { pendingEmail: normalizedEmail }],
+      };
+      if (excludeUserId) {
+        filter._id = { $ne: new Types.ObjectId(excludeUserId) };
+      }
+      return !!(await this.findFirst(filter, { select: '_id' }));
+    } catch (error) {
+      this.logger.error(error.message || error);
+      throw this.throwErrorHandler(error);
+    }
+  }
+
+  async setPendingEmail(
+    userId: string,
+    pendingChange: { pendingEmail: string; tokenHash: string; expiresAt: Date; requestedBy: string }
+  ): Promise<IUserDocument | null> {
+    try {
+      return await this.updateById(userId, {
+        $set: {
+          pendingEmail: pendingChange.pendingEmail,
+          emailChangeToken: pendingChange.tokenHash,
+          emailChangeTokenExpiresAt: pendingChange.expiresAt,
+          emailChangeRequestedBy: pendingChange.requestedBy,
+        },
+      });
+    } catch (error) {
+      this.logger.error(error.message || error);
+      throw this.throwErrorHandler(error);
+    }
+  }
+
+  async clearPendingEmail(userId: string): Promise<IUserDocument | null> {
+    try {
+      return await this.updateById(userId, {
+        $unset: {
+          pendingEmail: 1,
+          emailChangeToken: 1,
+          emailChangeTokenExpiresAt: 1,
+          emailChangeRequestedBy: 1,
+        },
+      });
+    } catch (error) {
+      this.logger.error(error.message || error);
+      throw this.throwErrorHandler(error);
+    }
+  }
+
+  /**
+   * Swaps the login email for the pending one in a single atomic write, so a token can only be
+   * redeemed once. Returns the user as it was before the swap (email = previous address).
+   * A unique-index clash on `email` (someone else took the address meanwhile) becomes a 409.
+   */
+  async confirmPendingEmail(tokenHash: string): Promise<IUserDocument | null> {
+    try {
+      const swapEmailPipeline = [
+        { $set: { email: '$pendingEmail' } },
+        {
+          $unset: [
+            'pendingEmail',
+            'emailChangeToken',
+            'emailChangeTokenExpiresAt',
+            'emailChangeRequestedBy',
+          ],
+        },
+      ];
+      return await this.update(
+        {
+          emailChangeToken: tokenHash,
+          emailChangeTokenExpiresAt: { $gt: new Date() },
+          pendingEmail: { $exists: true, $nin: [null, ''] },
+          deletedAt: null,
+        },
+        swapEmailPipeline as any,
+        { returnDocument: 'before', updatePipeline: true, runValidators: false }
+      );
+    } catch (error) {
+      const mongoCode = error?.code ?? error?.originalError?.code;
+      if (mongoCode === 11000) {
+        throw new ConflictError({ message: t('user.emailChange.emailTaken') });
+      }
       this.logger.error(error.message || error);
       throw this.throwErrorHandler(error);
     }
@@ -634,75 +746,38 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
   }
 
   /**
-   * Create a new user with default password for bulk user creation
+   * Team members connected to this client under the vendor organisation `vuid`.
+   * Pass `primaryAccountHolderUserId` to include the organisation's primary account holder too.
    */
-  async createBulkUserWithDefaults(
-    client: { cuid: string; clientDisplayName?: string; id: string },
-    userData: {
-      email: string;
-      firstName: string;
-      lastName: string;
-      phoneNumber?: string;
-      role: IUserRoleType;
-      defaultPassword: string;
-    },
-    linkedVendorUid?: string,
-    session?: any
-  ): Promise<IUserDocument> {
-    try {
-      const userId = new Types.ObjectId();
-
-      const cuidEntry: any = {
-        cuid: client.cuid,
-        isConnected: true,
-        roles: [userData.role],
-        primaryRole: userData.role,
-        clientDisplayName: client.clientDisplayName || '',
-        linkedVendorUid: userData.role === ROLES.VENDOR && linkedVendorUid ? linkedVendorUid : null,
-        requiresOnboarding: true,
-      };
-
-      const user = await this.insert(
-        {
-          _id: userId,
-          isActive: true,
-          cuids: [cuidEntry],
-          uid: hashGenerator({}),
-          activecuid: client.cuid,
-          password: userData.defaultPassword,
-          email: userData.email.toLowerCase(),
-        },
-        session
-      );
-
-      return user;
-    } catch (error) {
-      this.logger.error('Error creating bulk user:', error);
-      throw this.throwErrorHandler(error);
-    }
-  }
-
   async getLinkedVendorUsers(
-    vendorUid: string,
+    vuid: string,
     cuid: string,
-    opts?: IFindOptions
+    opts?: IFindOptions,
+    primaryAccountHolderUserId?: string | Types.ObjectId
   ): Promise<ListResultWithPagination<IUserDocument[]>> {
     try {
-      // Include both team members (linkedVendorUid set) and the primary account
-      // holder (linkedVendorUid is null, primaryRole is 'vendor')
+      // $elemMatch keeps the cuid, connection and vendor link on the same cuids entry
+      const teamMemberFilter: QueryFilter<IUserDocument> = {
+        cuids: { $elemMatch: { cuid, isConnected: true, linkedVendorUid: vuid } },
+      };
       const query: QueryFilter<IUserDocument> = {
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
         deletedAt: null,
-        $or: [
-          { 'cuids.linkedVendorUid': vendorUid },
-          { 'cuids.linkedVendorUid': null, 'cuids.primaryRole': 'vendor' },
-        ],
+        ...(primaryAccountHolderUserId
+          ? {
+              $or: [
+                teamMemberFilter,
+                {
+                  _id: new Types.ObjectId(primaryAccountHolderUserId.toString()),
+                  cuids: { $elemMatch: { cuid, isConnected: true } },
+                },
+              ],
+            }
+          : teamMemberFilter),
       };
 
       return await this.list(query, opts);
     } catch (error) {
-      this.logger.error(`Error getting linked vendor users for vendor ${vendorUid}:`, error);
+      this.logger.error(`Error getting linked vendor users for vendor ${vuid}:`, error);
       throw this.throwErrorHandler(error);
     }
   }
@@ -853,17 +928,11 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
         deletedAt: null,
       };
 
-      if (filters?.search && filters.search.trim()) {
-        const searchRegex = new RegExp(escapeRegExp(filters.search.trim()), 'i');
-        tenantMatch.$or = [
-          { firstName: { $regex: searchRegex } },
-          { lastName: { $regex: searchRegex } },
-          { email: { $regex: searchRegex } },
-          { phoneNumber: { $regex: searchRegex } },
-        ];
-      }
-
       const pipeline: PipelineStage[] = [{ $match: tenantMatch }, ...UserDAO.PROFILE_LOOKUP_STAGES];
+
+      if (filters?.search && filters.search.trim()) {
+        pipeline.push(UserDAO.buildNameEmailSearchStage(filters.search));
+      }
 
       if (filters) {
         const matchConditions: any = {};
@@ -1115,6 +1184,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       }
 
       const stats: any = result[0];
+      stats.averageRent = Math.round(stats.averageRent ?? 0); // whole cents
 
       // Process property distribution — array of property ObjectIds (null entries filtered out)
       const propertyMap = new Map<string, number>();
@@ -1166,6 +1236,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
             _id: 1,
             uid: 1,
             email: 1,
+            pendingEmail: 1,
             isActive: 1,
             createdAt: 1,
             profileId: '$profile._id',
@@ -1396,21 +1467,12 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
     return (user?.passkeys as IPasskeyCredential[]) || [];
   }
 
-  async hasPasskeys(email: string): Promise<boolean> {
-    const count = await this.countDocuments({
-      email,
-      deletedAt: null,
-      isActive: true,
-      'passkeys.0': { $exists: true },
-    } as QueryFilter<IUserDocument>);
-    return count > 0;
-  }
-
   async findByPasskeyCredentialId(credentialId: string): Promise<IUserDocument | null> {
     return this.findFirst(
       {
         'passkeys.credentialId': credentialId,
         deletedAt: null,
+        isActive: true,
       } as QueryFilter<IUserDocument>,
       { select: '+passkeys' }
     );

@@ -3,10 +3,11 @@ set -e
 
 echo "Running pre-push checks..."
 
-# Security audit
+# Security audit — blocks high/critical production advisories; reviewed exceptions live in
+# .audit-allowlist.json (each with a reason and a reviewBy date)
 echo "🔒 Running security audit..."
-npm audit --audit-level=critical --omit=dev || {
-  echo "❌ Critical vulnerabilities found in production dependencies. Run 'npm audit' for details."
+node .husky/audit-prod.js || {
+  echo "❌ Fix them, or (if there's no exploit path) add a reviewed entry to .audit-allowlist.json."
   exit 1
 }
 
@@ -24,9 +25,9 @@ npm run lint || {
   exit 1
 }
 
-# TypeScript type check
+# TypeScript type check (tsconfig.json includes tests/ — jest transpiles them without type-checking)
 echo "🔎 Running TypeScript check..."
-npx tsc --noEmit -p tsconfig.build.json || {
+npx tsc --noEmit -p tsconfig.json || {
   echo "❌ TypeScript errors found. Please fix type errors before pushing."
   exit 1
 }

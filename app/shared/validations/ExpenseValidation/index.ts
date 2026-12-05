@@ -1,19 +1,20 @@
 import { z } from 'zod';
 import { ExpensePaymentMethod, ExpenseCategory } from '@interfaces/expense.interface';
 
+import { typeErrors } from '../zodConfig';
+import { shortUidString } from '../UtilsValidation';
+
 const categories = Object.values(ExpenseCategory) as [string, ...string[]];
 const paymentMethods = Object.values(ExpensePaymentMethod) as [string, ...string[]];
-const objectIdRegex = /^[a-fA-F0-9]{24}$/;
-const objectId = z.string().regex(objectIdRegex, 'Must be a valid ID');
 
 export const ExpenseValidations = {
   createExpense: z.object({
-    propertyId: objectId.describe('Property ID is required'),
-    unitId: objectId.optional(),
+    pid: shortUidString.describe('Property is required'),
+    puid: shortUidString.optional(),
     amount: z.number().int().min(1, 'Amount must be at least 1 cent'),
     currency: z.string().length(3).toUpperCase().optional(),
     category: z.enum(categories, { message: `Category must be one of: ${categories.join(', ')}` }),
-    date: z.coerce.date({ invalid_type_error: 'Date must be a valid date' }),
+    date: z.coerce.date({ error: typeErrors({ invalidType: 'Date must be a valid date' }) }),
     description: z.string().min(1).max(500),
     vendor: z.string().max(200).optional(),
     paymentMethod: z.enum(paymentMethods, {
@@ -28,12 +29,14 @@ export const ExpenseValidations = {
   }),
 
   updateExpense: z.object({
-    propertyId: objectId.optional(),
-    unitId: objectId.optional(),
+    pid: shortUidString.optional(),
+    puid: shortUidString.optional(),
     amount: z.number().int().min(1).optional(),
     currency: z.string().length(3).toUpperCase().optional(),
     category: z.enum(categories).optional(),
-    date: z.coerce.date({ invalid_type_error: 'Date must be a valid date' }).optional(),
+    date: z.coerce
+      .date({ error: typeErrors({ invalidType: 'Date must be a valid date' }) })
+      .optional(),
     description: z.string().min(1).max(500).optional(),
     vendor: z.string().max(200).optional(),
     paymentMethod: z.enum(paymentMethods).optional(),
@@ -46,8 +49,8 @@ export const ExpenseValidations = {
   }),
 
   listExpensesQuery: z.object({
-    propertyId: objectId.optional(),
-    unitId: objectId.optional(),
+    pid: shortUidString.optional(),
+    puid: shortUidString.optional(),
     category: z.enum(categories).optional(),
     from: z.string().optional(),
     to: z.string().optional(),

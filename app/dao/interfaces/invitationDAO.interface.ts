@@ -4,6 +4,7 @@ import {
   IInvitationListQuery,
   IInvitationDocument,
   IInvitationStats,
+  InvitationStatus,
   IInvitationData,
 } from '@interfaces/invitation.interface';
 
@@ -14,7 +15,7 @@ export interface IInvitationDAO extends IBaseDAO<IInvitationDocument> {
     invitationId: string,
     clientId: string,
     status: 'pending' | 'accepted' | 'expired' | 'revoked' | 'sent',
-    session?: ClientSession
+    fromStatuses?: InvitationStatus[]
   ): Promise<IInvitationDocument | null>;
 
   revokeInvitation(
@@ -58,9 +59,10 @@ export interface IInvitationDAO extends IBaseDAO<IInvitationDocument> {
 
   getInvitationsByEmail(clientId: string, email: string): Promise<IInvitationDocument[]>;
 
-  findByIuid(iuid: string, clientId: string): Promise<IInvitationDocument | null>;
+  /** Scoped to the client so a token only resolves on its own client's routes. */
+  findByToken(token: string, clientId?: string): Promise<IInvitationDocument | null>;
 
-  findByToken(token: string): Promise<IInvitationDocument | null>;
+  findByIuid(iuid: string, clientId: string): Promise<IInvitationDocument | null>;
 
   getInvitationStats(clientId: string): Promise<IInvitationStats>;
 

@@ -3,6 +3,7 @@ import { Document, Types } from 'mongoose';
 import { IClientInfo } from './client.interface';
 import { IUserRole } from '../shared/constants/roles.constants';
 import { IPaginationQuery, CURRENCIES } from './utils.interface';
+import { IPropertyCompliance } from '../services/jurisdiction/jurisdiction.types';
 
 export enum PropertyApprovalStatusEnum {
   APPROVED = 'approved',
@@ -125,6 +126,36 @@ export interface PropertyTypeRule {
   minUnits: number;
 }
 
+export interface CsvJobData {
+  // User-confirmed header → field key mapping from the frontend's mapping step.
+  columnMapping?: Record<string, string>;
+  /** The uploaded CSV's bytes; the worker writes them to a temp csvFilePath. */
+  csvContentBase64?: string;
+  clientInfo: IClientInfo;
+  /** Importer may approve properties (admin/manager), so imported properties start approved */
+  autoApprove?: boolean;
+  csvFilePath: string;
+  jobId?: string;
+  userId: string;
+}
+
+export interface IAssignableUser {
+  employeeInfo?: {
+    department?: string;
+    employeeId?: string;
+    jobTitle?: string;
+  };
+  role: IUserRole.ADMIN | IUserRole.STAFF | IUserRole.MANAGER;
+  department?: string;
+  // Public-facing name (emails/correspondence) — may be a business name
+  displayName: string;
+  // Personal "First Last" name — use this when picking a person to assign
+  fullName: string;
+  email: string;
+  uid: string;
+  id: string;
+}
+
 export type IPropertyWithUnitInfo = {
   unitInfo?: UnitInfo;
   hasLeaseHistory?: boolean;
@@ -139,6 +170,7 @@ export type IPropertyWithUnitInfo = {
   };
   paymentHistory?: any[];
   maintenanceHistory?: any[];
+  compliance?: IPropertyCompliance;
 } & Partial<{ property: IPropertyDocument }>;
 
 export interface IPropertyDocument extends IProperty, Document {
@@ -166,19 +198,6 @@ export interface IPropertyAuthorization {
   isActive: boolean; // Simple on/off switch
   expiresAt?: Date; // When authorization expires (optional)
   notes?: string; // Internal notes
-}
-
-export interface CsvJobData {
-  bulkCreateOptions?: {
-    passwordLength?: number;
-    sendNotifications?: boolean;
-  };
-  // User-confirmed header → field key mapping from the frontend's mapping step.
-  columnMapping?: Record<string, string>;
-  clientInfo: IClientInfo;
-  csvFilePath: string;
-  jobId?: string;
-  userId: string;
 }
 
 export interface FinancialDetails {
@@ -222,19 +241,6 @@ export interface IPropertyOwner {
   name?: string;
 }
 
-export interface IAssignableUser {
-  employeeInfo?: {
-    department?: string;
-    employeeId?: string;
-    jobTitle?: string;
-  };
-  role: IUserRole.ADMIN | IUserRole.STAFF | IUserRole.MANAGER;
-  department?: string;
-  displayName: string;
-  email: string;
-  id: string;
-}
-
 export interface PropertySpecifications {
   parkingSpaces?: number;
   garageSpaces?: number;
@@ -249,7 +255,7 @@ export interface PropertySpecifications {
 }
 
 export interface PropertyApprovalEntry {
-  action: 'created' | 'approved' | 'rejected' | 'updated' | 'submitted';
+  action: 'created' | 'approved' | 'rejected' | 'updated' | 'submitted' | 'overridden';
   rejectionReason?: string; // Only for rejected actions
   actor: Types.ObjectId;
   timestamp: Date;
@@ -268,6 +274,13 @@ export interface UnitInfo {
   totalUnits: number;
 }
 
+export type IPendingChanges = {
+  pendingMedia?: { documents: MediaDocumentItem[]; images: PropertyImageItem[] };
+  updatedAt: Date;
+  updatedBy: Types.ObjectId;
+  displayName: string;
+} & Partial<Omit<IProperty, 'cuid' | 'pid' | 'id' | '_id'>>;
+
 export interface CommunityAmenities {
   laundryFacility: boolean;
   securitySystem: boolean;
@@ -277,6 +290,18 @@ export interface CommunityAmenities {
   elevator: boolean;
   doorman: boolean;
   parking: boolean;
+}
+
+export interface AddressDetails {
+  streetNumber?: string;
+  fullAddress?: string;
+  unitNumber?: string;
+  latAndlon?: string;
+  postCode?: string;
+  country?: string;
+  street?: string;
+  state?: string;
+  city?: string;
 }
 
 export interface PropertyImageItem {
@@ -313,22 +338,11 @@ export interface IAssignableUsersFilter {
 }
 
 export interface IVerificationDetailEntry {
-  action: 'submitted' | 'verified' | 'rejected' | 'grace_granted';
+  action: 'submitted' | 'verified' | 'rejected' | 'grace_granted' | 'reset';
   rejectionReason?: string;
   actor: Types.ObjectId;
   timestamp: Date;
   notes?: string;
-}
-
-export interface AddressDetails {
-  streetNumber?: string;
-  fullAddress?: string;
-  latAndlon?: string;
-  postCode?: string;
-  country?: string;
-  street?: string;
-  state?: string;
-  city?: string;
 }
 
 export interface InteriorAmenities {
@@ -361,12 +375,6 @@ export interface IPropertyNote {
   html?: string;
   text: string;
 }
-
-export type IPendingChanges = {
-  updatedAt: Date;
-  updatedBy: Types.ObjectId;
-  displayName: string;
-} & Partial<Omit<IProperty, 'cuid' | 'pid' | 'id' | '_id'>>;
 
 export interface PropertyUtilities {
   electricity: boolean;

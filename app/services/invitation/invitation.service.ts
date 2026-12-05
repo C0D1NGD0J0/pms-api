@@ -7,22 +7,31 @@ import { QueueFactory } from '@services/queue';
 import { UserCache } from '@caching/user.cache';
 import { ProfileService } from '@services/profile';
 import { createLogger, JOB_NAME } from '@utils/index';
+import { SSEService } from '@services/sse/sse.service';
 import { MailType } from '@interfaces/utils.interface';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { InvitationQueue, EmailQueue } from '@queues/index';
 import { EventEmitterService } from '@services/eventEmitter';
+import { getUidsByUserId } from '@services/property/propertyHelpers';
+import { SHORT_UID_REGEX } from '@shared/validations/UtilsValidation';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { InvitationValidations } from '@shared/validations/InvitationValidation';
-import { ROLE_GROUPS, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import { PaymentGatewayService, VendorService, UserService } from '@services/index';
 import { EmailFailedPayload, EmailSentPayload, EventTypes } from '@interfaces/events.interface';
 import { PaymentProcessorDAO, InvitationDAO, ProfileDAO, ClientDAO, UserDAO } from '@dao/index';
+import { ROLE_VALIDATION, ROLE_GROUPS, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import {
   ISuccessReturnData,
   ExtractedMediaFile,
   IRequestContext,
 } from '@interfaces/utils.interface';
 import {
+  getInvitationImportFieldsResponse,
+  isKnownInvitationImportField,
+  InvitationCsvProcessor,
+} from '@services/csv';
+import {
+  ServiceUnavailableError,
   UnauthorizedError,
   BadRequestError,
   ForbiddenError,
@@ -40,6 +49,7 @@ import {
 } from '@interfaces/invitation.interface';
 
 interface IConstructor {
+  invitationCsvProcessor: InvitationCsvProcessor;
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
@@ -49,6 +59,7 @@ interface IConstructor {
   queueFactory: QueueFactory;
   userService: UserService;
   subscriptionService: any;
+  sseService: SSEService;
   profileDAO: ProfileDAO;
   clientDAO: ClientDAO;
   userCache: UserCache;
@@ -56,9 +67,13 @@ interface IConstructor {
   leaseDAO: any;
 }
 
+const RESENDABLE_INVITATION_STATUSES: string[] = ['draft', 'pending', 'sent'];
+
 export class InvitationService {
   private readonly log: Logger;
   private readonly invitationDAO: InvitationDAO;
+  private readonly sseService: SSEService;
+  private readonly invitationCsvProcessor: InvitationCsvProcessor;
   private readonly queueFactory: QueueFactory;
   private readonly userDAO: UserDAO;
   private readonly profileDAO: ProfileDAO;
@@ -75,6 +90,7 @@ export class InvitationService {
 
   constructor({
     invitationDAO,
+    invitationCsvProcessor,
     queueFactory,
     userDAO,
     profileDAO,
@@ -88,6 +104,7 @@ export class InvitationService {
     subscriptionService,
     paymentProcessorDAO,
     paymentGatewayService,
+    sseService,
   }: IConstructor) {
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -95,6 +112,7 @@ export class InvitationService {
     this.profileDAO = profileDAO;
     this.subscriptionService = subscriptionService;
     this.invitationDAO = invitationDAO;
+    this.invitationCsvProcessor = invitationCsvProcessor;
     this.emitterService = emitterService;
     this.profileService = profileService;
     this.vendorService = vendorService;
@@ -103,8 +121,8 @@ export class InvitationService {
     this.paymentGatewayService = paymentGatewayService;
     this.userCache = userCache;
     this.leaseDAO = leaseDAO;
+    this.sseService = sseService;
     this.log = createLogger('InvitationService');
-    this.setupEventListeners();
   }
 
   async sendInvitation(
@@ -114,148 +132,177 @@ export class InvitationService {
   ): Promise<ISuccessReturnData<ISendInvitationResult>> {
     try {
       const validatedData = InvitationValidations.sendInvitation.parse(invitationData);
-      await this.validateInviterPermissions(inviterUserId, cuid);
-
-      const client = await this.clientDAO.getClientByCuid(cuid);
-      if (!client) {
-        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
-      }
-
-      if (!client.isVerified && validatedData.role === ROLES.TENANT) {
-        const pendingTenantInvitations = await this.invitationDAO.countDocuments({
-          client: client._id,
-          role: IUserRole.TENANT,
-          status: 'pending',
-        });
-        if (pendingTenantInvitations >= 5) {
-          throw new BadRequestError({
-            message:
-              'Verify your account to invite more tenants. Unverified accounts are limited to 5 pending tenant invitations.',
-          });
-        }
-      }
-
-      const inviterUser = await this.userDAO.getUserById(inviterUserId);
-      if (!inviterUser) {
-        throw new UnauthorizedError({ message: t('common.errors.notFound', { resource: 'User' }) });
-      }
-
-      if (inviterUser.email.toLowerCase() === validatedData.inviteeEmail.toLowerCase()) {
-        throw new BadRequestError({
-          message: t('invitation.errors.cannotInviteYourself'),
-        });
-      }
-
-      const existingInvitation = await this.invitationDAO.findPendingInvitation(
-        validatedData.inviteeEmail,
-        client.id
-      );
-
-      if (existingInvitation) {
-        throw new ConflictError({
-          message: t('invitation.errors.pendingInvitationExists'),
-        });
-      }
-
-      const existingUser = await this.userDAO.getUserWithClientAccess(
-        validatedData.inviteeEmail,
-        client.cuid
-      );
-
-      if (existingUser) {
-        throw new ConflictError({
-          message: t('invitation.errors.userAlreadyHasAccess'),
-        });
-      }
-
-      // Check seat availability for employee roles
-      const EMPLOYEE_ROLES = ['super-admin', 'admin', 'manager', 'staff'];
-      if (EMPLOYEE_ROLES.includes(validatedData.role)) {
-        try {
-          const seatInfo = await this.subscriptionService.getAvailableSeats(cuid);
-
-          if (seatInfo.availableSeats <= 0) {
-            const canPurchase = seatInfo.canPurchaseMore;
-            const message = canPurchase
-              ? `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats (${seatInfo.includedSeats} included + ${seatInfo.additionalSeats} additional). You can purchase up to ${seatInfo.maxAdditionalSeats - seatInfo.additionalSeats} more seats.`
-              : `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats. Please upgrade your plan or archive users to free up seats.`;
-
-            throw new BadRequestError({ message });
-          }
-        } catch (error) {
-          if (error instanceof BadRequestError) {
-            throw error;
-          }
-          this.log.error({ error, cuid }, 'Error checking seat availability');
-          // Don't block invitation if seat check fails - let event handler handle it
-        }
-      }
-
-      const invitation = await this.invitationDAO.createInvitation(
-        validatedData as IInvitationData,
-        inviterUserId,
-        client.id
-      );
-
-      const isDraft = validatedData.status === 'draft';
-      let emailData: any = null;
-
-      if (!isDraft) {
-        const inviter = await this.userDAO.getUserById(inviterUserId, {
-          populate: 'profile',
-        });
-
-        emailData = {
-          to: validatedData.inviteeEmail,
-          subject: t('email.invitation.subject', {
-            companyName: client.displayName || client.companyProfile?.legalEntityName || 'Company',
-          }),
-          client: {
-            cuid: client.cuid,
-            id: client.id,
-          },
-          emailType: MailType.INVITATION,
-          data: {
-            role: validatedData.role,
-            expiresAt: invitation.expiresAt,
-            customMessage: validatedData.metadata?.inviteMessage || '',
-            inviterName: inviter?.profile?.fullname || inviter?.email || 'Team Member',
-            companyName: client.displayName || client.companyProfile?.legalEntityName || 'Company',
-            inviteeName: `${validatedData.personalInfo.firstName} ${validatedData.personalInfo.lastName}`,
-            invitationUrl: `${envVariables.FRONTEND.URL}/invite/${cuid}/?token=${invitation.invitationToken}`,
-          },
-        };
-
-        const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
-        emailQueue.addToEmailQueue(JOB_NAME.INVITATION_JOB, {
-          ...emailData,
-          invitationId: invitation._id.toString(),
-        } as any);
-
-        this.emitterService.emit(EventTypes.INVITATION_SENT, {
-          invitationId: invitation._id.toString(),
-          inviteeEmail: validatedData.inviteeEmail,
-          clientId: client.id,
-          role: validatedData.role,
-          cuid,
-        });
-      } else {
-        this.log.info(
-          `Draft invitation created for ${validatedData.inviteeEmail} for client ${cuid}`
-        );
-      }
-
-      return {
-        success: true,
-        data: { invitation, emailData },
-        message: isDraft
-          ? t('invitation.success.draftCreated', { email: validatedData.inviteeEmail })
-          : t('invitation.success.sent', { email: validatedData.inviteeEmail }),
-      };
+      return await this.dispatchInvitation(inviterUserId, cuid, validatedData as IInvitationData);
     } catch (error) {
       this.log.error('Error sending invitation:', error);
       throw error;
     }
+  }
+
+  /**
+   * Creates an invitation from already-validated data and, unless it's a draft,
+   * emails it. Shared by the single-invite endpoint and the CSV import worker so
+   * both apply the same permission, duplicate, seat and tenant-cap rules and the
+   * same bookkeeping (INVITATION_SENT for seat counting, client branding on the email).
+   */
+  async dispatchInvitation(
+    inviterUserId: string,
+    cuid: string,
+    validatedData: IInvitationData
+  ): Promise<ISuccessReturnData<ISendInvitationResult>> {
+    await this.validateInviterPermissions(inviterUserId, cuid, validatedData.role);
+
+    const client = await this.clientDAO.getClientByCuid(cuid);
+    if (!client) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
+    }
+
+    await this.assertLinkedVendorConnected(cuid, validatedData);
+    await this.assertSupervisorIsEmployee(cuid, validatedData);
+
+    if (!client.isVerified && validatedData.role === ROLES.TENANT) {
+      const pendingTenantInvitations = await this.invitationDAO.countDocuments({
+        client: client._id,
+        role: IUserRole.TENANT,
+        status: 'pending',
+      });
+      if (pendingTenantInvitations >= 5) {
+        throw new BadRequestError({ message: t('invitation.errors.unverifiedTenantLimit') });
+      }
+    }
+
+    const inviterUser = await this.userDAO.getUserById(inviterUserId);
+    if (!inviterUser) {
+      throw new UnauthorizedError({ message: t('common.errors.notFound', { resource: 'User' }) });
+    }
+
+    if (inviterUser.email.toLowerCase() === validatedData.inviteeEmail.toLowerCase()) {
+      throw new BadRequestError({
+        message: t('invitation.errors.cannotInviteYourself'),
+      });
+    }
+
+    const existingInvitation = await this.invitationDAO.findPendingInvitation(
+      validatedData.inviteeEmail,
+      client.id
+    );
+
+    if (existingInvitation) {
+      throw new ConflictError({
+        message: t('invitation.errors.pendingInvitationExists'),
+      });
+    }
+
+    const existingUser = await this.userDAO.getUserWithClientAccess(
+      validatedData.inviteeEmail,
+      client.cuid
+    );
+
+    if (existingUser) {
+      throw new ConflictError({
+        message: t('invitation.errors.userAlreadyHasAccess'),
+      });
+    }
+
+    // Check seat availability for employee roles
+    const EMPLOYEE_ROLES = ['super-admin', 'admin', 'manager', 'staff'];
+    if (EMPLOYEE_ROLES.includes(validatedData.role)) {
+      try {
+        const seatInfo = await this.subscriptionService.getAvailableSeats(cuid);
+
+        if (seatInfo.availableSeats <= 0) {
+          const canPurchase = seatInfo.canPurchaseMore;
+          const message = canPurchase
+            ? `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats (${seatInfo.includedSeats} included + ${seatInfo.additionalSeats} additional). You can purchase up to ${seatInfo.maxAdditionalSeats - seatInfo.additionalSeats} more seats.`
+            : `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats. Please upgrade your plan or archive users to free up seats.`;
+
+          throw new BadRequestError({ message });
+        }
+      } catch (error) {
+        if (error instanceof BadRequestError) {
+          throw error;
+        }
+        this.log.error({ error, cuid }, 'Error checking seat availability');
+        // Don't block invitation if seat check fails - let event handler handle it
+      }
+    }
+
+    const invitation = await this.invitationDAO.createInvitation(
+      validatedData,
+      inviterUserId,
+      client.id
+    );
+
+    const isDraft = validatedData.status === 'draft';
+    let emailData: any = null;
+
+    if (!isDraft) {
+      const inviter = await this.userDAO.getUserById(inviterUserId, {
+        populate: 'profile',
+      });
+
+      emailData = {
+        to: validatedData.inviteeEmail,
+        subject: t('email.invitation.subject', {
+          companyName: client.displayName || client.companyProfile?.legalEntityName || 'Company',
+        }),
+        client: {
+          cuid: client.cuid,
+          id: client.id,
+        },
+        emailType: MailType.INVITATION,
+        data: {
+          role: validatedData.role,
+          expiresAt: invitation.expiresAt,
+          customMessage: validatedData.metadata?.inviteMessage || '',
+          inviterName: inviter?.profile?.fullname || inviter?.email || 'Team Member',
+          companyName: client.displayName || client.companyProfile?.legalEntityName || 'Company',
+          inviteeName: `${validatedData.personalInfo.firstName} ${validatedData.personalInfo.lastName}`,
+          invitationUrl: `${envVariables.FRONTEND.URL}/invite/${cuid}/?token=${invitation.invitationToken}`,
+        },
+      };
+
+      const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
+      try {
+        await emailQueue.addToEmailQueue(JOB_NAME.INVITATION_JOB, {
+          ...emailData,
+          invitationId: invitation._id.toString(),
+        } as any);
+      } catch (error) {
+        // No email went out, so don't count it as sent (INVITATION_SENT uses a seat). Keep it
+        // as a draft the inviter can resend, and let the caller report it (a row error in CSV).
+        this.log.error(
+          { error, invitationId: invitation._id.toString(), cuid },
+          'Failed to queue invitation email; saved as draft'
+        );
+        await this.invitationDAO.updateById(invitation._id.toString(), {
+          $set: { status: 'draft' },
+        });
+        throw new ServiceUnavailableError({
+          message: t('invitation.errors.emailNotQueued', { email: validatedData.inviteeEmail }),
+        });
+      }
+
+      this.emitterService.emit(EventTypes.INVITATION_SENT, {
+        invitationId: invitation._id.toString(),
+        inviteeEmail: validatedData.inviteeEmail,
+        clientId: client.id,
+        role: validatedData.role,
+        cuid,
+      });
+    } else {
+      this.log.info(
+        `Draft invitation created for ${validatedData.inviteeEmail} for client ${cuid}`
+      );
+    }
+
+    return {
+      success: true,
+      data: { invitation, emailData },
+      message: isDraft
+        ? t('invitation.success.draftCreated', { email: validatedData.inviteeEmail })
+        : t('invitation.success.sent', { email: validatedData.inviteeEmail }),
+    };
   }
 
   async updateInvitation(
@@ -321,6 +368,9 @@ export class InvitationService {
         }
       }
 
+      await this.assertLinkedVendorConnected(cuid, invitationData);
+      await this.assertSupervisorIsEmployee(cuid, invitationData);
+
       const updatedInvitation = await this.invitationDAO.updateInvitation(
         iuid,
         client.id,
@@ -345,20 +395,80 @@ export class InvitationService {
   }
 
   /**
+   * A vendor team-member invitation must name (by vuid) a vendor organisation connected to this
+   * client — that vuid becomes the member's linkedVendorUid on acceptance.
+   */
+  private async assertLinkedVendorConnected(
+    cuid: string,
+    invitationData: Pick<IInvitationData, 'role' | 'linkedVendorUid'>
+  ): Promise<void> {
+    const vuid = invitationData.linkedVendorUid;
+    if (invitationData.role !== ROLES.VENDOR || !vuid) return;
+
+    const vendor = await this.vendorService.getVendorByVuid(vuid);
+    if (!vendor) {
+      throw new BadRequestError({ message: t('invitation.csv.vendorNotFound', { vuid }) });
+    }
+
+    const connection = vendor.connectedClients?.find((cc: any) => cc.cuid === cuid);
+    if (!connection?.isConnected) {
+      throw new BadRequestError({ message: t('invitation.csv.vendorNotConnected', { vuid }) });
+    }
+  }
+
+  /**
+   * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
+   * client. The uid is kept in the invitation and resolved to the user on acceptance.
+   */
+  private async assertSupervisorIsEmployee(
+    cuid: string,
+    invitationData: Pick<IInvitationData, 'metadata'>
+  ): Promise<void> {
+    const supervisorUid = invitationData.metadata?.employeeInfo?.reportsTo;
+    if (!supervisorUid) return;
+    await this.userService.resolveSupervisorId(cuid, String(supervisorUid));
+  }
+
+  /**
+   * Invitation responses name the supervisor by uid. Older invitations stored the
+   * supervisor's ObjectId, so swap those for the uid (or drop an unknown one).
+   */
+  private async exposeSupervisorUids(invitations: IInvitationDocument[]): Promise<void> {
+    const hasLegacySupervisorRef = (invitation: IInvitationDocument) => {
+      const reportsTo = invitation.metadata?.employeeInfo?.reportsTo;
+      return !!reportsTo && !SHORT_UID_REGEX.test(String(reportsTo));
+    };
+    const legacyInvitations = invitations.filter(hasLegacySupervisorRef);
+    if (legacyInvitations.length === 0) return;
+
+    const uidsById = await getUidsByUserId(
+      this.userDAO,
+      legacyInvitations.map((invitation) => String(invitation.metadata.employeeInfo!.reportsTo))
+    );
+    for (const invitation of legacyInvitations) {
+      const employeeInfo = invitation.metadata.employeeInfo!;
+      invitation.metadata.employeeInfo = {
+        ...employeeInfo,
+        reportsTo: uidsById.get(String(employeeInfo.reportsTo)),
+      };
+    }
+  }
+
+  /**
    * Validate invitation token and retrieve client data
    */
   private async validateInvitationAndClient(
     cuid: string,
     token: string
   ): Promise<{ invitation: IInvitationDocument; client: any; linkedVendorUid?: string }> {
-    const invitation = await this.invitationDAO.findByToken(token);
-    if (!invitation || !invitation.isValid()) {
-      throw new BadRequestError({ message: t('invitation.errors.invalidOrExpired') });
-    }
-
     const client = await this.clientDAO.getClientByCuid(cuid);
     if (!client) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
+    }
+
+    const invitation = await this.invitationDAO.findByToken(token, client.id);
+    if (!invitation || !invitation.isValid()) {
+      throw new BadRequestError({ message: t('invitation.errors.invalidOrExpired') });
     }
 
     const linkedVendorUid =
@@ -400,9 +510,15 @@ export class InvitationService {
     result: { user: any; invitation: IInvitationDocument },
     cuid: string
   ): Promise<void> {
+    const vendorEntityData = await this.buildVendorEntityDataForAcceptance(result);
+    const isVendorTeamMember =
+      result.invitation.role === ROLES.VENDOR && !!result.invitation.linkedVendorUid;
     const metadata = {
       employeeInfo: result.invitation.metadata?.employeeInfo,
       vendorInfo: result.invitation.metadata?.vendorInfo,
+      ...(vendorEntityData && { isPrimaryVendor: true, vendorEntityData }),
+      // Records the vendor link on the profile too (profile.vendorInfo.linkedVendorUid)
+      ...(isVendorTeamMember && { isVendorTeamMember }),
     };
 
     await this.profileService.initializeRoleInfo(
@@ -429,6 +545,36 @@ export class InvitationService {
     } catch (err) {
       this.log.warn({ err, cuid }, 'Cache invalidation failed after invitation finalization');
     }
+  }
+
+  /**
+   * A primary-vendor invitation (no linkedVendorUid) carries the business details entered by the
+   * inviter in metadata.vendorInfo — map them onto the vendor entity created at acceptance.
+   * Skipped for team members and for users who already own a vendor entity.
+   */
+  private async buildVendorEntityDataForAcceptance(result: {
+    user: any;
+    invitation: IInvitationDocument;
+  }): Promise<Record<string, unknown> | undefined> {
+    const { invitation, user } = result;
+    const vendorInfo = invitation.metadata?.vendorInfo as Record<string, any> | undefined;
+    if (invitation.role !== ROLES.VENDOR || invitation.linkedVendorUid) return undefined;
+    if (!vendorInfo?.companyName) return undefined;
+
+    const existingVendor = await this.vendorService.getVendorByUserId(user._id.toString());
+    if (existingVendor) return undefined;
+
+    return {
+      companyName: vendorInfo.companyName,
+      businessType: vendorInfo.businessType || 'professional_services',
+      registrationNumber: vendorInfo.registrationNumber,
+      taxId: vendorInfo.taxId,
+      yearsInBusiness: vendorInfo.yearsInBusiness,
+      servicesOffered: vendorInfo.servicesOffered,
+      serviceAreas: vendorInfo.serviceAreas,
+      insuranceInfo: vendorInfo.insuranceInfo,
+      contactPerson: vendorInfo.contactPerson,
+    };
   }
 
   private async createTenantPaymentCustomer(user: any, cuid: string): Promise<void> {
@@ -549,6 +695,7 @@ export class InvitationService {
     } catch (err) {
       this.log.warn({ err, cuid }, 'Cache invalidation failed after invitation acceptance');
     }
+    await this.publishInvitationChange(cuid, invitation.iuid, 'accepted');
 
     return {
       success: true,
@@ -576,6 +723,7 @@ export class InvitationService {
   ): Promise<ISuccessReturnData<IInvitationDocument | null>> {
     try {
       const invitation = await this.findClientInvitation(iuid, cuid);
+      if (invitation) await this.exposeSupervisorUids([invitation]);
       return {
         success: true,
         data: invitation,
@@ -597,20 +745,16 @@ export class InvitationService {
       client: any;
     }>
   > {
-    const [invitation, client] = await Promise.all([
-      this.invitationDAO.findByToken(token),
+    const [client, invitation] = await Promise.all([
       this.clientDAO.findFirst({ cuid }),
+      this.invitationDAO.findByToken(token),
     ]);
-    if (!invitation) {
-      throw new NotFoundError({ message: t('invitation.errors.notFound') });
-    }
-
     if (!client) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
     }
-
-    if (invitation.clientId.toString() !== client.id.toString()) {
-      throw new ForbiddenError({ message: t('invitation.errors.invalidClient') });
+    // A token used on another client's cuid reads as unknown, not as forbidden
+    if (!invitation || invitation.clientId.toString() !== client.id.toString()) {
+      throw new NotFoundError({ message: t('invitation.errors.notFound') });
     }
 
     const isValid = invitation.isValid();
@@ -684,7 +828,8 @@ export class InvitationService {
       reason?: string;
     }
   ): Promise<ISuccessReturnData<IInvitationDocument>> {
-    const invitation = await this.invitationDAO.findByToken(data.token);
+    const client = await this.clientDAO.getClientByCuid(cuid);
+    const invitation = client ? await this.invitationDAO.findByToken(data.token, client.id) : null;
     if (!invitation) {
       throw new NotFoundError({ message: t('invitation.errors.notFound') });
     }
@@ -701,6 +846,7 @@ export class InvitationService {
     if (!declinedInvitation) {
       throw new BadRequestError({ message: t('invitation.errors.declineFailed') });
     }
+    await this.publishInvitationChange(cuid, declinedInvitation.iuid, 'declined');
     return {
       success: true,
       data: declinedInvitation,
@@ -714,20 +860,18 @@ export class InvitationService {
     cuid: string
   ): Promise<ISuccessReturnData<ISendInvitationResult>> {
     try {
-      const validatedData = InvitationValidations.resendInvitation.parse(
-        data
-      ) as IResendInvitationData;
-
       let invitation = await this.findClientInvitation(data.iuid, cuid);
       if (!invitation) {
         throw new NotFoundError({ message: t('invitation.errors.notFound') });
       }
 
-      if (!['draft'].includes(invitation.status)) {
+      // Drafts are sent for the first time; pending/sent invitations get a reminder.
+      // Revoked, declined, accepted and expired invitations are final.
+      if (!RESENDABLE_INVITATION_STATUSES.includes(invitation.status)) {
         throw new BadRequestError({ message: t('invitation.errors.cannotResend') });
       }
 
-      // If the draft has expired, extend it rather than blocking — resend is a reactivation
+      // If the invitation has lapsed but not been expired yet, extend it rather than blocking
       if (invitation.expiresAt <= new Date()) {
         const newExpiresAt = dayjs().add(1, 'day').toDate();
         await this.invitationDAO.update(
@@ -753,7 +897,6 @@ export class InvitationService {
       }
 
       const isDraftInvitation = invitation.status === 'draft';
-      const isReactivation = invitation.status === 'revoked';
 
       const emailData = {
         client: {
@@ -777,13 +920,13 @@ export class InvitationService {
           inviteeName: invitation.inviteeFullName,
           resenderName: resender?.profile?.fullname || 'Team Member',
           inviterName: resender?.profile?.fullname || resender?.email || 'Team Member',
-          customMessage: validatedData.customMessage || invitation.metadata?.inviteMessage || '',
+          customMessage: data.customMessage || invitation.metadata?.inviteMessage || '',
           companyName: client?.displayName || client?.companyProfile?.legalEntityName || 'Company',
           invitationUrl: `${envVariables.FRONTEND.URL}/invite/${client?.cuid}/?token=${invitation.invitationToken}`,
         },
       };
 
-      if (isReactivation || isDraftInvitation) {
+      if (isDraftInvitation) {
         invitation = await this.invitationDAO.updateInvitationStatus(
           invitation._id.toString(),
           invitation.clientId.toString(),
@@ -793,7 +936,18 @@ export class InvitationService {
           throw new BadRequestError({ message: t('invitation.errors.reactivationFailed') });
         }
       } else {
-        await this.invitationDAO.incrementReminderCount(data.iuid, invitation.clientId.toString());
+        await this.invitationDAO.incrementReminderCount(
+          invitation._id.toString(),
+          invitation.clientId.toString()
+        );
+      }
+
+      // A fresh attempt: drop any earlier delivery failure
+      if (invitation.metadata?.emailFailedAt) {
+        await this.invitationDAO.update(
+          { _id: invitation._id },
+          { $unset: { 'metadata.emailFailedAt': 1 } }
+        );
       }
 
       const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
@@ -803,17 +957,15 @@ export class InvitationService {
       } as any);
 
       this.log.info(
-        `Invitation ${isReactivation ? 'reactivated and sent' : isDraftInvitation ? 'activated and sent' : 'reminder sent'} for ${invitation.inviteeEmail}`
+        `Invitation ${isDraftInvitation ? 'activated and sent' : 'reminder sent'} for ${invitation.inviteeEmail}`
       );
 
       return {
         success: true,
         data: { invitation, emailData },
-        message: isReactivation
-          ? t('invitation.success.reactivated', { email: invitation.inviteeEmail })
-          : isDraftInvitation
-            ? t('invitation.success.sent', { email: invitation.inviteeEmail })
-            : t('invitation.success.resent', { email: invitation.inviteeEmail }),
+        message: isDraftInvitation
+          ? t('invitation.success.sent', { email: invitation.inviteeEmail })
+          : t('invitation.success.resent', { email: invitation.inviteeEmail }),
       };
     } catch (error) {
       this.log.error('Error resending invitation:', error);
@@ -834,6 +986,7 @@ export class InvitationService {
     // Add clientId to query for DAO
     const queryWithClientId = { ...query, clientId: client.id.toString() };
     const result = await this.invitationDAO.getInvitationsByClient(queryWithClientId);
+    await this.exposeSupervisorUids(result.items);
 
     return {
       success: true,
@@ -905,7 +1058,17 @@ export class InvitationService {
     }
   }
 
-  private async validateInviterPermissions(userId: string, cuid: string): Promise<void> {
+  private async validateInviterPermissions(
+    userId: string,
+    cuid: string,
+    inviteeRole?: string
+  ): Promise<void> {
+    if (inviteeRole && !ROLE_VALIDATION.INVITABLE_ROLES.includes(inviteeRole)) {
+      throw new ForbiddenError({
+        message: t('invitation.errors.roleNotInvitable', { role: inviteeRole }),
+      });
+    }
+
     const user = await this.userDAO.getUserById(userId);
     if (!user) {
       throw new UnauthorizedError({ message: t('common.errors.notFound', { resource: 'User' }) });
@@ -925,12 +1088,39 @@ export class InvitationService {
         message: t('invitation.errors.insufficientPermissions'),
       });
     }
+
+    const inviterIsAdmin = clientConnection.roles.some(
+      (role) => role === ROLES.ADMIN || role === ROLES.SUPER_ADMIN
+    );
+    if (inviteeRole === ROLES.ADMIN && !inviterIsAdmin) {
+      throw new ForbiddenError({ message: t('invitation.errors.adminInviteRequiresAdmin') });
+    }
+  }
+
+  getCsvTemplate(): string {
+    return this.invitationCsvProcessor.generateTemplateCsv();
+  }
+
+  getCsvImportFields() {
+    return getInvitationImportFieldsResponse();
+  }
+
+  // Drop anything the frontend sent that isn't a real import field
+  private sanitizeColumnMapping(
+    columnMapping?: Record<string, string>
+  ): Record<string, string> | undefined {
+    if (!columnMapping) return undefined;
+    const entries = Object.entries(columnMapping).filter(([, key]) =>
+      isKnownInvitationImportField(key)
+    );
+    return entries.length ? Object.fromEntries(entries) : undefined;
   }
 
   async validateInvitationCsv(
     cuid: string,
     csvFile: ExtractedMediaFile,
-    currentUser: ICurrentUser
+    currentUser: ICurrentUser,
+    columnMapping?: Record<string, string>
   ): Promise<ISuccessReturnData> {
     try {
       if (!csvFile) {
@@ -940,10 +1130,12 @@ export class InvitationService {
       const client = await this.clientDAO.getClientByCuid(cuid);
       if (!client) {
         this.log.error(`Client with cuid ${cuid} not found`);
+        this.emitterService.emit(EventTypes.DELETE_LOCAL_ASSET, [csvFile.path]);
         throw new BadRequestError({ message: t('invitation.errors.clientNotFound') });
       }
 
       if (csvFile.fileSize > 10 * 1024 * 1024) {
+        this.emitterService.emit(EventTypes.DELETE_LOCAL_ASSET, [csvFile.path]);
         throw new BadRequestError({ message: t('invitation.errors.fileTooLarge') });
       }
 
@@ -951,6 +1143,7 @@ export class InvitationService {
         userId: currentUser.sub,
         csvFilePath: csvFile.path,
         clientInfo: { cuid, clientDisplayName: client.displayName, id: client.id },
+        columnMapping: this.sanitizeColumnMapping(columnMapping),
       };
 
       const invitationQueue = this.queueFactory.getQueue('invitationQueue') as InvitationQueue;
@@ -967,54 +1160,10 @@ export class InvitationService {
     }
   }
 
-  async validateBulkUserCsv(
-    cuid: string,
-    csvFile: ExtractedMediaFile,
-    currentUser: ICurrentUser,
-    options: { sendNotifications?: boolean; passwordLength?: number }
-  ): Promise<ISuccessReturnData> {
-    try {
-      if (!csvFile) {
-        throw new BadRequestError({ message: t('invitation.errors.noCsvFileUploaded') });
-      }
-
-      const client = await this.clientDAO.getClientByCuid(cuid);
-      if (!client) {
-        this.log.error(`Client with cuid ${cuid} not found`);
-        throw new BadRequestError({ message: t('invitation.errors.clientNotFound') });
-      }
-
-      if (csvFile.fileSize > 10 * 1024 * 1024) {
-        throw new BadRequestError({ message: t('invitation.errors.fileTooLarge') });
-      }
-
-      const jobData = {
-        userId: currentUser.sub,
-        csvFilePath: csvFile.path,
-        clientInfo: { cuid, clientDisplayName: client.displayName, id: client.id },
-        bulkCreateOptions: {
-          sendNotifications: options.sendNotifications || false,
-          passwordLength: options.passwordLength || 12,
-        },
-      };
-
-      const invitationQueue = this.queueFactory.getQueue('invitationQueue') as InvitationQueue;
-      const job = await invitationQueue.addCsvBulkUserValidationJob(jobData);
-
-      return {
-        success: true,
-        data: { processId: job.id },
-        message: t('invitation.success.csvValidationStarted'),
-      };
-    } catch (error) {
-      this.log.error('Error validating bulk user CSV:', error);
-      throw error;
-    }
-  }
-
   async importInvitationsFromCsv(
     cxt: IRequestContext,
-    csvFilePath: string
+    csvFilePath: string,
+    columnMapping?: Record<string, string>
   ): Promise<ISuccessReturnData> {
     const { cuid } = cxt.request.params;
     const userId = cxt.currentuser!.sub;
@@ -1030,19 +1179,13 @@ export class InvitationService {
         throw new BadRequestError({ message: t('invitation.errors.clientNotFound') });
       }
 
-      // Pre-check: reject if no seats available and can't purchase more — avoids queueing a job that will fully fail
-      const seatInfo = await this.subscriptionService.getAvailableSeats(cuid);
-      if (seatInfo.availableSeats <= 0 && !seatInfo.canPurchaseMore) {
-        this.emitterService.emit(EventTypes.DELETE_LOCAL_ASSET, [csvFilePath]);
-        throw new BadRequestError({
-          message: `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats. Please upgrade your plan or archive users to free up seats.`,
-        });
-      }
-
+      // No whole-file seat check here: tenant and vendor rows don't use seats, and the
+      // worker trims extra employee rows individually and reports them as row errors.
       const jobData = {
         userId,
         csvFilePath,
         clientInfo: { cuid, clientDisplayName: client.displayName, id: client.id },
+        columnMapping: this.sanitizeColumnMapping(columnMapping),
       };
 
       const invitationQueue = this.queueFactory.getQueue('invitationQueue') as InvitationQueue;
@@ -1055,62 +1198,6 @@ export class InvitationService {
       };
     } catch (error) {
       this.log.error('Error importing invitations from CSV:', error);
-      throw error;
-    }
-  }
-
-  async importBulkUsersFromCsv(
-    cxt: IRequestContext,
-    csvFilePath: string,
-    options: { sendNotifications?: boolean; passwordLength?: number }
-  ): Promise<ISuccessReturnData> {
-    const { cuid } = cxt.request.params;
-    const userId = cxt.currentuser!.sub;
-
-    try {
-      if (!csvFilePath || !cuid) {
-        throw new BadRequestError({ message: t('invitation.errors.noCsvFileUploaded') });
-      }
-
-      const client = await this.clientDAO.getClientByCuid(cuid);
-      if (!client) {
-        this.log.error(`Client with cuid ${cuid} not found`);
-        throw new BadRequestError({ message: t('invitation.errors.clientNotFound') });
-      }
-
-      // Early exit if no seats are available at all — avoids queuing a job that will fully fail
-      try {
-        const seatInfo = await this.subscriptionService.getAvailableSeats(cuid);
-        if (seatInfo.availableSeats <= 0 && !seatInfo.canPurchaseMore) {
-          throw new BadRequestError({
-            message: `Seat limit reached. Your plan allows ${seatInfo.totalAllowed} seats. Upgrade your plan or archive users to free up seats.`,
-          });
-        }
-      } catch (error) {
-        if (error instanceof BadRequestError) throw error;
-        this.log.error({ error, cuid }, 'Error checking seat availability before bulk user import');
-      }
-
-      const jobData = {
-        userId,
-        csvFilePath,
-        clientInfo: { cuid, clientDisplayName: client.displayName, id: client.id },
-        bulkCreateOptions: {
-          sendNotifications: options.sendNotifications || false,
-          passwordLength: options.passwordLength || 12,
-        },
-      };
-
-      const invitationQueue = this.queueFactory.getQueue('invitationQueue') as InvitationQueue;
-      const job = await invitationQueue.addCsvBulkUserImportJob(jobData);
-
-      return {
-        success: true,
-        data: { processId: job.id },
-        message: t('invitation.success.csvImportStarted'),
-      };
-    } catch (error) {
-      this.log.error('Error importing bulk users from CSV:', error);
       throw error;
     }
   }
@@ -1252,10 +1339,33 @@ export class InvitationService {
     }
   }
 
+  /**
+   * Status changes that happen outside the inviter's own request (email delivered or
+   * failed, invitee accepted or declined) refresh any open invitations table.
+   */
+  private async publishInvitationChange(
+    cuid: string | undefined,
+    iuid: string,
+    action: 'sent' | 'emailFailed' | 'accepted' | 'declined'
+  ): Promise<void> {
+    if (!cuid) return;
+    try {
+      await this.sseService.broadcastToClient(
+        cuid,
+        { resource: 'invitation', action, resourceUId: iuid },
+        'resource-event',
+        undefined,
+        [...ROLE_GROUPS.MANAGEMENT_ROLES]
+      );
+    } catch (error) {
+      this.log.warn({ error, cuid, iuid }, 'Failed to publish invitation change');
+    }
+  }
+
   private readonly onEmailSent = this.handleEmailSent.bind(this);
   private readonly onEmailFailed = this.handleEmailFailed.bind(this);
 
-  private setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.EMAIL_SENT, this.onEmailSent);
     this.emitterService.on(EventTypes.EMAIL_FAILED, this.onEmailFailed);
   }
@@ -1270,8 +1380,22 @@ export class InvitationService {
 
       if (invitationId && clientId) {
         try {
-          await this.invitationDAO.updateInvitationStatus(invitationId, clientId, 'sent');
-          this.log.info(`Updated invitation ${invitationId} status to 'sent'`);
+          // The email can finish after the invitation was revoked, accepted or declined;
+          // only a still-pending invitation becomes 'sent'
+          const updated = await this.invitationDAO.updateInvitationStatus(
+            invitationId,
+            clientId,
+            'sent',
+            ['pending']
+          );
+          if (updated) {
+            this.log.info(`Updated invitation ${invitationId} status to 'sent'`);
+            await this.publishInvitationChange(payload.jobData?.client?.cuid, updated.iuid, 'sent');
+          } else {
+            this.log.info(
+              `Invitation ${invitationId} email sent, but it is no longer pending; status left as is`
+            );
+          }
         } catch (error) {
           this.log.error(`Failed to update invitation ${invitationId} status:`, error);
         }
@@ -1281,18 +1405,35 @@ export class InvitationService {
 
   private async handleEmailFailed(payload: EmailFailedPayload): Promise<void> {
     if (
-      payload.emailType === MailType.INVITATION ||
-      payload.emailType === MailType.INVITATION_REMINDER
+      payload.emailType !== MailType.INVITATION &&
+      payload.emailType !== MailType.INVITATION_REMINDER
     ) {
-      const invitationId = payload.jobData?.invitationId;
+      return;
+    }
+    const invitationId = payload.jobData?.invitationId;
+    const clientId = payload.jobData?.client?.id;
+    this.log.error(`Email failed for invitation ${invitationId}: ${payload.error.message}`);
+    // Retries still to come; only a final failure is worth showing to the inviter
+    if (!payload.final || !invitationId || !clientId) return;
 
-      if (invitationId) {
-        try {
-          this.log.error(`Email failed for invitation ${invitationId}: ${payload.error.message}`);
-        } catch (error) {
-          this.log.error(`Failed to handle email failure for invitation ${invitationId}:`, error);
-        }
+    try {
+      const updated = await this.invitationDAO.update(
+        {
+          _id: new Types.ObjectId(invitationId),
+          clientId: new Types.ObjectId(clientId),
+          status: 'pending',
+        },
+        { $set: { 'metadata.emailFailedAt': new Date() } }
+      );
+      if (updated) {
+        await this.publishInvitationChange(
+          payload.jobData?.client?.cuid,
+          updated.iuid,
+          'emailFailed'
+        );
       }
+    } catch (error) {
+      this.log.error(`Failed to record email failure for invitation ${invitationId}:`, error);
     }
   }
 

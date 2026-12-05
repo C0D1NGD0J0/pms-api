@@ -30,7 +30,7 @@
       <%- include("../shared/html/_quote", { message: customMessage, author: inviterName }) %>
       <% } %>
 
-      <%- include("../shared/html/_notice", { text: 'This invitation expires on <strong>' + new Date(expiresAt).toLocaleDateString() + '</strong>. If you weren\'t expecting this, you can safely ignore this email.', type: 'expiry' }) %>
+      <%- include("../shared/html/_notice", { text: 'This invitation expires on <strong>' + new Date(expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) + '</strong>. If you weren\'t expecting this, you can safely ignore this email.', type: 'expiry' }) %>
     </td>
   </tr>
   <tr>
@@ -38,4 +38,11 @@
       <%- include("../shared/html/_button", { url: invitationUrl, label: role === ROLES.TENANT ? "Activate My Account" : "Accept Invitation" }) %>
     </td>
   </tr>
+  <% if (role === ROLES.TENANT && typeof isUSProperty !== 'undefined' && isUSProperty) { %>
+  <tr>
+    <td class="content">
+      <%- include("../shared/html/_housing-notice") %>
+    </td>
+  </tr>
+  <% } %>
 </table>

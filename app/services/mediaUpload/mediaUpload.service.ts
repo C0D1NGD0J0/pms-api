@@ -5,11 +5,14 @@ import { QueueFactory } from '@services/queue';
 import { UploadQueue } from '@queues/upload.queue';
 import { createLogger, JOB_NAME } from '@utils/index';
 import { S3Service } from '@services/fileUpload/awsS3';
+import { EventTypes } from '@interfaces/events.interface';
+import { EventEmitterService } from '@services/eventEmitter';
 import { AssetService } from '@services/asset/asset.service';
 import {
   ExtractedMediaFile,
   ResourceContext,
   ResourceInfo,
+  UploadResult,
   AppRequest,
 } from '@interfaces/utils.interface';
 
@@ -21,6 +24,7 @@ interface MediaOperationResult {
 }
 
 interface IConstructor {
+  emitterService: EventEmitterService;
   assetService: AssetService;
   queueFactory: QueueFactory;
   s3Service: S3Service;
@@ -30,112 +34,15 @@ export class MediaUploadService {
   private readonly assetService: AssetService;
   private readonly queueFactory: QueueFactory;
   private readonly s3Service: S3Service;
+  private readonly emitterService: EventEmitterService;
   private readonly logger: Logger;
 
-  constructor({ assetService, queueFactory, s3Service }: IConstructor) {
+  constructor({ assetService, queueFactory, s3Service, emitterService }: IConstructor) {
+    this.emitterService = emitterService;
     this.assetService = assetService;
     this.queueFactory = queueFactory;
     this.s3Service = s3Service;
     this.logger = createLogger('MediaUploadService');
-  }
-
-  /**
-   * Handle file uploads with automatic deletion detection
-   * This method now transparently handles both uploads and deletions
-   */
-  async handleFiles(
-    req: AppRequest,
-    context: {
-      primaryResourceId: string;
-      uploadedBy: string;
-      resourceContext?: ResourceContext;
-      hardDelete?: boolean;
-    }
-  ): Promise<MediaOperationResult> {
-    try {
-      // Handle deletions first if we detect media changes in request body
-      await this.handleDeletions(req, context);
-
-      // Then handle uploads
-      const files = req.scannedFiles;
-
-      if (!files || files.length === 0) {
-        this.logger.debug('No files found in request');
-        return {
-          hasFiles: false,
-          processedFiles: {},
-          totalQueued: 0,
-          message: 'No files to process',
-        };
-      }
-
-      const groupedFiles = this.groupFilesByResource(files, context);
-
-      const processedFiles: Record<string, { queuedCount: number; message: string }> = {};
-      let totalQueued = 0;
-
-      for (const [resourceKey, { resourceInfo, fileGroup }] of Object.entries(groupedFiles)) {
-        if (fileGroup.length > 0) {
-          const uploadQueue = this.queueFactory.getQueue('uploadQueue') as UploadQueue;
-          uploadQueue.addToUploadQueue(JOB_NAME.MEDIA_UPLOAD_JOB, {
-            resource: resourceInfo,
-            files: fileGroup,
-          });
-
-          processedFiles[resourceKey] = {
-            queuedCount: fileGroup.length,
-            message: `${fileGroup.length} ${resourceKey} file(s) queued for processing`,
-          };
-
-          totalQueued += fileGroup.length;
-
-          this.logger.info(`Queued ${fileGroup.length} ${resourceKey} files for processing`, {
-            resourceName: resourceInfo.resourceName,
-            resourceId: resourceInfo.resourceId,
-            fieldName: resourceInfo.fieldName,
-            fileCount: fileGroup.length,
-          });
-        }
-      }
-
-      return {
-        hasFiles: true,
-        processedFiles,
-        totalQueued,
-        message: `${totalQueued} file(s) queued for processing across ${Object.keys(processedFiles).length} resource type(s)`,
-      };
-    } catch (error) {
-      this.logger.error('Error handling files:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Internal method to handle deletions based on request body changes
-   */
-  private async handleDeletions(
-    req: AppRequest,
-    context: {
-      primaryResourceId: string;
-      uploadedBy: string;
-      resourceContext?: ResourceContext;
-    }
-  ): Promise<void> {
-    // For now, this is a placeholder for deletion logic
-    // This would be called internally by services that need deletion
-    // We keep the simple interface but allow for internal deletion handling
-
-    // If profile context and there's avatar data in request, handle avatar deletion
-    if (context.resourceContext === ResourceContext.USER_PROFILE) {
-      // Avatar deletion would be handled by ProfileService when it detects changes
-      return;
-    }
-
-    // If property context and there's media data in request, handle media deletion
-    if (req.body.images !== undefined || req.body.documents !== undefined) {
-      // Property media deletion would be handled by PropertyService when it detects changes
-      return;
-    }
   }
 
   /**
@@ -205,13 +112,160 @@ export class MediaUploadService {
   }
 
   /**
-   * Find media items that should be deleted based on status field
+   * Find media items to delete: anything flagged `status: 'deleted'` in the new
+   * list, plus anything in the current list that the new list no longer contains
+   * (the client removed it). Items are matched by key, falling back to _id.
+   * Callers must pass the complete replacement list as newMedia, not a delta.
    */
   private findMediaToDelete<T extends { key?: string; _id?: string | object; status?: string }>(
     currentMedia: T[],
     newMedia: T[]
   ): T[] {
-    return newMedia.filter((item) => item.status === 'deleted' && (item.key || item._id));
+    const identity = (item: T) => item.key || item._id?.toString();
+
+    const flagged = newMedia.filter((item) => item.status === 'deleted' && identity(item));
+    const kept = new Set(
+      newMedia
+        .filter((item) => item.status !== 'deleted')
+        .map(identity)
+        .filter(Boolean)
+    );
+    const flaggedIds = new Set(flagged.map(identity));
+    const removed = currentMedia.filter((item) => {
+      const id = identity(item);
+      return id && !kept.has(id) && !flaggedIds.has(id);
+    });
+
+    return [...flagged, ...removed];
+  }
+
+  /**
+   * Uploads files to S3 from the process that received them, then removes the temp files.
+   *
+   * The API and worker run as separate services with separate disks, so a local file path
+   * must never be handed to the worker. Only S3 results cross into queue jobs.
+   * Throws if any file fails to upload; temp files are removed either way.
+   */
+  async uploadFilesToS3(
+    files: ExtractedMediaFile[],
+    resource: ResourceInfo
+  ): Promise<UploadResult[]> {
+    try {
+      const results = await this.s3Service.uploadFiles(
+        files.map((file) => ({
+          originalFileName: file.originalFileName,
+          documentType: file.documentType,
+          fileSize: file.fileSize,
+          fieldName: file.fieldName,
+          mimeType: file.mimeType,
+          fileName: file.filename,
+          path: file.path,
+        })),
+        resource
+      );
+
+      // S3Service.uploadFiles logs and skips files that fail, so check nothing was dropped
+      if (results.length !== files.length) {
+        throw new Error(
+          `Uploaded ${results.length} of ${files.length} file(s) for ${resource.resourceName} ${resource.resourceId}`
+        );
+      }
+      return results;
+    } finally {
+      await Promise.allSettled(files.map((file) => fs.promises.unlink(file.path)));
+    }
+  }
+
+  /**
+   * Uploads the request's scanned files straight to S3. Every user upload goes through here:
+   * the caller saves the results on its record during the same request (removing them with
+   * removeUploadedFiles if that write fails). Returns [] when the request has no files.
+   */
+  async uploadRequestFiles(
+    req: Pick<AppRequest, 'scannedFiles'>,
+    resource: Pick<ResourceInfo, 'resourceName' | 'resourceId' | 'fieldName' | 'actorId'>
+  ): Promise<UploadResult[]> {
+    const files = req.scannedFiles;
+    if (!files || files.length === 0) return [];
+
+    return this.uploadFilesToS3(files, {
+      ...resource,
+      resourceType: this.determineMediaType(files[0].mimeType),
+    });
+  }
+
+  /**
+   * Deletes uploaded files from S3 — when the record they belong to failed to save, or (with
+   * deleteAssets) when they will never be attached, which also removes their asset records.
+   */
+  async removeUploadedFiles(
+    items: Array<{ key?: string }>,
+    options: { deleteAssets?: boolean } = {}
+  ): Promise<void> {
+    const keys = items.map((item) => item.key).filter((key): key is string => !!key);
+    if (keys.length === 0) return;
+
+    const deleted = await this.s3Service.deleteFiles(keys);
+    if (!options.deleteAssets) return;
+    if (!deleted) throw new Error(`Failed to delete ${keys.length} file(s) from S3`);
+    await this.assetService.deleteAssetsByS3Keys(keys);
+  }
+
+  /**
+   * Uploads each group of generated files to S3, then queues the worker job that persists the
+   * results. A group that fails to upload emits UPLOAD_FAILED (its listeners mark records failed).
+   */
+  private async uploadAndQueue(
+    groupedFiles: Record<string, { resourceInfo: ResourceInfo; fileGroup: ExtractedMediaFile[] }>
+  ): Promise<{
+    processedFiles: Record<string, { queuedCount: number; message: string }>;
+    totalQueued: number;
+  }> {
+    const processedFiles: Record<string, { queuedCount: number; message: string }> = {};
+    let totalQueued = 0;
+
+    for (const [resourceKey, { resourceInfo, fileGroup }] of Object.entries(groupedFiles)) {
+      if (fileGroup.length === 0) continue;
+
+      try {
+        const results = await this.uploadFilesToS3(fileGroup, resourceInfo);
+        const uploadQueue = this.queueFactory.getQueue('uploadQueue') as UploadQueue;
+        uploadQueue.addToUploadQueue(JOB_NAME.MEDIA_UPLOAD_JOB, {
+          resource: resourceInfo,
+          results,
+        });
+
+        processedFiles[resourceKey] = {
+          queuedCount: fileGroup.length,
+          message: `${fileGroup.length} ${resourceKey} file(s) uploaded and queued for processing`,
+        };
+        totalQueued += fileGroup.length;
+
+        this.logger.info(
+          `Uploaded ${fileGroup.length} ${resourceKey} file(s) and queued persistence`,
+          {
+            resourceName: resourceInfo.resourceName,
+            resourceId: resourceInfo.resourceId,
+            fieldName: resourceInfo.fieldName,
+          }
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Upload failed';
+        this.logger.error({ error, resourceKey }, `Failed to upload ${resourceKey} file(s)`);
+        this.emitterService.emit(EventTypes.UPLOAD_FAILED, {
+          error: { message },
+          resourceType: resourceInfo.resourceType || 'document',
+          resourceName: resourceInfo.resourceName,
+          resourceId: resourceInfo.resourceId,
+        });
+        processedFiles[resourceKey] = {
+          queuedCount: 0,
+          message: `${fileGroup.length} ${resourceKey} file(s) failed to upload`,
+        };
+      }
+    }
+
+    return { processedFiles, totalQueued };
   }
 
   /**
@@ -307,30 +361,6 @@ export class MediaUploadService {
       };
     }
 
-    if (fieldName.includes('documents') || fieldName.startsWith('documents.')) {
-      return {
-        resourceName: 'property',
-        resourceId: context.primaryResourceId,
-        fieldName: 'documents',
-      };
-    }
-
-    if (fieldName.includes('images') || fieldName.startsWith('images.')) {
-      return {
-        resourceName: 'property',
-        resourceId: context.primaryResourceId,
-        fieldName: 'images',
-      };
-    }
-
-    if (context.resourceContext === ResourceContext.USER_PROFILE) {
-      return {
-        resourceName: 'profile',
-        resourceId: context.primaryResourceId,
-        fieldName: fieldName.split('.')[0] || 'media',
-      };
-    }
-
     if (context.resourceContext === ResourceContext.LEASE) {
       return {
         resourceName: 'lease',
@@ -366,6 +396,22 @@ export class MediaUploadService {
       };
     }
 
+    if (fieldName.includes('documents') || fieldName.startsWith('documents.')) {
+      return {
+        resourceName: 'property',
+        resourceId: context.primaryResourceId,
+        fieldName: 'documents',
+      };
+    }
+
+    if (fieldName.includes('images') || fieldName.startsWith('images.')) {
+      return {
+        resourceName: 'property',
+        resourceId: context.primaryResourceId,
+        fieldName: 'images',
+      };
+    }
+
     return {
       resourceName: 'property',
       resourceId: context.primaryResourceId,
@@ -393,8 +439,9 @@ export class MediaUploadService {
   }
 
   /**
-   * Handle buffer uploads (e.g., generated PDFs)
-   * Saves buffer to temp file and queues for S3 upload
+   * Handle buffer uploads of generated files (lease, invoice and inspection-report PDFs).
+   * Saves the buffer to a temp file, uploads it to S3, and queues persistence on the media
+   * queue; the worker saves the result and notifies the client (see UploadWorker).
    */
   async handleBuffer(
     buffer: Buffer,
@@ -405,6 +452,8 @@ export class MediaUploadService {
       resourceContext?: ResourceContext;
       /** Optional field name override — used to route to a custom resourceName (e.g. 'invoiceDocument'). */
       fieldName?: string;
+      /** Optional document type carried onto the upload result (e.g. 'lease_agreement'). */
+      documentType?: string;
     }
   ): Promise<MediaOperationResult> {
     try {
@@ -438,40 +487,12 @@ export class MediaUploadService {
         status: 'pending',
         uploadedAt: new Date(),
         uploadedBy: context.uploadedBy,
+        ...(context.documentType && { documentType: context.documentType }),
       };
 
       // Use existing grouping logic to determine resource routing
       const groupedFiles = this.groupFilesByResource([file], context);
-
-      const processedFiles: Record<string, { queuedCount: number; message: string }> = {};
-      let totalQueued = 0;
-
-      // Queue upload using existing logic
-      for (const [resourceKey, { resourceInfo, fileGroup }] of Object.entries(groupedFiles)) {
-        if (fileGroup.length > 0) {
-          const uploadQueue = this.queueFactory.getQueue('uploadQueue') as UploadQueue;
-          uploadQueue.addToUploadQueue(JOB_NAME.MEDIA_UPLOAD_JOB, {
-            resource: resourceInfo,
-            files: fileGroup,
-          });
-
-          processedFiles[resourceKey] = {
-            queuedCount: fileGroup.length,
-            message: `${fileGroup.length} ${resourceKey} file(s) queued for processing`,
-          };
-
-          totalQueued += fileGroup.length;
-
-          this.logger.info(
-            `Queued ${fileGroup.length} ${resourceKey} buffer file(s) for processing`,
-            {
-              resourceName: resourceInfo.resourceName,
-              resourceId: resourceInfo.resourceId,
-              fileName,
-            }
-          );
-        }
-      }
+      const { processedFiles, totalQueued } = await this.uploadAndQueue(groupedFiles);
 
       return {
         hasFiles: true,

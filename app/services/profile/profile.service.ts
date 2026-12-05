@@ -5,6 +5,7 @@ import { AuthCache } from '@caching/auth.cache';
 import { UserCache } from '@caching/user.cache';
 import { IUserRoleType } from '@shared/constants/roles.constants';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
+import { NotificationCategory } from '@interfaces/notification.interface';
 import { ProfileValidations } from '@shared/validations/ProfileValidation';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { EventEmitterService, VendorService, UserService } from '@services/index';
@@ -20,12 +21,19 @@ import {
   UserDAO,
 } from '@dao/index';
 import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  sanitizeNotificationUpdate,
+  getCategoriesForRole,
+} from '@services/notification/notificationPolicy';
+import {
+  ExtractedMediaFile,
   IProfileUpdateData,
   ISuccessReturnData,
   IProfileCompletion,
   IProfileDocument,
   IProfileEditData,
   IRequestContext,
+  UploadResult,
   ICurrentUser,
   EventTypes,
   TenantInfo,
@@ -92,7 +100,6 @@ export class ProfileService {
     this.emitterService = emitterService;
     this.mediaUploadService = mediaUploadService;
     this.logger = createLogger('ProfileService');
-    this.setupEventListeners();
   }
 
   async completeTour(userId: string, tourId: string): Promise<void> {
@@ -107,7 +114,8 @@ export class ProfileService {
     profileId: string,
     cuid: string,
     employeeInfo: any,
-    userRole: IUserRoleType
+    userRole: IUserRoleType,
+    actorRole?: string
   ): Promise<ISuccessReturnData<IProfileDocument>> {
     try {
       const validation = ProfileValidations.updateEmployeeInfo.safeParse(employeeInfo);
@@ -132,7 +140,37 @@ export class ProfileService {
 
       await this.ensureClientRoleInfo(profile.user.toString(), cuid);
 
-      const result = await this.profileDAO.updateEmployeeInfo(profileId, cuid, validation.data);
+      // department sets a staff member's permission grants, so it only changes through the
+      // admin-only assignDepartment endpoint (which also refreshes their session) — a profile
+      // save, including someone editing their own profile, must not change it or permissions.
+      const {
+        reportsTo: supervisorUid,
+        department: _department,
+        permissions: _permissions,
+        employeeId,
+        startDate,
+        ...employeeFields
+      } = validation.data;
+      // Employee ID and start date are HR records only the account owner sets
+      const canSetHrFields = actorRole === ROLES.SUPER_ADMIN || actorRole === ROLES.ROOT_ADMIN;
+      if (canSetHrFields) {
+        Object.assign(employeeFields, {
+          ...(employeeId !== undefined && { employeeId }),
+          ...(startDate !== undefined && { startDate }),
+        });
+      }
+      const employeeUpdate = supervisorUid
+        ? {
+            ...employeeFields,
+            reportsTo: await this.userService.resolveSupervisorId(
+              cuid,
+              supervisorUid,
+              profile.user.toString()
+            ),
+          }
+        : employeeFields;
+
+      const result = await this.profileDAO.updateEmployeeInfo(profileId, cuid, employeeUpdate);
 
       if (!result) {
         throw new NotFoundError({
@@ -182,13 +220,17 @@ export class ProfileService {
         });
       }
 
-      // Update the vendor entity with new information — ownership enforced in vendorService
-      await this.vendorService.updateVendorInfo(
-        vendor._id.toString(),
-        vendorInfo,
-        undefined,
-        callerUserId
-      );
+      // The vendor link fields are system-managed (set at invitation acceptance), never client-edited
+      const {
+        vendorId: _vendorId,
+        linkedVendorUid: _linkedVendorUid,
+        isLinkedAccount: _isLinkedAccount,
+        ...businessInfo
+      } = vendorInfo ?? {};
+
+      // Update the vendor entity with new information — ownership enforced in vendorService,
+      // which resolves the vendor by vuid
+      await this.vendorService.updateVendorInfo(vendor.vuid, businessInfo, undefined, callerUserId);
 
       // Update profile vendorInfo to maintain reference (if needed)
       await this.ensureClientRoleInfo(profile.user.toString(), cuid);
@@ -400,9 +442,14 @@ export class ProfileService {
     context: { linkedVendorUid?: string },
     profile: IProfileDocument
   ): Promise<{ profile: IProfileDocument }> {
+    // vendorId is what the current-user payload keys vendorInfo (and its vuid) on
+    const vendor = context.linkedVendorUid
+      ? await this.vendorService.getVendorByVuid(context.linkedVendorUid)
+      : null;
     const updatedProfile = await this.profileDAO.updateVendorReference(profile.id, {
       linkedVendorUid: context.linkedVendorUid,
       isLinkedAccount: true,
+      ...(vendor && { vendorId: vendor._id.toString() }),
     });
 
     this.logger.info(
@@ -423,7 +470,10 @@ export class ProfileService {
       return profile;
     }
 
-    const employeeData = metadata?.employeeInfo || {};
+    const employeeData = await this.withInvitedSupervisorId(
+      context.cuid,
+      metadata?.employeeInfo || {}
+    );
     const updatedProfile = await this.profileDAO.updateEmployeeInfo(
       profile.id,
       context.cuid,
@@ -433,6 +483,26 @@ export class ProfileService {
     this.logger.info(`Initialized employee info for profile ${profile.id} with metadata`);
 
     return updatedProfile || profile;
+  }
+
+  /**
+   * Invitations name the supervisor by uid (older ones by ObjectId); the profile stores
+   * their ObjectId. A supervisor who has since left the client is dropped rather than
+   * failing the acceptance.
+   */
+  private async withInvitedSupervisorId(
+    cuid: string,
+    employeeInfo: Record<string, any>
+  ): Promise<Record<string, any>> {
+    const { reportsTo, ...employeeFields } = employeeInfo;
+    if (!reportsTo) return employeeFields;
+
+    const supervisor = await this.userService.findSupervisor(reportsTo, cuid);
+    if (!supervisor) {
+      this.logger.warn(`Invited supervisor ${String(reportsTo)} is not in client ${cuid}; skipped`);
+      return employeeFields;
+    }
+    return { ...employeeFields, reportsTo: supervisor._id };
   }
 
   private buildSuccessResponse(
@@ -518,6 +588,7 @@ export class ProfileService {
           ...profileDoc.personalInfo,
           uid: targetUid,
           email: userDoc.data.profile.email,
+          pendingEmail: userDoc.data.profile.pendingEmail ?? null,
           isActive: true,
         },
         settings: {
@@ -591,13 +662,41 @@ export class ProfileService {
   /**
    * Process and validate profile data updates
    */
+  /**
+   * Users own their notification preferences: an admin editing someone else's
+   * profile can't change them. Categories the user's role/department isn't offered
+   * are dropped, and email + in-app can't both be switched off.
+   */
+  private async cleanNotificationUpdate(
+    notifications: Record<string, unknown>,
+    profileId: string,
+    userId: string,
+    userRole: IUserRoleType,
+    currentuser: ICurrentUser
+  ): Promise<Record<string, unknown> | undefined> {
+    if (currentuser.sub !== userId) return undefined;
+
+    const profile = await this.profileDAO.findFirst({ _id: new Types.ObjectId(profileId) });
+    const result = sanitizeNotificationUpdate({
+      update: notifications,
+      current: profile?.settings?.notifications,
+      role: userRole,
+      department: profile?.employeeInfo?.department,
+    });
+    if ('error' in result) {
+      throw new BadRequestError({ message: result.error });
+    }
+    return result.update;
+  }
+
   private async processProfileUpdates(
     profileData: IProfileUpdateData,
     profileId: string,
     userId: string,
     cuid: string,
     userRole: IUserRoleType,
-    currentuser: ICurrentUser
+    currentuser: ICurrentUser,
+    targetUid: string = currentuser.uid
   ): Promise<{ result: IProfileDocument | null; hasUpdates: boolean }> {
     const validation = ProfileValidations.profileUpdate.safeParse(profileData);
     if (!validation.success) {
@@ -618,8 +717,15 @@ export class ProfileService {
         });
       }
 
-      await this.userService.updateUserInfo(userId, userValidation.data, currentuser);
-      hasUpdates = true;
+      // Login email is only ever changed through the verified email-change flow
+      const requestedEmail = userValidation.data.email?.trim().toLowerCase();
+      const targetUser = requestedEmail
+        ? await this.userDAO.findFirst({ uid: targetUid }, { populate: 'profile' })
+        : null;
+      if (requestedEmail && targetUser && requestedEmail !== targetUser.email.toLowerCase()) {
+        await this.userService.requestEmailChange(cuid, currentuser, targetUser, requestedEmail);
+        hasUpdates = true;
+      }
     }
 
     // Validate and collect all profile updates
@@ -644,6 +750,31 @@ export class ProfileService {
         });
       }
       validatedData.settings = settingsValidation.data;
+
+      // Sign-in method and GDPR choices belong to the account owner — never changeable by an admin
+      if (currentuser.sub !== userId) {
+        delete validatedData.settings.loginType;
+        delete validatedData.settings.gdprSettings;
+      }
+
+      if (validatedData.settings.loginType === 'passkey') {
+        const passkeys = await this.userDAO.getUserPasskeys(userId);
+        if (passkeys.length === 0) {
+          throw new BadRequestError({
+            message: 'Register a passkey before choosing it as your login type.',
+          });
+        }
+      }
+
+      if (validatedData.settings.notifications) {
+        validatedData.settings.notifications = await this.cleanNotificationUpdate(
+          validatedData.settings.notifications,
+          profileId,
+          userId,
+          userRole,
+          currentuser
+        );
+      }
       hasUpdates = true;
     }
 
@@ -681,7 +812,8 @@ export class ProfileService {
         profileId,
         cuid,
         profileData.employeeInfo,
-        userRole
+        userRole,
+        currentuser.client.role
       );
       result = employeeResult.data;
       hasUpdates = true;
@@ -747,12 +879,18 @@ export class ProfileService {
         context.currentuser!
       );
 
-      // Immutable location guard: block location changes when payment processor is set up
+      // Immutable location guard: the account owner's location sets the payout country, so it
+      // locks once a payment processor is set up. Everyone else's location is informational.
       if (profileData.personalInfo?.location !== undefined) {
-        const existingProfile = await this.profileDAO.findFirst({
-          _id: new Types.ObjectId(profileId),
-        });
-        if (existingProfile?.personalInfo?.location !== profileData.personalInfo.location) {
+        const client = await this.clientDAO.getClientByCuid(cuid);
+        const isAccountOwner = client?.accountAdmin?.toString() === userId;
+        const existingProfile = isAccountOwner
+          ? await this.profileDAO.findFirst({ _id: new Types.ObjectId(profileId) })
+          : null;
+        if (
+          existingProfile &&
+          existingProfile.personalInfo?.location !== profileData.personalInfo.location
+        ) {
           const processor = await this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null });
           if (processor?.accountId) {
             throw new BadRequestError({
@@ -768,7 +906,8 @@ export class ProfileService {
         userId,
         cuid,
         userRole,
-        context.currentuser!
+        context.currentuser!,
+        targetUid
       );
 
       const finalProfile =
@@ -800,11 +939,48 @@ export class ProfileService {
   }
 
   /**
+   * Uploads the avatar file sent with a profile edit and saves it on the target user's profile
+   * in the same request (after the edit's own permission checks have passed). Returns the
+   * updated profile, or null when no avatar file was sent.
+   */
+  async saveUploadedAvatar(
+    cuid: string,
+    targetUid: string,
+    files: ExtractedMediaFile[] | undefined,
+    actorId: string
+  ): Promise<IProfileDocument | null> {
+    const avatarFile = files?.find((file) => file.fieldName.includes('avatar'));
+    if (!avatarFile) return null;
+
+    const uploads = await this.mediaUploadService.uploadRequestFiles(
+      { scannedFiles: [avatarFile] },
+      { resourceName: 'profile', resourceId: targetUid, fieldName: 'avatar', actorId }
+    );
+
+    let profile: IProfileDocument | null = null;
+    try {
+      ({ data: profile } = await this.updateAvatarInfo(targetUid, uploads));
+    } finally {
+      if (!profile) {
+        await this.mediaUploadService.removeUploadedFiles(uploads).catch((error) => {
+          this.logger.error({ error, targetUid }, 'Failed to remove avatar after failed save');
+        });
+      }
+    }
+
+    // The avatar shows in the navbar (/me) and on user pages
+    await this.authCache.invalidateCurrentUser(profile!.user.toString(), cuid);
+    await this.userCache.invalidateUserDetail(cuid, targetUid);
+    await this.userCache.invalidateUserLists(cuid);
+    return profile;
+  }
+
+  /**
    * Update user avatar information from upload results
    */
   async updateAvatarInfo(
     userUid: string,
-    uploadResults: Array<{ url: string; filename: string; publicuid: string }>
+    uploadResults: Array<Pick<UploadResult, 'url' | 'filename' | 'key'>>
   ): Promise<ISuccessReturnData<IProfileDocument>> {
     try {
       if (!uploadResults || uploadResults.length === 0) {
@@ -827,19 +1003,11 @@ export class ProfileService {
       });
       const currentAvatar = currentProfile?.personalInfo?.avatar;
 
-      // Handle deletion of old avatar if exists
-      if (currentAvatar?.key) {
-        const newAvatar = {
-          key: avatarResult.publicuid,
-        };
-
-        await this.mediaUploadService.handleAvatarDeletion(currentAvatar, newAvatar);
-      }
-
       const avatarUpdateData = {
         'personalInfo.avatar.url': avatarResult.url,
         'personalInfo.avatar.filename': avatarResult.filename,
-        'personalInfo.avatar.key': avatarResult.publicuid,
+        // The S3 key, so the file can be signed and later deleted
+        'personalInfo.avatar.key': avatarResult.key,
       };
 
       const updatedProfile = await this.profileDAO.updateById(
@@ -852,6 +1020,13 @@ export class ProfileService {
       if (!updatedProfile) {
         throw new NotFoundError({
           message: t('common.errors.operationFailed', { action: 'update profile avatar' }),
+        });
+      }
+
+      // Only once the new avatar is saved is the old file queued for deletion
+      if (currentAvatar?.key) {
+        await this.mediaUploadService.handleAvatarDeletion(currentAvatar, {
+          key: avatarResult.key,
         });
       }
 
@@ -868,37 +1043,15 @@ export class ProfileService {
     }
   }
 
-  private readonly onUploadCompleted = this.handleUploadCompleted.bind(this);
   private readonly onLeaseActivated = this.handleLeaseActivated.bind(this);
   private readonly onLeaseTerminated = this.handleLeaseTerminated.bind(this);
 
   /**
    * Setup event listeners for profile-related events
    */
-  private setupEventListeners(): void {
-    this.emitterService.on(EventTypes.UPLOAD_COMPLETED, this.onUploadCompleted);
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.LEASE_ESIGNATURE_COMPLETED, this.onLeaseActivated);
     this.emitterService.on(EventTypes.LEASE_TERMINATED, this.onLeaseTerminated);
-  }
-
-  /**
-   * Handle upload completion events - only process avatar uploads
-   */
-  private async handleUploadCompleted(data: any): Promise<void> {
-    try {
-      // Only handle avatar uploads (profile-specific uploads)
-      if (
-        data.resourceName === 'profile' &&
-        data.fieldName === 'avatar' &&
-        data.results?.length > 0
-      ) {
-        await this.updateAvatarInfo(data.resourceId, data.results);
-        this.logger.info(`Avatar updated for user ${data.resourceId}`);
-      }
-      // Ignore other upload types - they're handled by other services
-    } catch (error) {
-      this.logger.error('Error handling upload completion in ProfileService:', error);
-    }
   }
 
   private async handleLeaseActivated(payload: any): Promise<void> {
@@ -1000,6 +1153,42 @@ export class ProfileService {
    * Get user notification preferences by user ID
    * Returns default preferences if user profile doesn't exist
    */
+  /**
+   * Preferences plus the categories this user may change (by role in this account
+   * and, for staff, department) — the frontend renders exactly these.
+   */
+  async getNotificationSettingsView(
+    userId: string,
+    cuid: string
+  ): Promise<
+    ISuccessReturnData<{
+      preferences: IProfileDocument['settings']['notifications'];
+      categories: NotificationCategory[];
+      sms: { phoneVerified: boolean; consented: boolean };
+    }>
+  > {
+    const [preferences, user, profile] = await Promise.all([
+      this.getUserNotificationPreferences(userId, cuid),
+      this.userDAO.getUserById(userId),
+      this.profileDAO.findFirst({ user: new Types.ObjectId(userId) }),
+    ]);
+    const connection = user?.cuids?.find((c) => c.cuid === cuid);
+    const role = connection?.primaryRole ?? connection?.roles?.[0];
+
+    return {
+      success: true,
+      message: t('common.success.retrieved', { resource: 'Notification preferences' }),
+      data: {
+        preferences: preferences.data,
+        categories: getCategoriesForRole(role, profile?.employeeInfo?.department),
+        sms: {
+          phoneVerified: !!profile?.settings?.phoneVerification?.verified,
+          consented: !!profile?.settings?.smsConsent?.consented,
+        },
+      },
+    };
+  }
+
   async getUserNotificationPreferences(
     userId: string,
     cuid: string
@@ -1014,17 +1203,7 @@ export class ProfileService {
           `No notification preferences found for user ${userId}, returning defaults`
         );
         const defaultPreferences: IProfileDocument['settings']['notifications'] = {
-          messages: false,
-          comments: false,
-          announcements: true,
-          maintenance: true,
-          payments: true,
-          system: true,
-          propertyUpdates: true,
-          emailNotifications: true,
-          inAppNotifications: true,
-          smsNotifications: false,
-          emailFrequency: 'immediate' as const,
+          ...DEFAULT_NOTIFICATION_SETTINGS,
         };
 
         return {
@@ -1110,7 +1289,6 @@ export class ProfileService {
    * Clean up event listeners when service is destroyed
    */
   destroy(): void {
-    this.emitterService.off(EventTypes.UPLOAD_COMPLETED, this.onUploadCompleted);
     this.emitterService.off(EventTypes.LEASE_ESIGNATURE_COMPLETED, this.onLeaseActivated);
     this.emitterService.off(EventTypes.LEASE_TERMINATED, this.onLeaseTerminated);
     this.logger.info('Profile service event listeners removed');

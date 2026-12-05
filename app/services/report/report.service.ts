@@ -3,6 +3,7 @@ import path from 'path';
 import { Job } from 'bull';
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
+import { t } from '@shared/languages';
 import { createLogger } from '@utils/index';
 import { QueueFactory } from '@services/queue';
 import { RedisService } from '@database/index';
@@ -13,10 +14,10 @@ import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { PlanName } from '@interfaces/subscription.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
-import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { toEmailBrandContext, loadBrandConfig } from '@branding/index';
 import { IPromiseReturnedData, MailType } from '@interfaces/utils.interface';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { InternalServerError, BadRequestError, NotFoundError } from '@shared/customErrors';
 import {
   ReportAnalysisAIService,
   PdfGeneratorService,
@@ -39,6 +40,8 @@ import {
   UserDAO,
 } from '@dao/index';
 import {
+  IReportScheduleResponse,
+  IReportListItemResponse,
   IReportScheduleDocument,
   IReportStatusResponse,
   ScheduleFrequency,
@@ -154,10 +157,9 @@ export class ReportService implements ICronProvider {
     this.s3Service = s3Service;
     this.sseService = sseService;
     this.log = createLogger('ReportService');
-    this._setupEventListeners();
   }
 
-  private _setupEventListeners(): void {
+  registerEventListeners(): void {
     this.emitterService.on(EventTypes.PLAN_DOWNGRADED, (payload) => {
       if (payload.disabledFeatures.includes('reportingAnalytics')) {
         this.reportScheduleDAO
@@ -204,6 +206,24 @@ export class ReportService implements ICronProvider {
     ];
   }
 
+  private async getReportLimitsForClient(cuid: string) {
+    const subscription = await this.subscriptionDAO.findFirst({ cuid });
+    return this.subscriptionPlanConfig.getReportLimits(
+      (subscription?.planName ?? 'essential') as PlanName
+    );
+  }
+
+  private assertEmailRecipientsWithinPlan(
+    emailRecipients: string[],
+    { maxReportEmails }: { maxReportEmails: number }
+  ): void {
+    if (emailRecipients.length > maxReportEmails) {
+      throw new BadRequestError({
+        message: t('report.errors.tooManyEmailRecipients', { max: maxReportEmails }),
+      });
+    }
+  }
+
   // ─── On-demand report generation ──────────────────────────────────
   async requestReport(
     cuid: string,
@@ -212,12 +232,14 @@ export class ReportService implements ICronProvider {
       period: ReportPeriod;
       startDate?: string;
       endDate?: string;
-      propertyId?: string;
+      pid?: string;
       sections?: ReportSection[];
       emailRecipients?: string[];
     }
   ): IPromiseReturnedData<{ reportId: string; status: ReportStatus }> {
-    const { period, propertyId } = body;
+    const { period } = body;
+    // Resolve before any quota is consumed so an unknown pid costs the client nothing
+    const propertyId = await this._resolvePropertyId(cuid, body.pid);
     // executive_summary is always included and doesn't count toward the section limit
     const requestedSections = body.sections?.length ? body.sections : [...REPORT_SECTIONS];
     const sections: ReportSection[] = requestedSections.includes('executive_summary')
@@ -226,21 +248,13 @@ export class ReportService implements ICronProvider {
     const selectableSections = sections.filter((s) => s !== 'executive_summary');
     const emailRecipients = body.emailRecipients || [];
 
-    // ── Plan-based limits ──
-    const subscription = await this.subscriptionDAO.findFirst({ cuid });
-    const planName = (subscription?.planName ?? 'essential') as PlanName;
-    const limits = this.subscriptionPlanConfig.getReportLimits(planName);
-
+    const limits = await this.getReportLimitsForClient(cuid);
     if (selectableSections.length > limits.maxReportSections) {
       throw new BadRequestError({
         message: `Your plan allows up to ${limits.maxReportSections} report sections`,
       });
     }
-    if (emailRecipients.length > limits.maxReportEmails) {
-      throw new BadRequestError({
-        message: `Your plan allows up to ${limits.maxReportEmails} email recipients`,
-      });
-    }
+    this.assertEmailRecipientsWithinPlan(emailRecipients, limits);
 
     // ── Cooldown check (Redis) ──
     await this._checkCooldown(cuid);
@@ -280,22 +294,31 @@ export class ReportService implements ICronProvider {
       emailRecipients,
     });
 
-    this._setCooldown(cuid);
-
     const reportQueue = this.queueFactory.getQueue('reportQueue') as ReportQueue;
-    await reportQueue.addReportJob({
-      reportId: report._id.toString(),
-      cuid,
-      userId,
-      period,
-      startDate,
-      endDate,
-      prevStartDate,
-      prevEndDate,
-      propertyId,
-      sections,
-      emailRecipients,
-    });
+    try {
+      await reportQueue.addReportJob({
+        reportId: report._id.toString(),
+        cuid,
+        userId,
+        period,
+        startDate,
+        endDate,
+        prevStartDate,
+        prevEndDate,
+        propertyId,
+        sections,
+        emailRecipients,
+      });
+    } catch (enqueueError: any) {
+      // A failed enqueue must not consume the quota slot or leave a stuck PENDING report
+      await this._rollBackUnqueuedReport(cuid, report._id.toString(), enqueueError);
+      throw new InternalServerError({
+        message: 'Failed to queue report generation. Please try again.',
+      });
+    }
+
+    // Only start the cooldown once the job is actually queued.
+    this._setCooldown(cuid);
 
     return {
       success: true,
@@ -320,7 +343,7 @@ export class ReportService implements ICronProvider {
       startDate: report.startDate,
       endDate: report.endDate,
       sections: report.sections,
-      failedReason: report.failedReason,
+      // failedReason is withheld: it holds the raw server error, and status FAILED tells the client
       createdAt: report.createdAt,
       completedAt: report.completedAt,
     };
@@ -328,6 +351,7 @@ export class ReportService implements ICronProvider {
     if (report.status === ReportStatus.COMPLETED && report.file?.key) {
       response.presignedUrl = await this.s3Service.getSignedUrl(report.file.key, {
         disposition: 'inline',
+        filename: report.file.filename,
       });
       response.expiresAt = new Date(Date.now() + 3600 * 1000);
       response.filename = report.file.filename;
@@ -371,7 +395,7 @@ export class ReportService implements ICronProvider {
     cuid: string,
     query?: { page?: number; limit?: number; status?: ReportStatus }
   ): IPromiseReturnedData<{
-    reports: IReportDocument[];
+    reports: IReportListItemResponse[];
     pagination?: Record<string, any>;
     meta: {
       maxReportsPerMonth: number;
@@ -382,20 +406,19 @@ export class ReportService implements ICronProvider {
       cooldownRemaining: number;
     };
   }> {
-    const subscription = await this.subscriptionDAO.findFirst({ cuid });
-    const planName = (subscription?.planName ?? 'essential') as PlanName;
-    const limits = this.subscriptionPlanConfig.getReportLimits(planName);
+    const limits = await this.getReportLimitsForClient(cuid);
 
     const [result, cooldownRemaining, usedThisMonth] = await Promise.all([
       this.reportDAO.listByClient(cuid, query),
       this._getCooldownRemaining(cuid),
       this._syncUsageCounter(cuid),
     ]);
+    const reports = await this._withPublicPropertyRefs<IReportListItemResponse>(cuid, result.items);
 
     return {
       success: true,
       data: {
-        reports: result.items,
+        reports,
         pagination: result.pagination,
         meta: {
           ...limits,
@@ -415,15 +438,21 @@ export class ReportService implements ICronProvider {
       frequency: ScheduleFrequency;
       sections?: ReportSection[];
       emailRecipients?: string[];
-      propertyId?: string;
+      pid?: string;
       isActive?: boolean;
     }
   ): IPromiseReturnedData<{ scheduleId: string }> {
+    const propertyId = await this._resolvePropertyId(cuid, body.pid);
     const requestedSections = body.sections?.length ? body.sections : [...REPORT_SECTIONS];
     const sections: ReportSection[] = requestedSections.includes('executive_summary')
       ? requestedSections
       : ['executive_summary', ...requestedSections];
     const nextRunAt = this._computeNextRunAt(body.frequency);
+
+    this.assertEmailRecipientsWithinPlan(
+      body.emailRecipients ?? [],
+      await this.getReportLimitsForClient(cuid)
+    );
 
     const schedule = await this.reportScheduleDAO.upsertSchedule(cuid, {
       cuid,
@@ -431,7 +460,7 @@ export class ReportService implements ICronProvider {
       frequency: body.frequency,
       sections,
       emailRecipients: body.emailRecipients || [],
-      propertyId: body.propertyId,
+      propertyId,
       nextRunAt,
       isActive: body.isActive !== false,
     });
@@ -443,9 +472,14 @@ export class ReportService implements ICronProvider {
     };
   }
 
-  async getSchedule(cuid: string): IPromiseReturnedData<IReportScheduleDocument | null> {
+  async getSchedule(cuid: string): IPromiseReturnedData<IReportScheduleResponse | null> {
     const schedule = await this.reportScheduleDAO.getSchedule(cuid);
-    return { success: true, data: schedule };
+    if (!schedule) return { success: true, data: null };
+
+    const [publicSchedule] = await this._withPublicPropertyRefs<IReportScheduleResponse>(cuid, [
+      schedule,
+    ]);
+    return { success: true, data: publicSchedule };
   }
 
   async deactivateSchedule(cuid: string): IPromiseReturnedData<{ deactivated: boolean }> {
@@ -629,8 +663,16 @@ export class ReportService implements ICronProvider {
       await this.sseService.sendToUser(
         userId,
         cuid,
-        { reportId, presignedUrl, expiresAt, filename },
-        'report:ready'
+        {
+          resource: 'report',
+          action: 'ready',
+          resourceUId: reportId,
+          reportId,
+          presignedUrl,
+          expiresAt,
+          filename,
+        },
+        'resource-event'
       );
 
       this.log.info({ reportId, cuid }, 'Report generation completed');
@@ -725,19 +767,37 @@ export class ReportService implements ICronProvider {
         });
 
         const reportQueue = this.queueFactory.getQueue('reportQueue') as ReportQueue;
-        await reportQueue.addReportJob({
-          reportId: report._id.toString(),
-          cuid: schedule.cuid,
-          userId: schedule.createdBy.toString(),
-          period,
-          startDate,
-          endDate,
-          prevStartDate,
-          prevEndDate,
-          propertyId: schedule.propertyId,
-          sections: schedule.sections,
-          emailRecipients: schedule.emailRecipients,
-        });
+        try {
+          await reportQueue.addReportJob({
+            reportId: report._id.toString(),
+            cuid: schedule.cuid,
+            userId: schedule.createdBy.toString(),
+            period,
+            startDate,
+            endDate,
+            prevStartDate,
+            prevEndDate,
+            propertyId: schedule.propertyId,
+            sections: schedule.sections,
+            emailRecipients: schedule.emailRecipients,
+          });
+        } catch (enqueueError: any) {
+          await this._rollBackUnqueuedReport(schedule.cuid, report._id.toString(), enqueueError);
+          // Still advance nextRunAt, even if the rollback failed, so the schedule does not
+          // re-fire this window (and re-create reports) on every later cron run.
+          try {
+            await this.reportScheduleDAO.advanceNextRunAt(
+              schedule._id.toString(),
+              this._computeNextRunAt(schedule.frequency)
+            );
+          } catch (error: any) {
+            this.log.warn(
+              { error: error.message, cuid: schedule.cuid, scheduleId: schedule._id.toString() },
+              'Could not advance nextRunAt after a failed enqueue; the schedule may run again'
+            );
+          }
+          continue;
+        }
 
         const nextRunAt = this._computeNextRunAt(schedule.frequency);
         await this.reportScheduleDAO.advanceNextRunAt(schedule._id.toString(), nextRunAt);
@@ -759,6 +819,82 @@ export class ReportService implements ICronProvider {
   }
 
   // ─── Private helpers ──────────────────────────────────────────────
+
+  /**
+   * Undoes a report whose job never reached the queue: deletes the PENDING report and refunds
+   * its quota slot. Each step runs on its own, so one failing doesn't skip the other, and a
+   * failure is logged for manual reconciliation (the usage sync also corrects the count).
+   */
+  private async _rollBackUnqueuedReport(
+    cuid: string,
+    reportId: string,
+    enqueueError: any
+  ): Promise<void> {
+    this.log.error(
+      { error: enqueueError?.message, cuid, reportId },
+      'Failed to enqueue report job — rolling back report + quota'
+    );
+
+    try {
+      await this.reportDAO.deleteItem({ _id: reportId });
+    } catch (error: any) {
+      this.log.warn(
+        { error: error.message, cuid, reportId },
+        'Rollback: could not delete the unqueued PENDING report'
+      );
+    }
+
+    try {
+      await this.subscriptionDAO.incrementUsageCounter(
+        cuid,
+        'reportGenerationUsage.countThisPeriod',
+        -1
+      );
+    } catch (error: any) {
+      this.log.warn(
+        { error: error.message, cuid, reportId },
+        'Rollback: could not refund the report quota slot'
+      );
+    }
+  }
+
+  /** Resolves a client-supplied pid to the internal property _id string stored on reports. */
+  private async _resolvePropertyId(cuid: string, pid?: string): Promise<string | undefined> {
+    if (!pid) return undefined;
+    const property = await this.propertyDAO.findFirst({ pid, cuid, deletedAt: null });
+    if (!property) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
+    }
+    return property._id.toString();
+  }
+
+  /** Swaps the stored propertyId (_id) on reports/schedules for the property's public pid. */
+  private async _withPublicPropertyRefs<T>(
+    cuid: string,
+    docs: Array<IReportDocument | IReportScheduleDocument>
+  ): Promise<T[]> {
+    const plainDocs = docs.map((doc) =>
+      typeof (doc as any).toObject === 'function' ? doc.toObject() : { ...doc }
+    ) as Array<Record<string, any>>;
+
+    const propertyObjectIds = [
+      ...new Set(plainDocs.map((doc) => doc.propertyId).filter(Boolean) as string[]),
+    ]
+      .filter((id) => Types.ObjectId.isValid(id))
+      .map((id) => new Types.ObjectId(id));
+    const properties = propertyObjectIds.length
+      ? ((await this.propertyDAO.aggregate([
+          { $match: { _id: { $in: propertyObjectIds }, cuid } },
+          { $project: { _id: 1, pid: 1 } },
+        ])) as Array<{ _id: Types.ObjectId; pid: string }>)
+      : [];
+    const pidByPropertyId = new Map(properties.map((p) => [p._id.toString(), p.pid]));
+
+    return plainDocs.map(({ propertyId, ...rest }) => ({
+      ...rest,
+      pid: propertyId ? pidByPropertyId.get(String(propertyId)) : undefined,
+    })) as T[];
+  }
 
   private async _aggregateData(
     cuid: string,
@@ -1157,9 +1293,9 @@ export class ReportService implements ICronProvider {
 
       const trackedCount = subscription.reportGenerationUsage?.countThisPeriod ?? 0;
 
-      this.log.info(
+      this.log.debug(
         { cuid, periodStart: new Date(periodStart).toISOString(), actualCount, trackedCount },
-        '>>> Usage counter sync check'
+        'Report usage counter sync check'
       );
 
       if (actualCount !== trackedCount) {

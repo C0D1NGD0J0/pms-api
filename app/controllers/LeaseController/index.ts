@@ -33,12 +33,18 @@ export class LeaseController {
 
   createLease = async (req: AppRequest, res: Response) => {
     const { cuid } = req.params;
-    const result = await this.leaseService.createLease(cuid, req.body, req.context);
+    // The service uploads `leaseDocument[i].file` parts and saves them with the lease in the
+    // same write, so the response already lists them on lease.leaseDocuments.
+    const result = await this.leaseService.createLease(
+      cuid,
+      req.body,
+      req.context,
+      req.scannedFiles
+    );
 
-    res.status(httpStatusCodes.OK).json({
-      success: true,
-      data: result,
-    });
+    // `documents` matches the lease detail GET: signed URLs, filtered for the viewer's role
+    const documents = this.leaseService.documentsForViewer(result.data, req.context.currentuser!);
+    res.status(httpStatusCodes.OK).json({ success: true, data: { ...result, documents } });
   };
 
   getFilteredLeases = async (req: AppRequest, res: Response) => {
@@ -60,14 +66,13 @@ export class LeaseController {
       'terminated',
       'cancelled',
       'expired',
-      'renewed',
       'active',
       'draft',
     ]);
     const filterOpts = {
       status: VALID_LEASE_STATUSES.has(filter.status) ? filter.status : undefined,
+      // tenantId is never taken from the client; the service scopes a tenant to their own leases
       search: typeof filter.search === 'string' ? filter.search : undefined,
-      tenantId: typeof filter.tenantId === 'string' ? filter.tenantId : undefined,
       unitPuid: typeof filter.unitPuid === 'string' ? filter.unitPuid : undefined,
     };
 
@@ -91,14 +96,32 @@ export class LeaseController {
   };
 
   updateLease = async (req: AppRequest, res: Response) => {
-    const { luid } = req.params;
+    const { cuid, luid } = req.params;
     const updateData = req.body;
     const cxt = req.context;
 
     this.log.info(`Updating lease ${luid}`);
+    // Files are uploaded only once the edit is accepted, then attached in this same request
     const result = await this.leaseService.updateLease(cxt, luid, updateData);
+    const leaseWithDocuments = await this.leaseService.addUploadedDocuments(
+      cuid,
+      luid,
+      req.scannedFiles,
+      cxt.currentuser!.sub
+    );
 
-    res.status(httpStatusCodes.OK).json(result);
+    res.status(httpStatusCodes.OK).json(
+      leaseWithDocuments
+        ? {
+            ...result,
+            data: {
+              ...(result.data ?? {}),
+              lease: leaseWithDocuments,
+              documents: this.leaseService.documentsForViewer(leaseWithDocuments, cxt.currentuser!),
+            },
+          }
+        : result
+    );
   };
 
   deleteLease = async (req: AppRequest, res: Response) => {
@@ -110,7 +133,14 @@ export class LeaseController {
 
   activateLease = async (req: AppRequest, res: Response) => {
     const { cuid, luid } = req.params;
-    const result = await this.leaseService.activateLease(cuid, luid, req.context);
+    // The signed copy arrives as the multipart 'signedDocument' file (diskUpload + scanFile)
+    const result = await this.leaseService.activateLease(
+      cuid,
+      luid,
+      req.body,
+      req.context,
+      req.scannedFiles
+    );
     res.status(httpStatusCodes.OK).json(result);
   };
 
@@ -160,13 +190,24 @@ export class LeaseController {
   uploadLeaseDocument = async (req: AppRequest, res: Response) => {
     const { cuid, luid } = req.params;
     const userId = req.context.currentuser!.sub;
-    const result = await this.leaseService.uploadLeaseDocument(cuid, luid, req.file, userId);
+    // diskUpload fills req.files / req.scannedFiles (never req.file); upload to S3 here
+    const [document] = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'lease',
+      resourceId: luid,
+      fieldName: 'leaseDocument',
+      actorId: userId,
+    });
+    const result = await this.leaseService.uploadLeaseDocument(cuid, luid, document, userId);
     res.status(httpStatusCodes.OK).json(result);
   };
 
   getLeaseDocument = async (req: AppRequest, res: Response) => {
     const { cuid, luid } = req.params;
-    const result = await this.leaseService.getLeaseDocumentUrl(cuid, luid);
+    const result = await this.leaseService.getLeaseDocumentUrl(
+      cuid,
+      luid,
+      req.context.currentuser!
+    );
     res.status(httpStatusCodes.OK).json(result);
   };
 
@@ -182,18 +223,6 @@ export class LeaseController {
     let result;
 
     switch (action) {
-      case 'manual': {
-        const { cuid: manualCuid, luid: manualLuid } = req.params;
-        const { currentuser: manualUser } = req.context;
-        const { signedBy } = req.body;
-        result = await this.leaseService.markAsManualySigned(
-          manualCuid,
-          manualLuid,
-          signedBy || [],
-          manualUser!.sub
-        );
-        break;
-      }
       case 'cancel': {
         const { cuid: cancelCuid, luid: cancelLuid } = req.params;
         const { currentuser } = req.context;
@@ -283,14 +312,15 @@ export class LeaseController {
           progress: jobStatus.progress,
           result: jobStatus.result,
           completedOn: jobStatus.completedOn,
-          failedReason: jobStatus.failedReason,
+          // The raw failure is a server error message; it stays in the logs and job record
+          failedReason: jobStatus.failedReason ? 'Failed to generate the lease PDF' : undefined,
         },
       });
     } catch (error) {
       this.log.error({ error, jobId }, 'Failed to get job status');
       res.status(httpStatusCodes.INTERNAL_SERVER_ERROR).json({
         success: false,
-        message: error instanceof Error ? error.message : 'Failed to get job status',
+        message: 'Failed to get job status',
       });
     }
   };

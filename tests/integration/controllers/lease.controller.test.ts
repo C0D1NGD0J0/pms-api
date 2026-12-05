@@ -6,7 +6,7 @@ import { Application } from 'express';
 import { container } from '@di/index';
 import { ROLES } from '@shared/constants/roles.constants';
 import GuestPassModel from '@models/guestPass/guestpass.model';
-import { Subscription, PropertyUnit, Property, Lease } from '@models/index';
+import { Subscription, PropertyUnit, Property, Lease, User } from '@models/index';
 import { ILeaseESignatureStatusEnum, LeaseStatus, LeaseType } from '@interfaces/lease.interface';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
 
@@ -157,6 +157,23 @@ describe('LeaseController Integration Tests', () => {
       unitNumber: '101',
     });
 
+    // The lease API takes short public ids (SHORT_UID_REGEX); the factories' ids are longer
+    // (written through the driver: the models treat these ids as immutable)
+    await Property.collection.updateOne(
+      { _id: testProperty._id },
+      { $set: { pid: 'LEASECTLPRP1' } }
+    );
+    await PropertyUnit.collection.updateOne(
+      { _id: testUnit._id },
+      { $set: { puid: 'LEASECTLUNT1' } }
+    );
+    await User.collection.updateOne({ _id: testTenant._id }, { $set: { uid: 'LEASECTLTNT1' } });
+    await User.collection.updateOne({ _id: testManager._id }, { $set: { uid: 'LEASECTLMGR1' } });
+    testProperty = await Property.findById(testProperty._id);
+    testUnit = await PropertyUnit.findById(testUnit._id);
+    testTenant = await User.findById(testTenant._id);
+    testManager = await User.findById(testManager._id);
+
     // Create auth tokens
     managerToken = createAuthToken(testManager);
     tenantToken = createAuthToken(testTenant);
@@ -174,12 +191,10 @@ describe('LeaseController Integration Tests', () => {
   describe('POST /api/v1/leases/:cuid - Create Lease', () => {
     it('should create a lease successfully with manager role', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -213,12 +228,10 @@ describe('LeaseController Integration Tests', () => {
 
     it('should return 403 for staff user without lease create permission', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1005,16 +1018,29 @@ describe('LeaseController Integration Tests', () => {
       });
     });
 
-    it('should activate a DRAFT lease successfully', async () => {
+    // The full activation (multipart signed copy upload) is covered in lease.documentUpload.test.ts
+    it('should require a signedDate', async () => {
       const response = await request(app)
         .post(`/api/v1/leases/${testClient.cuid}/${testLease.luid}/activate`)
         .set('Cookie', authCookie(managerToken))
         .set('idempotency-key', `activate-${Date.now()}`)
         .send({});
 
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.data).toBeDefined();
+      expect(response.status).toBe(422);
+      expect(response.body.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: 'signedDate' })])
+      );
+    });
+
+    it('should require the signed copy of the lease', async () => {
+      const response = await request(app)
+        .post(`/api/v1/leases/${testClient.cuid}/${testLease.luid}/activate`)
+        .set('Cookie', authCookie(managerToken))
+        .set('idempotency-key', `activate-nofile-${Date.now()}`)
+        .send({ signedDate: new Date().toISOString().split('T')[0] });
+
+      expect(response.status).toBe(422);
+      expect((await Lease.findById(testLease._id))!.status).toBe(LeaseStatus.DRAFT);
     });
   });
 
@@ -1032,9 +1058,10 @@ describe('LeaseController Integration Tests', () => {
           unitId: testUnit._id,
           address: testProperty.address.fullAddress,
         },
+        // Relative to today: the termination below is 45 days out and must stay inside the lease
         duration: {
-          startDate: new Date('2025-01-01'),
-          endDate: new Date('2026-12-31'),
+          startDate: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
+          endDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
         },
         fees: {
           rentAmount: 150000,
@@ -1259,11 +1286,135 @@ describe('LeaseController Integration Tests', () => {
       expect(response.body.message).toContain('renewal');
     });
 
+    it("accepts the lease's public ids and rejects ObjectIds or another tenant", async () => {
+      const send = (body: Record<string, unknown>, key: string) =>
+        request(app)
+          .post(`/api/v1/leases/${testClient.cuid}/${testLease.luid}/lease_renewal`)
+          .set('Cookie', authCookie(adminToken))
+          .set('idempotency-key', `renewal-${key}-${Date.now()}`)
+          .send(body);
+
+      const objectIdResponse = await send(
+        { property: { pid: testProperty._id.toString() } },
+        'oid'
+      );
+      expect(objectIdResponse.status).toBe(422);
+
+      const otherTenantResponse = await send({ tenantInfo: { uid: 'OTHERTENANT1' } }, 'other');
+      expect(otherTenantResponse.status).toBe(400);
+
+      const response = await send(
+        {
+          property: { pid: testProperty.pid, puid: testUnit.puid },
+          tenantInfo: { uid: testTenant.uid },
+        },
+        'uids'
+      );
+      expect(response.status).toBe(200);
+      expect(response.body.data.property.id.toString()).toBe(testProperty._id.toString());
+    });
+
     it('should return 401 without authentication', async () => {
       await request(app)
         .post(`/api/v1/leases/${testClient.cuid}/${testLease.luid}/lease_renewal`)
         .send({})
         .expect(401);
+    });
+  });
+
+  describe('POST /api/v1/leases/:cuid/:luid/approve - Approve Draft Renewal', () => {
+    let originalLease: any;
+    let renewal: any;
+    let addToPdfQueue: jest.Mock;
+    let getQueueSpy: jest.SpyInstance;
+    const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+    beforeEach(async () => {
+      const baseLease = {
+        cuid: testClient.cuid,
+        tenantId: testTenant._id,
+        property: {
+          id: testProperty._id,
+          unitId: testUnit._id,
+          address: testProperty.address.fullAddress,
+        },
+        fees: {
+          rentAmount: 150000,
+          securityDeposit: 300000,
+          rentDueDay: 1,
+          currency: 'USD',
+          acceptedPaymentMethod: 'e-transfer',
+        },
+        type: LeaseType.FIXED_TERM,
+        createdBy: testManager._id,
+        signingMethod: 'electronic' as const,
+      };
+      originalLease = await Lease.create({
+        ...baseLease,
+        leaseNumber: `LEASE-ORIG-${Date.now()}`,
+        duration: { startDate: daysFromNow(-345), endDate: daysFromNow(20) },
+        status: LeaseStatus.ACTIVE,
+        approvalStatus: 'approved',
+        signedDate: new Date(),
+        eSignature: createMockESignature(),
+        signatures: createMockSignatures(testTenant._id),
+        leaseDocuments: createMockLeaseDocuments(testManager._id),
+      } as any);
+      // Manual renewals by a manager are created already approved but still in draft_renewal
+      renewal = await Lease.create({
+        ...baseLease,
+        leaseNumber: `LEASE-RENEWAL-${Date.now()}`,
+        previousLeaseId: originalLease._id,
+        duration: { startDate: daysFromNow(21), endDate: daysFromNow(386) },
+        status: LeaseStatus.DRAFT_RENEWAL,
+        approvalStatus: 'approved',
+        eSignature: { status: ILeaseESignatureStatusEnum.NOT_SENT, provider: 'boldsign' },
+      } as any);
+
+      addToPdfQueue = jest.fn().mockResolvedValue({ id: 'pdf-job-1' });
+      const queueFactory: any = container.resolve('queueFactory');
+      const realGetQueue = queueFactory.getQueue.bind(queueFactory);
+      getQueueSpy = jest
+        .spyOn(queueFactory, 'getQueue')
+        .mockImplementation((name: any) =>
+          name === 'pdfGeneratorQueue' ? ({ addToPdfQueue } as any) : realGetQueue(name)
+        );
+    });
+
+    afterEach(() => {
+      getQueueSpy.mockRestore();
+    });
+
+    it('moves a draft renewal to ready_for_signature and queues its PDF', async () => {
+      const response = await request(app)
+        .post(`/api/v1/leases/${testClient.cuid}/${renewal.luid}/approve`)
+        .set('Cookie', authCookie(managerToken))
+        .set('idempotency-key', `approve-renewal-${Date.now()}`)
+        .send({});
+
+      expect(response.status).toBe(200);
+      expect(response.body.success).toBe(true);
+      const saved = await Lease.findById(renewal._id).lean();
+      expect(saved!.status).toBe(LeaseStatus.READY_FOR_SIGNATURE);
+      expect(saved!.approvalStatus).toBe('approved');
+      expect(addToPdfQueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resource: expect.objectContaining({ resourceId: renewal._id.toString() }),
+        })
+      );
+    });
+
+    it('does not let staff approve a draft renewal', async () => {
+      const response = await request(app)
+        .post(`/api/v1/leases/${testClient.cuid}/${renewal.luid}/approve`)
+        .set('Cookie', authCookie(staffToken))
+        .set('idempotency-key', `approve-renewal-staff-${Date.now()}`)
+        .send({});
+
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      const saved = await Lease.findById(renewal._id).lean();
+      expect(saved!.status).toBe(LeaseStatus.DRAFT_RENEWAL);
+      expect(addToPdfQueue).not.toHaveBeenCalled();
     });
   });
 
@@ -1349,12 +1500,10 @@ describe('LeaseController Integration Tests', () => {
   describe('Internal Notes - Create and Update', () => {
     it('should create a lease with internal notes', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1374,7 +1523,7 @@ describe('LeaseController Integration Tests', () => {
           {
             note: 'This is a test note',
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
         ],
@@ -1436,13 +1585,13 @@ describe('LeaseController Integration Tests', () => {
           {
             note: 'Initial note',
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
           {
             note: 'Second note added',
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
         ],
@@ -1463,12 +1612,10 @@ describe('LeaseController Integration Tests', () => {
     it('should reject notes exceeding 2000 characters', async () => {
       const longNote = 'a'.repeat(2001);
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1488,7 +1635,7 @@ describe('LeaseController Integration Tests', () => {
           {
             note: longNote,
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
         ],
@@ -1505,12 +1652,10 @@ describe('LeaseController Integration Tests', () => {
 
     it('should reject notes without required author info', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1545,12 +1690,10 @@ describe('LeaseController Integration Tests', () => {
 
     it('should handle empty notes array', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1583,12 +1726,10 @@ describe('LeaseController Integration Tests', () => {
 
     it('should create a lease with HTML notes', async () => {
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1609,7 +1750,7 @@ describe('LeaseController Integration Tests', () => {
             note: 'This is a test note',
             html: '<p>This is a <b>test</b> note</p>',
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
         ],
@@ -1634,12 +1775,10 @@ describe('LeaseController Integration Tests', () => {
     it('should reject HTML exceeding 10000 characters', async () => {
       const longHtml = '<p>' + 'a'.repeat(10001) + '</p>';
       const leaseData = {
-        tenantInfo: {
-          id: testTenant._id.toString(),
-        },
+        tenantInfo: { uid: testTenant.uid },
         property: {
-          id: testProperty._id.toString(),
-          unitId: testUnit._id.toString(),
+          pid: testProperty.pid,
+          puid: testUnit.puid,
           address: testProperty.address.fullAddress,
         },
         duration: {
@@ -1660,7 +1799,7 @@ describe('LeaseController Integration Tests', () => {
             note: 'Short text',
             html: longHtml,
             author: 'Test Manager',
-            authorId: testManager._id.toString(),
+            authorId: testManager.uid,
             timestamp: new Date().toISOString(),
           },
         ],

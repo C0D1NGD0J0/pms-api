@@ -118,6 +118,10 @@ const InvitationSchema = new Schema<IInvitationDocument>(
       lastReminderSent: {
         type: Date,
       },
+      // Set when the invitation email failed on every attempt; cleared on resend
+      emailFailedAt: {
+        type: Date,
+      },
     },
     acceptedAt: {
       type: Date,
@@ -141,9 +145,10 @@ const InvitationSchema = new Schema<IInvitationDocument>(
     declinedAt: {
       type: Date,
     },
+    // vuid of the vendor organisation a team-member invitation joins
     linkedVendorUid: {
-      type: Schema.Types.ObjectId,
-      ref: 'User',
+      type: String,
+      trim: true,
       index: true,
       default: null,
     },
@@ -226,7 +231,5 @@ InvitationSchema.methods.accept = function (
 };
 
 const InvitationModel = model<IInvitationDocument>('Invitation', InvitationSchema);
-
-InvitationModel.syncIndexes();
 
 export default InvitationModel;

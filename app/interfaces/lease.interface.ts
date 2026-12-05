@@ -10,17 +10,27 @@ export enum LeaseStatus {
   TERMINATED = 'terminated',
   COMPLETED = 'completed',
   CANCELLED = 'cancelled',
-  RENEWED = 'renewed',
   EXPIRED = 'expired',
   ACTIVE = 'active',
   DRAFT = 'draft',
 }
 
+// Structured termination reasons; all but OTHER waive the notice period
+export enum LeaseTerminationReasonCode {
+  MUTUAL_AGREEMENT = 'mutual_agreement',
+  LEASE_VIOLATION = 'lease_violation',
+  PROPERTY_SALE = 'property_sale',
+  NON_PAYMENT = 'non_payment',
+  EMERGENCY = 'emergency',
+  OTHER = 'other',
+}
+
 export enum ILeaseESignatureStatusEnum {
-  COMPLETED = 'completed',
+  NOT_SENT = 'not-sent',
   DECLINED = 'declined',
   SIGNED = 'signed',
   VOIDED = 'voided',
+  FAILED = 'failed',
   DRAFT = 'draft',
   SENT = 'sent',
 }
@@ -47,6 +57,7 @@ export interface ILease {
   generateFirstPaymentOnActivation?: boolean;
   previousLeaseId?: Types.ObjectId | string;
   approvalDetails?: ILeaseApprovalEntry[];
+  activatedBy?: Types.ObjectId | string;
   signingMethod: SigningMethod | string;
   leaseDocuments?: ILeaseDocumentItem[];
   approvalStatus?: LeaseApprovalStatus;
@@ -75,6 +86,7 @@ export interface ILease {
   petPolicy?: IPetPolicy;
   leaseNumber: string;
   status: LeaseStatus;
+  activatedAt?: Date;
   signedDate?: Date;
   fees: ILeaseFees;
   deletedAt?: Date;
@@ -127,7 +139,7 @@ export interface ILeaseFinancialSummary {
  */
 export type LeasePreviewData = {
   petPolicy?: IPetPolicy;
-  renewalOptions?: Omit<IRenewalOptions, 'requireApproval' | 'autoApproveRenewal'>;
+  renewalOptions?: Omit<IRenewalOptions, 'autoApproveRenewal'>;
   coTenants?: ICoTenant[];
   legalTerms?: ILegalTerms;
   managementCompanyAddress?: string | null;
@@ -168,12 +180,6 @@ export type LeasePreviewData = {
 };
 
 export interface ILeaseFormData {
-  tenantInfo: {
-    id: string | null; // if existing tenant
-    email?: string; // required when inviting new tenant
-    firstName?: string; // required when inviting new tenant
-    lastName?: string; // required when inviting new tenant
-  };
   fees: Pick<
     ILeaseFees,
     | 'rentAmount'
@@ -185,10 +191,15 @@ export interface ILeaseFormData {
     | 'lateFeeType'
     | 'lateFeePercentage'
     | 'acceptedPaymentMethod'
+    | 'processingFeePayer'
   >;
-  property: Pick<ILeaseProperty, 'id' | 'address'> & {
-    unitId?: string;
+  tenantInfo: {
+    id: string | null; // if existing tenant
+    email?: string; // required when inviting new tenant
+    firstName?: string; // required when inviting new tenant
+    lastName?: string; // required when inviting new tenant
   };
+  property: Pick<ILeaseProperty, 'id' | 'address' | 'managedBy' | 'unitId'>;
   duration: Pick<ILeaseDuration, 'startDate' | 'endDate' | 'moveInDate'>;
   leaseDocument?: ILeaseDocumentItem[];
   utilitiesIncluded?: UtilityType[];
@@ -268,12 +279,31 @@ export interface IRenewalMetadata {
   canRenew: boolean;
 }
 
+export interface ILeaseFees {
+  acceptedPaymentMethod?: PaymentMethodType;
+  // Who pays the bank (ACH/PAD) processing fee; only applies to auto-debit leases
+  processingFeePayer?: ProcessingFeePayer;
+  paymentFrequency?: RentPaymentFrequency; // missing = monthly
+  // Shown to the tenant for offline payments (e.g. the landlord's bank details for a wire)
+  paymentInstructions?: string;
+  lateFeePercentage?: number;
+  // Annual leases: the amount billed once per lease-year. rentAmount is then annual / 12.
+  annualRentAmount?: number;
+  lateFeeType?: LateFeeType;
+  securityDeposit: number;
+  lateFeeAmount?: number;
+  lateFeeDays?: number;
+  rentAmount: number; // always the monthly amount
+  rentDueDay: number; // 1-31; annual leases are due on the start-date anniversary instead
+  currency: string;
+}
+
 /**
  * Lease preview request data from frontend
  * Used to generate lease document preview before actual lease creation
  */
 export interface ILeasePreviewRequest {
-  renewalOptions?: Omit<IRenewalOptions, 'requireApproval' | 'autoApproveRenewal'>;
+  renewalOptions?: Omit<IRenewalOptions, 'autoApproveRenewal'>;
   signingMethod: SigningMethod | string;
   utilitiesIncluded?: UtilityType[];
   templateType: LeaseTemplateType;
@@ -381,6 +411,50 @@ export interface ILeaseListItem {
   luid: string;
 }
 
+/**
+ * Lease create/update request body. The client names the property, unit, tenant and manager by
+ * their public ids; the service resolves them (scoped to the client) into ILeaseFormData's
+ * ObjectId refs.
+ */
+export interface ILeaseRequestData extends Omit<ILeaseFormData, 'tenantInfo' | 'property'> {
+  tenantInfo: {
+    uid?: string; // existing tenant's user uid
+    email?: string; // required when inviting new tenant
+    firstName?: string; // required when inviting new tenant
+    lastName?: string; // required when inviting new tenant
+  };
+  property: {
+    pid: string;
+    puid?: string;
+    address?: ILeaseProperty['address'];
+    managedBy?: string; // user uid of the lease's property manager
+  };
+}
+
+export interface ILeaseSignature {
+  landlordInfo?: {
+    name: string;
+    email: string;
+    phone?: string;
+  };
+  coTenantInfo?: {
+    name: string;
+    email: string;
+    phone: string;
+  };
+  // Name/email as recorded when a lease is marked as manually signed
+  signerInfo?: {
+    name: string;
+    email: string;
+  };
+  signatureMethod: 'manual' | 'electronic';
+  userId?: Types.ObjectId | string;
+  providerSignatureId?: string;
+  ipAddress?: string;
+  role: SignerRole;
+  signedAt?: Date;
+}
+
 export interface ILeaseActivityEvent {
   type:
     | 'created'
@@ -403,17 +477,6 @@ export interface ILeaseActivityEvent {
   userName?: string;
   timestamp: Date;
   notes?: string;
-}
-
-export interface IRenewalOptions {
-  daysBeforeExpiryToAutoSendSignature?: number;
-  daysBeforeExpiryToGenerateRenewal?: number;
-  enableAutoSendForSignature?: boolean;
-  autoApproveRenewal?: boolean; // Skip admin review, go straight to ready_for_signature
-  renewalTermMonths?: number;
-  requireApproval?: boolean; // Require admin review before sending for signature
-  noticePeriodDays?: number;
-  autoRenew: boolean;
 }
 
 /**
@@ -453,23 +516,32 @@ export interface IRentRollItem {
   luid: string;
 }
 
-export interface ILeaseSignature {
-  landlordInfo?: {
-    name: string;
-    email: string;
-    phone?: string;
+/** Dashboard row for a tenant renewal request awaiting a manager decision */
+export interface IPendingRenewalRequestItem {
+  property: { pid?: string; name?: string; address?: string; unitNumber?: string; puid?: string };
+  tenant: { uid?: string; email?: string; fullName: string };
+  requestedTermMonths?: number;
+  currentEndDate: Date;
+  leaseNumber: string;
+  submittedAt: Date;
+  holdUntil?: Date;
+  message?: string;
+  luid: string;
+}
+
+/** Embedded subdocument on the Lease model -- tenant requests lease renewal */
+export interface IRenewalRequest {
+  decision?: {
+    // 'system' when the expiry cron auto-rejects an unreviewed request
+    decidedBy: Types.ObjectId | 'system';
+    decidedAt: Date;
+    rejectionReason?: string;
   };
-  coTenantInfo?: {
-    name: string;
-    email: string;
-    phone: string;
-  };
-  signatureMethod: 'manual' | 'electronic';
-  userId?: Types.ObjectId | string;
-  providerSignatureId?: string;
-  ipAddress?: string;
-  role: SignerRole;
-  signedAt?: Date;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedTermMonths?: number;
+  submittedAt: Date;
+  message?: string;
+  holdUntil?: Date;
 }
 
 export interface IRentRollReport {
@@ -484,6 +556,16 @@ export interface IRentRollReport {
   items: IRentRollItem[];
   propertyName?: string;
   generatedAt: Date;
+}
+
+export interface IRenewalOptions {
+  daysBeforeExpiryToAutoSendSignature?: number;
+  daysBeforeExpiryToGenerateRenewal?: number;
+  enableAutoSendForSignature?: boolean;
+  autoApproveRenewal?: boolean; // System-generated renewals skip manager review (default false)
+  renewalTermMonths?: number;
+  noticePeriodDays?: number;
+  autoRenew: boolean;
 }
 
 export interface LeaseESignatureCompletedPayload {
@@ -530,6 +612,17 @@ export interface ILeaseUserPermissions {
   canEdit: boolean;
 }
 
+/**
+ * Lease renewal request body. A renewal copies the lease's property, unit and tenant, so their
+ * public ids, when sent, must name the lease being renewed; the manager (a user uid) may change.
+ */
+export interface ILeaseRenewalRequestData
+  extends Partial<Omit<ILeaseFormData, 'tenantInfo' | 'property' | 'internalNotes'>> {
+  property?: Partial<Pick<ILeaseRequestData['property'], 'pid' | 'puid' | 'managedBy'>>;
+  tenantInfo?: Pick<ILeaseRequestData['tenantInfo'], 'uid'>;
+  internalNotes?: string; // a single free-text note
+}
+
 export interface LeaseESignatureSentPayload {
   signers: Array<{
     name: string;
@@ -547,8 +640,8 @@ export interface LeaseESignatureSentPayload {
 
 export interface ILeaseDocumentItem {
   status: 'active' | 'inactive' | 'failed' | 'deleted';
-  documentType?: 'lease_agreement' | 'other';
   uploadedBy: Types.ObjectId | string;
+  documentType?: LeaseDocumentType;
   mimeType?: string;
   uploadedAt?: Date;
   filename: string;
@@ -572,18 +665,6 @@ export interface ILeaseTimeline {
   endDate: Date;
 }
 
-export interface ILeaseFees {
-  acceptedPaymentMethod?: PaymentMethodType;
-  lateFeePercentage?: number;
-  lateFeeType?: LateFeeType;
-  securityDeposit: number;
-  lateFeeAmount?: number;
-  lateFeeDays?: number;
-  rentAmount: number;
-  rentDueDay: number; // 1-31
-  currency: string;
-}
-
 /**
  * Offboarding Status (derived at query time — not persisted)
  */
@@ -595,20 +676,6 @@ export interface IOffboardingStatus {
   leaseTerminated: boolean;
   terminationDate?: Date;
   depositAmount?: number;
-}
-
-/** Embedded subdocument on the Lease model -- tenant requests lease renewal */
-export interface IRenewalRequest {
-  decision?: {
-    decidedBy: Types.ObjectId;
-    decidedAt: Date;
-    rejectionReason?: string;
-  };
-  status: 'pending' | 'approved' | 'rejected';
-  requestedTermMonths?: number;
-  submittedAt: Date;
-  message?: string;
-  holdUntil?: Date;
 }
 
 export interface ILeaseESignature {
@@ -669,6 +736,14 @@ export interface IESignatureRequestData {
   provider: 'boldsign' | 'pandadoc';
   testMode?: boolean;
   message?: string;
+}
+
+export interface ILeaseTerminationData {
+  reasonCode?: LeaseTerminationReasonCode | `${LeaseTerminationReasonCode}`;
+  terminationDate: Date | string;
+  moveOutDate?: Date | string;
+  terminationReason: string;
+  notes?: string;
 }
 
 export interface LeaseESignatureFailedPayload {
@@ -755,11 +830,10 @@ export type LeaseTemplateType =
   | 'commercial-retail'
   | 'short-term-rental';
 
-export interface ILeaseTerminationData {
-  terminationDate: Date | string;
-  moveOutDate?: Date | string;
-  terminationReason: string;
-  notes?: string;
+/** Renewal terms once the request's public ids are resolved (managedBy is the manager's ObjectId) */
+export interface ILeaseRenewalData
+  extends Omit<ILeaseRenewalRequestData, 'property' | 'tenantInfo'> {
+  property?: { managedBy?: Types.ObjectId };
 }
 
 export interface ILeaseQueryOptions {
@@ -818,6 +892,14 @@ export interface IVacateRequestDecision {
   approved: boolean;
 }
 
+/** Body of POST /leases/:cuid/:luid/activate (the signed copy arrives as the 'signedDocument' file) */
+export interface ILeaseActivationData {
+  signedBy?: IManualSigner[];
+  moveInDate?: Date;
+  signedDate: Date;
+  notes?: string;
+}
+
 export type LeasePropertyType =
   | 'apartment'
   | 'house'
@@ -826,16 +908,25 @@ export type LeasePropertyType =
   | 'commercial'
   | 'industrial';
 
-export interface ILeaseActivationData {
-  signedDate?: Date | string;
-  moveInDate?: Date | string;
-  notes?: string;
+/** Result of a manager's renewal request decision; renewalLuid links to the draft renewal */
+export interface IRenewalRequestDecisionResult {
+  renewalLuid: string | null;
+  lease: ILeaseDocument;
 }
 
 export interface ICoTenant {
   occupation?: string;
   email: string;
   phone: string;
+  name: string;
+}
+
+export type PaymentMethodType = 'auto-debit' | 'cash' | 'e-transfer' | 'check' | 'bank-transfer';
+
+/** A signer recorded by hand when a lease is activated manually */
+export interface IManualSigner {
+  role: SignerRole;
+  email: string;
   name: string;
 }
 
@@ -849,8 +940,12 @@ export type SignerRole = 'tenant' | 'co_tenant' | 'landlord' | 'property_manager
 
 export type LeaseApprovalStatus = 'approved' | 'rejected' | 'pending' | 'draft';
 
-export type PaymentMethodType = 'auto-debit' | 'cash' | 'e-transfer' | 'check';
+export type LeaseDocumentType = 'lease_agreement' | 'signed_lease' | 'other';
 
 export type VacateRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export type RentPaymentFrequency = 'monthly' | 'annual';
+
+export type ProcessingFeePayer = 'landlord' | 'tenant';
 
 export type LateFeeType = 'fixed' | 'percentage';

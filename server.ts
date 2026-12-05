@@ -4,10 +4,8 @@ process.env.PROCESS_TYPE = 'api';
 import http from 'http';
 import { asValue } from 'awilix';
 import { createClient } from 'redis';
-import { container } from '@di/index';
 import * as Sentry from '@sentry/node';
 import { IAppSetup, App } from '@root/app';
-import { createLogger } from '@utils/index';
 import { envVariables } from '@shared/config';
 import express, { Application } from 'express';
 import { closeSharedDLQ } from '@queues/index';
@@ -15,6 +13,9 @@ import { PidManager } from '@utils/pid-manager';
 import { Server as SocketIOServer } from 'socket.io';
 import { runSchemaSync } from '@database/schema-sync';
 import { createAdapter } from '@socket.io/redis-adapter';
+import { EventListenerSetup, container } from '@di/index';
+import { s3ErrorLogUploader } from '@utils/errorLogArchive';
+import { getErrorLogArchive, createLogger } from '@utils/index';
 import { DatabaseService, RedisService, Environments } from '@database/index';
 import { SERVICE_RESOURCE_NAMES, QUEUE_RESOURCE_NAMES } from '@di/registerResources';
 
@@ -61,6 +62,13 @@ class Server {
 
     // Backfill missing fields on existing documents (idempotent, no-op when in sync)
     await runSchemaSync();
+
+    // Subscribe every in-process event listener before the first request can emit an event.
+    EventListenerSetup.registerAll(container, 'api');
+    getErrorLogArchive()?.attachUploader(
+      s3ErrorLogUploader(container.cradle.s3Service),
+      createLogger('ErrorLogArchive')
+    );
 
     // Queues/workers run in separate worker_process.ts
     // Only load Bull Board UI (readonly) for monitoring via /admin/queues
@@ -112,7 +120,10 @@ class Server {
       const io = await this.setupSocketIO(this.httpServer);
       io && this.socketConnections(io);
     } catch (error: any) {
-      this.log.error({ err: error.message, stack: error.stack }, `Server startup failed: ${error.message}`);
+      this.log.error(
+        { err: error.message, stack: error.stack },
+        `Server startup failed: ${error.message}`
+      );
     }
   }
 
@@ -253,11 +264,13 @@ class Server {
 
       clearTimeout(shutdownTimeout);
       this.log.info('Graceful shutdown completed');
+      await getErrorLogArchive()?.flush();
       await Sentry.flush(2000);
       process.exit(exitCode);
     } catch (error) {
       clearTimeout(shutdownTimeout);
       this.log.error('Error during shutdown:', error);
+      await getErrorLogArchive()?.flush();
       await Sentry.flush(2000);
       process.exit(1);
     }

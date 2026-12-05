@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { typeErrors } from '../zodConfig';
+
 // Address validation schema
 const addressSchema = z.object({
   fullAddress: z.string().min(1, 'Full address is required').max(500),
@@ -15,6 +17,10 @@ const addressSchema = z.object({
     })
     .optional(),
 });
+
+// On update only fullAddress is required — the vendor service geocodes it into
+// street/city/state/postCode/country (onboarding sends a free-text address)
+const updateAddressSchema = addressSchema.partial().required({ fullAddress: true });
 
 // Contact person validation schema
 const contactPersonSchema = z.object({
@@ -97,7 +103,7 @@ const businessTypesEnum = z.enum(
     'other',
   ],
   {
-    errorMap: () => ({ message: 'Please select a valid business type' }),
+    error: 'Please select a valid business type',
   }
 );
 
@@ -125,7 +131,7 @@ export const updateVendorSchema = z.object({
   yearsInBusiness: z.number().min(0, 'Years in business cannot be negative').max(100).optional(),
   registrationNumber: z.string().max(50).optional(),
   taxId: z.string().max(50).optional(),
-  address: addressSchema.optional(),
+  address: updateAddressSchema.optional(),
   contactPerson: contactPersonSchema.optional(),
   servicesOffered: servicesOfferedSchema,
   serviceAreas: serviceAreasSchema,
@@ -173,13 +179,13 @@ export const updateTeamMemberSchema = z.object({
 
 // Toggle team member status schema
 export const toggleTeamMemberStatusSchema = z.object({
-  isActive: z.boolean({ required_error: 'isActive is required' }),
+  isActive: z.boolean({ error: typeErrors({ required: 'isActive is required' }) }),
 });
 
 // Vendor reviews query schema
 export const vendorReviewsQuerySchema = z.object({
-  page: z.string().regex(/^\d+$/).transform(Number).optional().default('1'),
-  limit: z.string().regex(/^\d+$/).transform(Number).optional().default('10'),
+  page: z.string().regex(/^\d+$/).transform(Number).optional().default(1),
+  limit: z.string().regex(/^\d+$/).transform(Number).optional().default(10),
 });
 
 // Vendor filter query schema (for filtered vendors endpoint)

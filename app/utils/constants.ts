@@ -294,6 +294,12 @@ export const IMMUTABLE_PAYMENT_FIELDS_WHEN_TERMINAL = [
 ] as const;
 
 /**
+ * Line item added to an auto-debit charge when the lease passes the bank fee on to the tenant
+ * (lease.fees.processingFeePayer = 'tenant').
+ */
+export const TENANT_PROCESSING_FEE_LINE = 'Processing fee';
+
+/**
  * Maintenance request statuses that "close" the request and trigger field locking.
  */
 export const CLOSED_MAINTENANCE_REQUEST_STATUSES = ['completed', 'cancelled'] as const;

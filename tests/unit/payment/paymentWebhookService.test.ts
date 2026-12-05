@@ -293,6 +293,49 @@ describe('PaymentWebhookService - handleInvoicePaymentFailed', () => {
     expect(emittedEvents(mocks.emitterService)).not.toContain(EventTypes.PAYMENT_FAILED);
   });
 
+  it('drops a tenant-paid processing fee from the card retry and the record', async () => {
+    const mocks = makeMocks();
+    mocks.paymentDAO.findFirst.mockResolvedValue(
+      makePayment({
+        applicationFee: 800,
+        tenantFee: 800,
+        lineItems: [
+          { description: 'Rent', amountInCents: 150000 },
+          { description: 'Processing fee', amountInCents: 800 },
+        ],
+      })
+    );
+    mocks.profileDAO.findFirst.mockResolvedValue({
+      _id: TENANT_PROFILE_ID,
+      user: TENANT_USER_ID,
+      tenantInfo: {
+        cardPaymentMethods: new Map([['acct_pm', 'pm_card']]),
+        paymentGatewayCustomers: new Map([['platform', 'cus_1']]),
+      },
+    });
+    mocks.paymentGatewayService.retrievePaymentMethod.mockImplementation(
+      async (_provider: unknown, pmId: string) =>
+        pmId === 'pm_acss'
+          ? { success: true, data: { type: 'acss_debit' } }
+          : { success: true, data: { type: 'card', last4: '4242' } }
+    );
+
+    await mocks.service.handleInvoicePaymentFailed(INVOICE_ID, {
+      default_payment_method: 'pm_acss',
+    });
+
+    expect(mocks.paymentGatewayService.createCharge).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        lineItems: [{ description: 'Rent', amountInCents: 150000 }],
+        applicationFeeAmountInCents: 4500, // 3% card fee on the rent
+      })
+    );
+    const $set = mocks.paymentDAO.update.mock.calls.at(-1)[1].$set;
+    expect($set.tenantFee).toBe(0);
+    expect($set.lineItems).toEqual([{ description: 'Rent', amountInCents: 150000 }]);
+  });
+
   it('reports PAYMENT_FAILED when an ACSS failure cannot fall back to a card', async () => {
     const mocks = makeMocks();
     mocks.paymentDAO.findFirst.mockResolvedValue(makePayment());
@@ -503,6 +546,21 @@ describe('PaymentWebhookService - handleChargeRefunded', () => {
     );
   });
 
+  it('marks REFUNDED when the rent is refunded and only the tenant-paid fee remains', async () => {
+    const mocks = makeMocks();
+    mocks.paymentDAO.findFirst.mockResolvedValue(
+      makePayment({ status: PaymentRecordStatus.PAID, gatewayChargeId: CHARGE_ID, tenantFee: 800 })
+    );
+
+    await mocks.service.handleChargeRefunded(CHARGE_ID, {
+      amount: 150800,
+      amount_refunded: 150000,
+      refunded: false,
+    });
+
+    expect(mocks.paymentDAO.update.mock.calls[0][1].$set.status).toBe(PaymentRecordStatus.REFUNDED);
+  });
+
   it('finds the payment by invoice and back-fills gatewayChargeId when the charge id was never saved', async () => {
     const mocks = makeMocks();
     const payment = makePayment({ status: PaymentRecordStatus.PAID });
@@ -569,6 +627,49 @@ describe('PaymentWebhookService - payment received SMS', () => {
       'Payment of €1,500.00 received successfully.',
       expect.anything()
     );
+  });
+});
+
+describe('PaymentWebhookService - tenant-paid processing fee', () => {
+  it('reports the total with the fee on the payment receipt', async () => {
+    const mocks = makeMocks();
+    mocks.paymentDAO.findFirst.mockResolvedValue(makePayment({ tenantFee: 800 }));
+
+    await mocks.service.handleInvoicePaymentSucceeded(INVOICE_ID, {});
+
+    expect(mocks.emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.PAYMENT_SUCCEEDED,
+      expect.objectContaining({ amount: 150800 })
+    );
+  });
+
+  it('removes the fee when the tenant pays by card checkout instead', async () => {
+    const mocks = makeMocks();
+    mocks.paymentDAO.findFirst.mockResolvedValue(
+      makePayment({
+        tenantFee: 800,
+        lineItems: [
+          { description: 'Rent', amountInCents: 150000 },
+          { description: 'Processing fee', amountInCents: 800 },
+        ],
+      })
+    );
+    mocks.stripeService.getPaymentIntentChargeInfo.mockResolvedValue({
+      chargeId: 'ch_1',
+      receiptUrl: null,
+      paymentMethodId: null,
+    });
+
+    await mocks.service.handleCardPaymentSessionCompleted({
+      id: 'cs_1',
+      payment_intent: 'pi_1',
+      metadata: { pytuid: PYTUID, cuid: CUID },
+    });
+
+    const $set = mocks.paymentDAO.update.mock.calls[0][1].$set;
+    expect($set.status).toBe(PaymentRecordStatus.PAID);
+    expect($set.tenantFee).toBe(0);
+    expect($set.lineItems).toEqual([{ description: 'Rent', amountInCents: 150000 }]);
   });
 });
 
@@ -991,4 +1092,21 @@ describe('PaymentWebhookService - landlord payouts', () => {
 
     expect(mocks.paymentGatewayService.refundApplicationFee).not.toHaveBeenCalled();
   });
+});
+
+describe('PaymentWebhookService - bank-debit fee recalculation', () => {
+  it.each([[{ tenantFee: 1200 }], [{ tenantFee: 0 }]])(
+    'uses the single ACH fee for a payment with %o',
+    async (fields) => {
+      const mocks = makeMocks();
+      const planConfig = (mocks.service as any).subscriptionPlanConfig;
+
+      await (mocks.service as any).reconcilePaymentFees(
+        { cuid: 'C1', pytuid: 'PYT1', baseAmount: 200000, applicationFee: 100, ...fields },
+        'acss_debit'
+      );
+
+      expect(planConfig.calculateAchApplicationFee).toHaveBeenCalledWith(200000);
+    }
+  );
 });

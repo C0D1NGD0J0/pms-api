@@ -8,13 +8,13 @@ import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SMSService } from '@services/smsService/sms.service';
-import { MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import { IPromiseReturnedData } from '@interfaces/utils.interface';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, SubscriptionDAO, PaymentDAO, ProfileDAO } from '@dao/index';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { TENANT_PROCESSING_FEE_LINE, MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
@@ -316,12 +316,14 @@ export class PaymentWebhookService {
       await this.reconcilePaymentFees(payment, paymentDetails.paymentMethodType);
 
       const tenantUserId = await this.resolveTenantUserId(payment);
+      // What the tenant was charged, including any tenant-paid processing fee
+      const amountPaid = payment.baseAmount + (payment.tenantFee ?? 0);
 
       this.emitterService.emit(EventTypes.PAYMENT_SUCCEEDED, {
         cuid: payment.cuid,
         pytuid: payment.pytuid,
         invoiceId,
-        amount: payment.baseAmount,
+        amount: amountPaid,
         currency: payment.currency,
         paidAt: dayjs().toDate(),
         tenantId: tenantUserId,
@@ -335,7 +337,7 @@ export class PaymentWebhookService {
           .sendToUser(
             payment.cuid,
             tenantUserId,
-            `Payment of ${FinancialCalculator.formatCurrency(payment.baseAmount, payment.currency || 'USD')} received successfully.`,
+            `Payment of ${FinancialCalculator.formatCurrency(amountPaid, payment.currency || 'USD')} received successfully.`,
             SMSMessageType.SYSTEM
           )
           .catch((err: any) => {
@@ -679,6 +681,8 @@ export class PaymentWebhookService {
         { description: payment.description || 'Payment retry', amountInCents: retryAmount },
       ];
     }
+    // Card fees stay with the landlord, so a tenant-paid bank fee is not charged on the card
+    lineItems = lineItems.filter((li) => li.description !== TENANT_PROCESSING_FEE_LINE);
 
     const chargeResult = await this.paymentGatewayService.createCharge(
       IPaymentGatewayProvider.STRIPE,
@@ -719,6 +723,9 @@ export class PaymentWebhookService {
       },
       $unset: { failure: '' },
     };
+    if (payment.tenantFee) {
+      Object.assign(updateOps.$set, this.withoutTenantFee(payment, failedSplit?.applicationFee));
+    }
 
     if (payment.splitInvoices?.length) {
       // For split retries, only update the failed split's invoiceId — don't overwrite parent gatewayPaymentId
@@ -891,8 +898,8 @@ export class PaymentWebhookService {
 
       const latestRefund = chargeData.refunds?.data?.[0];
       const thisRefundAmount = this.getLatestRefundAmount(payment, chargeData, totalRefunded);
-      const amountCharged = chargeData.amount ?? payment.baseAmount;
-      const isFullyRefunded = chargeData.refunded ?? totalRefunded >= amountCharged;
+      // The tenant-paid processing fee is never refunded, so a full refund is the base amount
+      const isFullyRefunded = chargeData.refunded || totalRefunded >= payment.baseAmount;
       const refundReason = latestRefund?.reason ?? payment.refund?.reason ?? undefined;
       const currency = payment.currency ?? chargeData.currency?.toUpperCase();
 
@@ -1157,6 +1164,8 @@ export class PaymentWebhookService {
           ...(paymentIntentId && { gatewayPaymentId: paymentIntentId }),
           ...(chargeId && { gatewayChargeId: chargeId }),
           ...(receiptUrl && { 'receipt.url': receiptUrl }),
+          // Card checkout charges baseAmount only — the tenant-paid bank fee no longer applies
+          ...(payment.tenantFee ? this.withoutTenantFee(payment) : {}),
         },
         $unset: { cardCheckoutSessionId: '' },
       }
@@ -1798,6 +1807,30 @@ export class PaymentWebhookService {
       amount: disputeData.amount,
       currency: disputeData.currency,
     };
+  }
+
+  /**
+   * Fields that remove the tenant-paid bank fee from a record once it is paid by card. For a
+   * split retry only that split's fee line (its application fee) is removed.
+   */
+  private withoutTenantFee(
+    payment: IPaymentDocument,
+    splitFee?: number
+  ): { tenantFee: number; lineItems: { description: string; amountInCents: number }[] } {
+    const lineItems = (payment.lineItems ?? []).map(({ description, amountInCents }) => ({
+      description,
+      amountInCents,
+    }));
+    let removed = 0;
+    for (let i = lineItems.length - 1; i >= 0; i--) {
+      const li = lineItems[i];
+      if (li.description !== TENANT_PROCESSING_FEE_LINE) continue;
+      if (splitFee !== undefined && li.amountInCents !== splitFee) continue;
+      removed += li.amountInCents;
+      lineItems.splice(i, 1);
+      if (splitFee !== undefined) break;
+    }
+    return { tenantFee: Math.max(0, (payment.tenantFee ?? 0) - removed), lineItems };
   }
 
   /**

@@ -9,10 +9,10 @@ import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SubscriptionPlanConfig } from '@services/subscription';
-import { MAX_CHARGE_ATTEMPTS, JOB_NAME } from '@utils/constants';
 import { IPromiseReturnedData, MailType } from '@interfaces/utils.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import { TENANT_PROCESSING_FEE_LINE, MAX_CHARGE_ATTEMPTS, JOB_NAME } from '@utils/constants';
 import {
   PaymentProcessorDAO,
   SubscriptionDAO,
@@ -708,7 +708,16 @@ export class RentPaymentService {
         );
       }
 
+      // Tenant-pays auto-debit leases add the bank fee to the charge. The application fee stays
+      // the same, so the landlord still nets the rent. Card fees always stay with the landlord.
+      const tenantPaysFee = isAch && lease.fees?.processingFeePayer === 'tenant';
+      const withTenantFee = (items: typeof lineItems, fee: number) =>
+        tenantPaysFee && fee > 0
+          ? [...items, { description: TENANT_PROCESSING_FEE_LINE, amountInCents: fee }]
+          : items;
+
       let chargeId: string;
+      let chargedLineItems: typeof lineItems;
       let splitInvoices: typeof payment.splitInvoices;
 
       const invoiceOpts = {
@@ -736,11 +745,15 @@ export class RentPaymentService {
           platformNetRevenue: rentSplitFees.platformNetRevenue + feesSplitFees.platformNetRevenue,
         };
 
+        const rentChargeItems = withTenantFee(rentItems, rentSplitFees.applicationFee);
+        const feesChargeItems = withTenantFee(feeItems, feesSplitFees.applicationFee);
+        chargedLineItems = [...rentChargeItems, ...feesChargeItems];
+
         const rentCharge = await this.createTenantCharge({
           ...invoiceOpts,
           applicationFee: rentSplitFees.applicationFee,
           description: `Rent for ${data.period?.month}/${data.period?.year}`,
-          lineItems: rentItems,
+          lineItems: rentChargeItems,
           idempotencyKey: invoiceKey('rent'),
         });
 
@@ -748,7 +761,7 @@ export class RentPaymentService {
           ...invoiceOpts,
           applicationFee: feesSplitFees.applicationFee,
           description: `Fees for ${data.period?.month}/${data.period?.year}`,
-          lineItems: feeItems,
+          lineItems: feesChargeItems,
           idempotencyKey: invoiceKey('fees'),
         });
 
@@ -771,15 +784,17 @@ export class RentPaymentService {
           },
         ];
       } else {
+        chargedLineItems = withTenantFee(lineItems, feeBreakdown.applicationFee);
         const result = await this.createTenantCharge({
           ...invoiceOpts,
           applicationFee: feeBreakdown.applicationFee,
           description: data.description || `Rent for ${data.period?.month}/${data.period?.year}`,
-          lineItems,
+          lineItems: chargedLineItems,
           idempotencyKey: invoiceKey('full'),
         });
         chargeId = result.chargeId;
       }
+      const tenantFee = tenantPaysFee ? feeBreakdown.applicationFee : 0;
 
       const payment = await this.paymentDAO.insert({
         cuid,
@@ -790,6 +805,7 @@ export class RentPaymentService {
         baseAmount: totalAmountInCents,
         processingFee: feeBreakdown.gatewayProcessingFee,
         applicationFee: feeBreakdown.applicationFee,
+        tenantFee,
         platformRevenue: feeBreakdown.platformNetRevenue,
         gatewayPaymentId: chargeId,
         currency: leaseFees.currency,
@@ -799,7 +815,7 @@ export class RentPaymentService {
         description: data.description,
         isManualEntry: false,
         paymentSource: options?.paymentSource,
-        lineItems: lineItems.map(({ description, amountInCents }) => ({
+        lineItems: chargedLineItems.map(({ description, amountInCents }) => ({
           description,
           amountInCents,
         })),
@@ -841,7 +857,7 @@ export class RentPaymentService {
           cuid,
           tenantId: tenantUserId,
           lease,
-          amountInCents: totalAmountInCents,
+          amountInCents: totalAmountInCents + tenantFee,
           currency: leaseFees.currency,
           paymentType: effectivePaymentType,
           dueDate: data.dueDate,
@@ -1013,7 +1029,8 @@ export class RentPaymentService {
           const { chargeId } = await this.createTenantCharge({
             tenantCustomerId,
             connectedAccountId: paymentProcessor.accountId,
-            applicationFee: feeBreakdown.applicationFee,
+            // lineItems carry any tenant-paid processing fee; it goes to the platform, not the landlord
+            applicationFee: feeBreakdown.applicationFee + (payment.tenantFee ?? 0),
             currency: (payment.currency ?? 'USD').toLowerCase(),
             description: payment.description || `Rent payment ${pytuid}`,
             lineItems: payment.lineItems as { description: string; amountInCents: number }[],

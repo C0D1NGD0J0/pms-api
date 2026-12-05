@@ -71,6 +71,12 @@ const PaymentSchema = new Schema<IPaymentDocument>(
       default: 0,
       min: [0, 'Application fee cannot be negative'],
     },
+    // Bank processing fee added to the tenant's charge (lease.fees.processingFeePayer = 'tenant')
+    tenantFee: {
+      type: Number,
+      default: 0,
+      min: [0, 'Tenant fee cannot be negative'],
+    },
     platformRevenue: {
       type: Number,
       default: 0,

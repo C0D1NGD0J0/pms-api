@@ -15,7 +15,7 @@ describe('SubscriptionPlanConfig Unit Tests', () => {
       const config = subscriptionPlanConfig.getConfig('growth');
 
       expect(config.name).toBe('Growth');
-      expect(config.transactionFeePercent).toBe(3.9);
+      expect(config.transactionFeePercent).toBe(3.5);
       expect(config.limits.maxProperties).toBe(8);
       expect(config.features.eSignature).toBe(true);
     });
@@ -116,7 +116,7 @@ describe('SubscriptionPlanConfig Unit Tests', () => {
   describe('getTransactionFeePercent', () => {
     it('should return correct fees for each plan', () => {
       expect(subscriptionPlanConfig.getTransactionFeePercent('essential')).toBe(4.2);
-      expect(subscriptionPlanConfig.getTransactionFeePercent('growth')).toBe(3.9);
+      expect(subscriptionPlanConfig.getTransactionFeePercent('growth')).toBe(3.5);
       expect(subscriptionPlanConfig.getTransactionFeePercent('portfolio')).toBe(3.5);
     });
   });
@@ -183,12 +183,13 @@ describe('SubscriptionPlanConfig Unit Tests', () => {
 
   describe('ACH fees', () => {
     it('charges the ACH percentage below the cap', () => {
-      expect(subscriptionPlanConfig.calculateAchApplicationFee(100000)).toBe(1250); // 1.25% of $1,000
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(40000)).toBe(600); // 1.5% of $400
     });
 
-    it('caps the ACH application fee at $30', () => {
-      expect(subscriptionPlanConfig.getAchFeeCapCents()).toBe(3000);
-      expect(subscriptionPlanConfig.calculateAchApplicationFee(350000)).toBe(3000); // $3,500 rent
+    it('caps the ACH application fee at $12 whoever pays it', () => {
+      expect(subscriptionPlanConfig.getAchFeeCapCents()).toBe(1200);
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(70000)).toBe(1050); // 1.5% of $700
+      expect(subscriptionPlanConfig.calculateAchApplicationFee(150000)).toBe(1200); // $1,500 rent
     });
 
     it('caps the bank-debit gateway estimate at $5', () => {

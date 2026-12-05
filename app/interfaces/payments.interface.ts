@@ -130,6 +130,7 @@ export interface IPaymentDocument extends Document {
   processingFee: number;
   description?: string;
   _id: Types.ObjectId;
+  tenantFee?: number; // Bank processing fee added to the tenant's charge, in cents (0 when the landlord pays)
   cancelledAt?: Date;
   baseAmount: number;
   overdueAt?: Date;
@@ -161,6 +162,7 @@ export interface IPaymentListItem {
   applicationFee: number; // Platform's application fee in cents
   processingFee?: number; // Stripe gateway fee — only returned for ROOT_ADMIN
   baseAmount: number;
+  tenantFee: number; // Bank processing fee the tenant paid on top of baseAmount, in cents
   property: string;
   currency: string;
   pytuid: string;

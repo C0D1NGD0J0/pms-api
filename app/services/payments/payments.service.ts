@@ -348,7 +348,7 @@ export class PaymentService implements ICronProvider {
             },
           ],
           projection:
-            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired',
+            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee tenantFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired',
           skip,
           limit,
         },
@@ -388,6 +388,7 @@ export class PaymentService implements ICronProvider {
           amount: payment.baseAmount,
           baseAmount: payment.baseAmount,
           applicationFee: payment.applicationFee || 0,
+          tenantFee: payment.tenantFee || 0,
           ...(isPlatformAdmin && {
             processingFee: payment.processingFee || 0,
             platformRevenue: (payment as any).platformRevenue || 0,
@@ -861,7 +862,7 @@ export class PaymentService implements ICronProvider {
           skip,
           populate: [{ path: 'lease', select: 'leaseNumber luid property' }],
           projection:
-            'pytuid invoiceNumber status paymentType paymentMethod baseAmount processingFee applicationFee dueDate paidAt period description receipt lease',
+            'pytuid invoiceNumber status paymentType paymentMethod baseAmount processingFee applicationFee tenantFee dueDate paidAt period description receipt lease',
         },
         true
       );
@@ -875,6 +876,7 @@ export class PaymentService implements ICronProvider {
         baseAmount: p.baseAmount,
         processingFee: p.processingFee || 0,
         applicationFee: p.applicationFee || 0,
+        tenantFee: p.tenantFee || 0,
         totalAmount: FinancialCalculator.paymentTotal(p),
         dueDate: p.dueDate,
         paidAt: p.paidAt,

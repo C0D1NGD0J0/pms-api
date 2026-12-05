@@ -974,7 +974,8 @@ export class PaymentCronService implements ICronProvider {
       cuid: payment.cuid,
       pytuid: payment.pytuid,
       tenantId: method.tenantUserId ?? payment.tenant?.toString(),
-      amount: payment.baseAmount,
+      // What will actually be debited, including any tenant-paid processing fee
+      amount: payment.baseAmount + (payment.tenantFee ?? 0),
       currency: payment.currency,
       debitDate,
       paymentType: payment.paymentType,

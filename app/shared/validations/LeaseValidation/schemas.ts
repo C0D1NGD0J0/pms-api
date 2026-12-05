@@ -30,6 +30,7 @@ export const PaymentMethodEnum = z.enum([
   'check',
   'bank-transfer',
 ]);
+export const ProcessingFeePayerEnum = z.enum(['landlord', 'tenant']);
 export const RentPaymentFrequencyEnum = z.enum(['monthly', 'annual']);
 
 export const UtilityEnum = z.enum([
@@ -102,6 +103,7 @@ export const LeaseFeesSchema = z.object({
     .max(100, 'Late fee percentage cannot exceed 100')
     .optional(),
   acceptedPaymentMethod: optionalBlank(PaymentMethodEnum),
+  processingFeePayer: ProcessingFeePayerEnum.default('landlord'),
 });
 
 export const LeaseDurationSchema = z.object({

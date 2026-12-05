@@ -409,6 +409,92 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       expect(data.splitInvoices ?? []).toHaveLength(0);
     });
 
+    describe('processing fee payer', () => {
+      const pastStart = {
+        'duration.startDate': dayjs().subtract(3, 'month').startOf('month').toDate(),
+      };
+      const sum = (items: { amountInCents: number }[]) =>
+        items.reduce((total, li) => total + li.amountInCents, 0);
+
+      it('adds the bank fee to the charge when the tenant pays it', async () => {
+        const lease = await createActiveLease({
+          ...pastStart,
+          'fees.processingFeePayer': 'tenant',
+        });
+        const fee = subscriptionPlanConfig.calculateAchApplicationFee(RENT);
+
+        const { data } = await createRent(lease);
+
+        const [, charge] = paymentGatewayService.createCharge.mock.calls[0];
+        expect(charge.lineItems).toContainEqual({
+          description: 'Processing fee',
+          amountInCents: fee,
+        });
+        expect(sum(charge.lineItems)).toBe(RENT + fee);
+        expect(charge.applicationFeeAmountInCents).toBe(fee);
+        expect(data.baseAmount).toBe(RENT);
+        expect(data.tenantFee).toBe(fee);
+        expect(data.applicationFee).toBe(fee);
+        expect(sum(data.lineItems ?? [])).toBe(RENT + fee);
+        expect(FinancialCalculator.paymentTotal(data)).toBe(RENT + fee);
+      });
+
+      it('leaves the charge at the rent when the landlord pays the fee', async () => {
+        const lease = await createActiveLease(pastStart);
+
+        const { data } = await createRent(lease);
+
+        const [, charge] = paymentGatewayService.createCharge.mock.calls[0];
+        expect(sum(charge.lineItems)).toBe(RENT);
+        expect(charge.applicationFeeAmountInCents).toBe(
+          subscriptionPlanConfig.calculateAchApplicationFee(RENT)
+        );
+        expect(data.tenantFee).toBe(0);
+        expect(data.lineItems?.some((li) => li.description === 'Processing fee')).toBe(false);
+      });
+
+      it('ignores the setting on a lease not paid by auto-debit', async () => {
+        const lease = await createActiveLease({
+          ...pastStart,
+          'fees.acceptedPaymentMethod': 'e-transfer',
+          'fees.processingFeePayer': 'tenant',
+        });
+
+        const { data } = await createRent(lease);
+
+        expect(paymentGatewayService.createCharge).not.toHaveBeenCalled();
+        expect(data.baseAmount).toBe(RENT);
+        expect(data.tenantFee ?? 0).toBe(0);
+        expect(data.lineItems?.some((li) => li.description === 'Processing fee')).toBe(false);
+      });
+
+      it('gives each half of a split ACSS charge its own fee line', async () => {
+        const limit = envVariables.STRIPE.ACSS_PER_TXN_LIMIT;
+        const rent = limit - 10_000;
+        const petFee = 20_000;
+        const lease = await createActiveLease({
+          ...pastStart,
+          'fees.rentAmount': rent,
+          'petPolicy.monthlyFee': petFee,
+          'fees.processingFeePayer': 'tenant',
+        });
+        const rentFee = subscriptionPlanConfig.calculateAchApplicationFee(rent);
+        const petSplitFee = subscriptionPlanConfig.calculateAchApplicationFee(petFee);
+
+        const { data } = await createRent(lease);
+
+        const charges = paymentGatewayService.createCharge.mock.calls.map(([, input]) => input);
+        const rentCharge = charges.find((c) => c.description.startsWith('Rent for'));
+        const feesCharge = charges.find((c) => c.description.startsWith('Fees for'));
+        expect(sum(rentCharge.lineItems)).toBe(rent + rentFee);
+        expect(rentCharge.applicationFeeAmountInCents).toBe(rentFee);
+        expect(sum(feesCharge.lineItems)).toBe(petFee + petSplitFee);
+        expect(feesCharge.applicationFeeAmountInCents).toBe(petSplitFee);
+        expect(data.baseAmount).toBe(rent + petFee);
+        expect(data.tenantFee).toBe(rentFee + petSplitFee);
+      });
+    });
+
     it('emails an auto-debit payment request linking to the tenant portal by uid', async () => {
       const lease = await createActiveLease({
         'duration.startDate': dayjs().subtract(3, 'month').startOf('month').toDate(),

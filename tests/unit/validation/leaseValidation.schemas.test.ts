@@ -86,6 +86,30 @@ describe('LeaseValidation schemas — fields kept after strict parsing', () => {
       });
     });
 
+    it("defaults fees.processingFeePayer to 'landlord' when omitted", async () => {
+      const result = await CreateLeaseSchema.parseAsync(baseCreatePayload);
+
+      expect(result.fees.processingFeePayer).toBe('landlord');
+    });
+
+    it('accepts fees.processingFeePayer on any lease and rejects unknown payers', async () => {
+      const tenantPays = await CreateLeaseSchema.parseAsync({
+        ...baseCreatePayload,
+        fees: {
+          ...baseCreatePayload.fees,
+          acceptedPaymentMethod: 'cash',
+          processingFeePayer: 'tenant',
+        },
+      });
+      const invalid = await CreateLeaseSchema.safeParseAsync({
+        ...baseCreatePayload,
+        fees: { ...baseCreatePayload.fees, processingFeePayer: 'platform' },
+      });
+
+      expect(tenantPays.fees.processingFeePayer).toBe('tenant');
+      expect(invalid.success).toBe(false);
+    });
+
     it("accepts the model's 'generic' template and treats '' as not selected", async () => {
       const generic = await CreateLeaseSchema.parseAsync({
         ...baseCreatePayload,
@@ -156,6 +180,12 @@ describe('LeaseValidation schemas — fields kept after strict parsing', () => {
       const result = await UpdateLeaseSchema.parseAsync({ [field]: value });
 
       expect(result).toEqual({ [field]: value });
+    });
+
+    it('does not inject the processingFeePayer default into a partial fees update', async () => {
+      const result = await UpdateLeaseSchema.parseAsync({ fees: { rentDueDay: 5 } });
+
+      expect(result.fees).toEqual({ rentDueDay: 5 });
     });
 
     it('strips lifecycle-managed fields so status/signature only change via lease actions', async () => {

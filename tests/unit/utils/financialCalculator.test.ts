@@ -72,6 +72,17 @@ describe('FinancialCalculator.paymentTotal', () => {
     expect(FinancialCalculator.paymentTotal(online)).toBe(150000);
   });
 
+  it('adds the bank fee passed on to the tenant on online payments', () => {
+    const online = {
+      baseAmount: 150000,
+      processingFee: 500,
+      tenantFee: 800,
+      paymentMethod: 'online',
+    };
+    expect(FinancialCalculator.tenantProcessingFee(online)).toBe(800);
+    expect(FinancialCalculator.paymentTotal(online)).toBe(150800);
+  });
+
   it('adds the fee a PM recorded on a manual entry', () => {
     const manual = { baseAmount: 150000, processingFee: 500, paymentMethod: 'check' };
     expect(FinancialCalculator.tenantProcessingFee(manual)).toBe(500);

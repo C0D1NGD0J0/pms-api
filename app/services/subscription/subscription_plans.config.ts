@@ -189,7 +189,7 @@ export class SubscriptionPlanConfig {
     return platformConfig.achPercentRate ?? 1.75;
   }
 
-  /** Max ACH application fee per payment in cents, or null when uncapped. */
+  /** Max ACH application fee per payment in cents, whoever pays it, or null when uncapped. */
   public getAchFeeCapCents(): number | null {
     return platformConfig.achFeeCapCents ?? null;
   }

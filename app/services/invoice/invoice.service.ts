@@ -34,6 +34,7 @@ export interface InvoiceTemplateData {
   description?: string;
   companyName?: string;
   paymentType: string;
+  tenantFee?: number; // cents
   tenantName: string;
   baseAmount: number; // cents
   currency: string;
@@ -273,6 +274,7 @@ export class InvoiceService {
         paidAt: payment.paidAt,
         baseAmount: payment.baseAmount,
         processingFee: payment.processingFee,
+        tenantFee: payment.tenantFee,
         currency: payment.currency,
         description: payment.description,
       });

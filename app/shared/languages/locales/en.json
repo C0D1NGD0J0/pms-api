@@ -669,6 +669,7 @@
       "cannotCreateOwnLease": "Cannot create a lease for yourself as the tenant - conflict of interest",
       "cannotUpdateOwnLease": "Cannot update your own lease information - conflict of interest",
       "propertyUnderMaintenance": "Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "Finish payment setup before creating an auto-debit lease. You can still create leases paid by cash, cheque or e-transfer.",
       "immutableFields": "Cannot modify immutable fields",
       "lifecycleManagedFields": "Lease status, approval and signature fields can only change through lease actions",
       "fieldNotEditable": "Field '{{field}}' cannot be modified through a lease update",

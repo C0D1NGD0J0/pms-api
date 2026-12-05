@@ -1114,7 +1114,7 @@ export class VendorService {
         });
       }
 
-      // Nigerian vendors will be paid by Paystack bank transfer (coming next), not Stripe
+      // Nigerian vendors are paid by Paystack bank transfer to the bank account they add, not Stripe
       const provider = await this.paymentGatewayService.getProviderForClient(cuid);
       if (provider === IPaymentGatewayProvider.PAYSTACK) {
         throw new BadRequestError({

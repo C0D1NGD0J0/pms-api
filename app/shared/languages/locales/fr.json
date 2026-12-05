@@ -50,7 +50,7 @@
       "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action",
       "linkedAccount": {
         "ownerOnly": "Seul le propriétaire du compte peut ajouter un compte lié.",
-        "limitReached": "Vous avez déjà un compte lié. Chaque connexion peut en avoir un.",
+        "limitReached": "Vous avez déjà un compte lié. Chaque propriétaire de compte peut en avoir un.",
         "paidPlanRequired": "Un compte lié utilise votre forfait actuel ; il faut donc un forfait payant actif.",
         "sameMarket": "Un compte lié sert aux propriétés de l'autre région : ajoutez un compte nigérian depuis un compte hors Nigeria, ou l'inverse.",
         "keepPaidPlan": "Ce forfait est partagé avec votre compte lié ; il ne peut pas passer au forfait gratuit.",

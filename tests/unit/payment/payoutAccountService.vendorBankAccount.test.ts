@@ -54,6 +54,7 @@ const build = () => {
     profileDAO: {} as any,
     clientDAO: clientDAO as any,
     vendorDAO: vendorDAO as any,
+    authCache: { invalidateCurrentUser: jest.fn() } as any,
   });
   return {
     service,

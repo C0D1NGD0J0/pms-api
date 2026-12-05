@@ -52,7 +52,7 @@
       "forbidden": "You don't have permission to do this",
       "linkedAccount": {
         "ownerOnly": "Only the account owner can add a linked account.",
-        "limitReached": "You already have a linked account. Each login can have one.",
+        "limitReached": "You already have a linked account. Each account owner can have one.",
         "paidPlanRequired": "A linked account uses your current plan, so it needs an active paid plan.",
         "sameMarket": "A linked account is for properties in the other region: add a Nigerian account from an account outside Nigeria, or the reverse.",
         "keepPaidPlan": "This plan is shared with your linked account, so it can't be changed to the free plan.",

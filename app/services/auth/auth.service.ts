@@ -387,6 +387,11 @@ export class AuthService {
     const ownerId = new Types.ObjectId(userId);
     const session = await this.userDAO.startSession();
     await this.userDAO.withTransaction(session, async (session) => {
+      // Checked again inside the transaction: two requests at once both write the owner's user
+      // document, so MongoDB retries the second one, which then stops here
+      if ((await this.clientDAO.countDocuments({ accountAdmin: ownerId }, session)) >= 2) {
+        throw new BadRequestError({ message: t('auth.errors.linkedAccount.limitReached') });
+      }
       await this.createClientForOwner(
         ownerId,
         {

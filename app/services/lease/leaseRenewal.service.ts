@@ -1127,6 +1127,7 @@ export class LeaseRenewalService {
         if (parsedFees.acceptedPaymentMethod) {
           const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, renewal);
           if (propertyCurrency) {
+            // Check only: the renewal keeps its currency; this refuses switching USD to auto-debit
             resolveLeaseCurrency(
               propertyCurrency,
               renewal.fees?.currency,

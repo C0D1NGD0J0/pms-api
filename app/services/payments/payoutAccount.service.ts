@@ -65,7 +65,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
   profileDAO: ProfileDAO;
-  authCache?: AuthCache;
+  authCache: AuthCache;
   clientDAO: ClientDAO;
   vendorDAO: VendorDAO;
 }
@@ -111,7 +111,7 @@ export class PayoutAccountService {
   private readonly profileDAO: ProfileDAO;
   private readonly clientDAO: ClientDAO;
   private readonly vendorDAO: VendorDAO;
-  private readonly authCache?: AuthCache;
+  private readonly authCache: AuthCache;
 
   constructor({
     paymentGatewayService,
@@ -600,7 +600,7 @@ export class PayoutAccountService {
       });
       // currentuser.client.isVerified is cached — bust it so the account unlocks right away
       const adminId = client.accountAdmin?.toString();
-      if (adminId) await this.authCache?.invalidateCurrentUser(adminId, client.cuid);
+      if (adminId) await this.authCache.invalidateCurrentUser(adminId, client.cuid);
     } catch (error) {
       // The payout account is saved; verification can be retried by saving the bank again
       this.log.error(

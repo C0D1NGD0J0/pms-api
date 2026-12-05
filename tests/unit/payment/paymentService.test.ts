@@ -139,6 +139,7 @@ const makeServiceWithMocks = (
     profileDAO,
     clientDAO,
     vendorDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
+    authCache: { invalidateCurrentUser: jest.fn().mockResolvedValue(undefined) } as any,
   });
 
   const maintenancePaymentService = new MaintenancePaymentService({
@@ -7680,7 +7681,20 @@ describe('PaymentService - Paystack payout account', () => {
   });
 
   it('verifies a Paystack account once its payout bank account is saved', async () => {
+    const accountAdmin = new Types.ObjectId();
+    (mockClientDAO.findFirst as jest.Mock).mockResolvedValue({
+      _id: new Types.ObjectId(),
+      cuid: CUID,
+      displayName: 'Lekki Homes',
+      isVerified: false,
+      accountAdmin,
+    });
+
     await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
+
+    // The owner's cached current user is cleared so the account unlocks right away
+    const { authCache } = (paymentService as any).payoutAccountService;
+    expect(authCache.invalidateCurrentUser).toHaveBeenCalledWith(accountAdmin.toString(), CUID);
 
     expect(mockClientDAO.updateById).toHaveBeenCalledWith(
       expect.any(String),

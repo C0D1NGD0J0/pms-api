@@ -6,7 +6,7 @@ import { IContactInfoType, IBaseUserProfile, IUserDocument, IAccountType } from 
 export interface IClient {
   identityVerification?: {
     sessionId?: string;
-    sessionStatus?: 'requires_input' | 'stripe_verified';
+    sessionStatus?: 'requires_input' | 'stripe_verified' | 'bank_account_verified';
     documentType?: string;
     issuingCountry?: string;
     expiryDate?: Date | null;

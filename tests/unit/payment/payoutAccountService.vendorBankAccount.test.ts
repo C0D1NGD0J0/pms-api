@@ -186,17 +186,16 @@ describe('PayoutAccountService - vendor payout bank account (Paystack clients)',
     expect(paymentGatewayService.createTransferRecipient).not.toHaveBeenCalled();
   });
 
-  it('refuses when the client pays vendors outside the app', async () => {
+  it('saves the bank account whatever the Stripe express/hold setting says', async () => {
     const { service, clientDAO, paymentGatewayService } = build();
     clientDAO.getClientByCuid.mockResolvedValue({
       _id: new Types.ObjectId(),
       settings: { vendorPayoutMode: 'platform_hold' },
     });
 
-    await expect(
-      service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add')
-    ).rejects.toThrow(BadRequestError);
-    expect(paymentGatewayService.createTransferRecipient).not.toHaveBeenCalled();
+    await service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add');
+
+    expect(paymentGatewayService.createTransferRecipient).toHaveBeenCalled();
   });
 
   it('refuses for clients that use Stripe', async () => {

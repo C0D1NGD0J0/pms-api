@@ -25,6 +25,8 @@ const REFUND_REFERENCE_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
  */
 export const toPaystackRefundReference = (idempotencyKey?: string): string | undefined => {
   if (!idempotencyKey) return undefined;
+  // Any other character (e.g. ':') becomes '-', so keys differing only in ':' vs '-' share a
+  // reference. Ours are built as `refund:<pytuid>:<total>`, so that can't happen in practice.
   const reference = idempotencyKey.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64);
   return REFUND_REFERENCE_PATTERN.test(reference) ? reference : undefined;
 };

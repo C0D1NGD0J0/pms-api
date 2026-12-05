@@ -2073,8 +2073,10 @@ export class PaymentCronService implements ICronProvider {
 
     for (const proc of processors.items) {
       try {
+        // "synced" counts accounts checked, whether or not anything changed (same as Stripe below)
         if (proc.provider === 'paystack') {
-          if (await this.syncPaystackSubaccountStatus(proc)) synced++;
+          await this.syncPaystackSubaccountStatus(proc);
+          synced++;
           continue;
         }
 
@@ -2118,10 +2120,10 @@ export class PaymentCronService implements ICronProvider {
    * A Paystack subaccount can be deactivated after setup (by Paystack or in its dashboard). Its
    * `active` flag drives both charges and payouts, as it does when the account is first saved.
    */
-  private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<boolean> {
+  private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<void> {
     const subaccount = await this.paymentGatewayService.fetchPayoutSubaccount(proc.accountId);
     const isActive = subaccount.active !== false;
-    if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return true;
+    if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return;
 
     await this.paymentProcessorDAO.update(
       { _id: proc._id },
@@ -2131,7 +2133,6 @@ export class PaymentCronService implements ICronProvider {
       { cuid: proc.cuid, accountId: proc.accountId, isActive },
       'Paystack subaccount status changed'
     );
-    return true;
   }
 }
 

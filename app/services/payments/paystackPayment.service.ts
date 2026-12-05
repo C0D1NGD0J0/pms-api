@@ -532,6 +532,8 @@ export class PaystackPaymentService {
       // The refund was recorded when it was made; this confirms the money reached the tenant.
       // Earlier failures are left alone: the event doesn't say which refund it is.
       case 'refund.processed': {
+        // Keyed by the original payment: with several partial refunds this means "a refund
+        // reached the tenant" — Paystack's event doesn't say which one
         const reference = refundTransactionReference(data);
         if (!reference) return;
         const payment = await this.paymentDAO.update(

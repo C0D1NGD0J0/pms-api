@@ -1,8 +1,11 @@
 import { readPaystackSavedCard } from '@utils/helpers';
 import {
+  paystackSubaccountDescription,
   PAYSTACK_REFERENCE_PATTERN,
+  toPaystackRefundReference,
   PAYSTACK_REFERENCE_PREFIX,
   createPaystackReference,
+  readSubaccountCuid,
 } from '@utils/paystackReference';
 
 describe('paystackReference', () => {
@@ -37,5 +40,46 @@ describe('readPaystackSavedCard', () => {
   it('returns undefined when there is no card for that landlord', () => {
     expect(readPaystackSavedCard({ ACCT_1: card }, 'ACCT_2')).toBeUndefined();
     expect(readPaystackSavedCard(undefined, 'ACCT_1')).toBeUndefined();
+  });
+});
+
+describe('toPaystackRefundReference', () => {
+  it('turns a refund idempotency key into a reference Paystack accepts', () => {
+    expect(toPaystackRefundReference('refund:PYT123:150000')).toBe('refund-PYT123-150000');
+  });
+
+  it('keeps different refund attempts on different references', () => {
+    expect(toPaystackRefundReference('refund:PYT123:50000')).not.toBe(
+      toPaystackRefundReference('refund:PYT123:150000')
+    );
+  });
+
+  it('caps the reference at 64 characters', () => {
+    expect(toPaystackRefundReference(`duplicate-refund:${'x'.repeat(80)}`)).toHaveLength(64);
+  });
+
+  it.each([undefined, '', 'short'])('gives no reference for %p', (key) => {
+    expect(toPaystackRefundReference(key)).toBeUndefined();
+  });
+});
+
+describe('readSubaccountCuid', () => {
+  it('reads the cuid from the JSON string Paystack returns', () => {
+    expect(readSubaccountCuid(JSON.stringify({ cuid: 'CUID1' }))).toBe('CUID1');
+  });
+
+  it('reads it from an object too', () => {
+    expect(readSubaccountCuid({ cuid: 'CUID1' })).toBe('CUID1');
+  });
+
+  it.each([null, undefined, 'not json', '{}', JSON.stringify({ cuid: 5 })])(
+    'finds no cuid in %p',
+    (metadata) => {
+      expect(readSubaccountCuid(metadata)).toBeUndefined();
+    }
+  );
+
+  it('matches the description given to older subaccounts', () => {
+    expect(paystackSubaccountDescription('CUID1')).toBe('PropertyDesk client CUID1');
   });
 });

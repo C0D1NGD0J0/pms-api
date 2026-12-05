@@ -8,6 +8,7 @@ import {
   UnauthorizedError,
   BadRequestError,
   ForbiddenError,
+  ConflictError,
 } from '@shared/customErrors';
 
 const SECRET = 'sk_test_dummy';
@@ -119,6 +120,84 @@ describe('PaystackService', () => {
         settlement_bank: '044',
         account_number: '9876543210',
       });
+    });
+
+    it('sends the refund reference so a retry is recognised', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(200, {
+          status: true,
+          message: 'Refund has been queued',
+          data: { id: 1, amount: 500_000, currency: 'NGN', status: 'pending' },
+        })
+      );
+
+      await service.createRefund({
+        transaction: '4099260516',
+        amount: 500_000,
+        reference: 'refund-PYT1-500000',
+      });
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.paystack.co/refund');
+      expect(JSON.parse(init.body)).toMatchObject({ reference: 'refund-PYT1-500000' });
+    });
+
+    it('returns the earlier refund when its reference was already used, instead of refunding again', async () => {
+      const earlier = { id: 7, amount: 500_000, currency: 'NGN', status: 'processed' };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(409, { status: false, message: 'already exists' }))
+        .mockResolvedValueOnce(jsonResponse(200, { status: true, message: 'ok', data: [earlier] }));
+
+      const refund = await service.createRefund({
+        transaction: '4099260516',
+        reference: 'refund-PYT1-500000',
+      });
+
+      expect(refund).toEqual(earlier);
+      expect(fetchMock.mock.calls[1][0]).toBe(
+        'https://api.paystack.co/refund?reference=refund-PYT1-500000'
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('treats a 409 without a reference as a refused refund', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(409, { status: false, message: 'conflict' }));
+
+      await expect(service.createRefund({ transaction: '4099260516' })).rejects.toMatchObject({
+        constructor: ConflictError,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('deactivates a saved card by its authorization code', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(200, { status: true, message: 'Authorization has been deactivated' })
+      );
+
+      await service.deactivateAuthorization('AUTH_abc');
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.paystack.co/customer/authorization/deactivate');
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({ authorization_code: 'AUTH_abc' });
+    });
+
+    it('lists subaccounts a page at a time and says whether more pages follow', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(200, {
+          status: true,
+          message: 'ok',
+          data: [{ subaccount_code: 'ACCT_1' }],
+          meta: { page: 1, pageCount: 3 },
+        })
+      );
+
+      const result = await service.listSubaccounts(1);
+
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://api.paystack.co/subaccount?page=1&perPage=100'
+      );
+      expect(result).toEqual({ items: [{ subaccount_code: 'ACCT_1' }], hasMore: true });
     });
 
     it('sends vendor transfers from the balance and reads the NGN balance', async () => {

@@ -742,8 +742,6 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                       ],
                     },
                   },
-                  accountId: { $ifNull: ['$paymentProcessorInfo.accountId', null] },
-                  accountType: { $ifNull: ['$paymentProcessorInfo.accountType', null] },
                   onboardedAt: { $ifNull: ['$paymentProcessorInfo.onboardedAt', null] },
                   // Which setup screen to show; account details come from GET /payout-account
                   provider: { $ifNull: ['$paymentProcessorInfo.provider', 'stripe'] },

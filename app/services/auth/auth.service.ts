@@ -1270,7 +1270,11 @@ export class AuthService {
     subaccountCode: string
   ): Promise<{
     success: boolean;
-    data: { hasPaymentMethod: boolean; card: { hasCard: boolean; brand?: string; last4?: string } };
+    data: {
+      hasPaymentMethod: boolean;
+      provider: 'paystack';
+      card: { hasCard: boolean; brand?: string; last4?: string };
+    };
   }> {
     const tenantProfile = await this.profileDAO.findFirst(
       { user: new Types.ObjectId(currentuser.sub) },
@@ -1279,12 +1283,16 @@ export class AuthService {
     const cards = tenantProfile?.tenantInfo?.paystackCards;
     const card = readPaystackSavedCard(cards, subaccountCode);
     if (!card) {
-      return { success: true, data: { hasPaymentMethod: false, card: { hasCard: false } } };
+      return {
+        success: true,
+        data: { hasPaymentMethod: false, provider: 'paystack', card: { hasCard: false } },
+      };
     }
     return {
       success: true,
       data: {
         hasPaymentMethod: true,
+        provider: 'paystack',
         card: { hasCard: true, brand: card.brand, last4: card.last4 },
       },
     };
@@ -1297,6 +1305,8 @@ export class AuthService {
     success: boolean;
     data: {
       hasPaymentMethod: boolean;
+      // Lets the tenant screens show a Paystack saved card as a card, not a bank account
+      provider: 'stripe' | 'paystack';
       connectedAccountId?: string;
       paymentMethodId?: string;
       type?: string;
@@ -1321,7 +1331,15 @@ export class AuthService {
       deletedAt: null,
     });
     if (!processor) {
-      return { success: true, data: { hasPaymentMethod: false, card: { hasCard: false } } };
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      return {
+        success: true,
+        data: {
+          hasPaymentMethod: false,
+          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          card: { hasCard: false },
+        },
+      };
     }
 
     if (processor.provider === 'paystack') {
@@ -1332,7 +1350,10 @@ export class AuthService {
       user: new Types.ObjectId(currentuser.sub),
     });
     if (!tenantProfile) {
-      return { success: true, data: { hasPaymentMethod: false, card: { hasCard: false } } };
+      return {
+        success: true,
+        data: { hasPaymentMethod: false, provider: 'stripe', card: { hasCard: false } },
+      };
     }
 
     const paymentMethodId = tenantProfile.tenantInfo?.paymentMethods?.get(processor.accountId);
@@ -1365,7 +1386,12 @@ export class AuthService {
     if (!paymentMethodId) {
       return {
         success: true,
-        data: { hasPaymentMethod: false, connectedAccountId: processor.accountId, card: cardInfo },
+        data: {
+          hasPaymentMethod: false,
+          provider: 'stripe',
+          connectedAccountId: processor.accountId,
+          card: cardInfo,
+        },
       };
     }
 
@@ -1378,6 +1404,7 @@ export class AuthService {
       success: true,
       data: {
         hasPaymentMethod: true,
+        provider: 'stripe',
         connectedAccountId: processor.accountId,
         paymentMethodId,
         type: pmResult.data?.type,

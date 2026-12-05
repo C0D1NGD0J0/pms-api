@@ -765,6 +765,7 @@ describe('AuthService — Paystack accounts', () => {
     );
     expect(result.data).toEqual({
       hasPaymentMethod: true,
+      provider: 'paystack',
       card: { hasCard: true, brand: 'visa', last4: '4081' },
     });
     expect(JSON.stringify(result)).not.toContain('AUTH_');
@@ -779,6 +780,27 @@ describe('AuthService — Paystack accounts', () => {
 
     const result = await service.getPaymentMethod(CUID, makeTenantUser());
 
-    expect(result.data).toEqual({ hasPaymentMethod: false, card: { hasCard: false } });
+    expect(result.data).toEqual({
+      hasPaymentMethod: false,
+      provider: 'paystack',
+      card: { hasCard: false },
+    });
+  });
+
+  it("names the account's provider even before its payout account is set up", async () => {
+    const getProviderForClient = jest.fn().mockResolvedValue('paystack');
+    const service = makeService({
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) },
+      paymentGatewayService: { getProviderForClient },
+    });
+
+    const result = await service.getPaymentMethod(CUID, makeTenantUser());
+
+    expect(getProviderForClient).toHaveBeenCalledWith(CUID);
+    expect(result.data).toEqual({
+      hasPaymentMethod: false,
+      provider: 'paystack',
+      card: { hasCard: false },
+    });
   });
 });

@@ -848,14 +848,14 @@ describe('ProfileDAO Integration Tests', () => {
 
         expect(result?.paymentProcessor).toEqual(
           expect.objectContaining({
-            accountId: 'ACCT_landlord1',
             provider: 'paystack',
             chargesEnabled: true,
             needsOnboarding: false,
           })
         );
-        // Bank details are only served by GET /payout-account, never on the current user
+        // Account and bank details are only served by GET /payout-account, never on the current user
         const payload = JSON.stringify(result?.paymentProcessor);
+        expect(payload).not.toContain('ACCT_landlord1');
         expect(payload).not.toContain('ADEBAYO');
         expect(payload).not.toContain('6789');
         expect((result?.paymentProcessor as any)?.bankSummary).toBeUndefined();
@@ -877,8 +877,10 @@ describe('ProfileDAO Integration Tests', () => {
         const result = await profileDAO.generateCurrentUserInfo(testUserId.toString());
 
         expect(result?.paymentProcessor).toEqual(
-          expect.objectContaining({ accountId: 'acct_old_stripe', provider: 'stripe' })
+          expect.objectContaining({ provider: 'stripe', isSetup: true })
         );
+        expect(result?.paymentProcessor).not.toHaveProperty('accountId');
+        expect(result?.paymentProcessor).not.toHaveProperty('accountType');
       });
     });
 

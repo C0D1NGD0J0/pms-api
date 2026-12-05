@@ -47,7 +47,16 @@
       "noPaymentMethodForManager": "Aucun mode de paiement trouvé pour ce gestionnaire immobilier.",
       "tenantOnlyFirstPayment": "Seuls les locataires peuvent effectuer un premier paiement.",
       "insufficientRole": "Votre rôle ne permet pas cette action",
-      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action",
+      "linkedAccount": {
+        "ownerOnly": "Seul le propriétaire du compte peut ajouter un compte lié.",
+        "limitReached": "Vous avez déjà un compte lié. Chaque connexion peut en avoir un.",
+        "paidPlanRequired": "Un compte lié utilise votre forfait actuel ; il faut donc un forfait payant actif.",
+        "sameMarket": "Un compte lié sert aux propriétés de l'autre région : ajoutez un compte nigérian depuis un compte hors Nigeria, ou l'inverse.",
+        "keepPaidPlan": "Ce forfait est partagé avec votre compte lié ; il ne peut pas passer au forfait gratuit.",
+        "closeLinkedFirst": "Fermez d'abord votre compte lié. Il utilise le forfait de ce compte."
+      },
+      "signupCountryRequired": "Veuillez indiquer votre pays dans votre emplacement, par exemple « Lagos, Nigeria ». Votre pays détermine la devise de votre compte et la façon dont les loyers sont encaissés."
     },
     "success": {
       "tokenRefreshed": "Jeton rafraîchi avec succès",
@@ -62,7 +71,8 @@
       "logoutSuccessful": "Déconnexion réussie.",
       "onboardingCompleted": "Intégration complétée avec succès.",
       "loginTypeResolved": "Veuillez saisir votre mot de passe.",
-      "activationLinkSent": "Le lien d’activation a été envoyé à {{email}}."
+      "activationLinkSent": "Le lien d’activation a été envoyé à {{email}}.",
+      "linkedAccountCreated": "Compte lié créé"
     }
   },
   "connection": {
@@ -118,7 +128,8 @@
       "fetchFailed": "Impossible de charger les informations du compte",
       "missingParameters": "Des informations de compte obligatoires sont manquantes",
       "cannotArchiveSelf": "Vous ne pouvez pas archiver votre propre compte",
-      "userNotFoundInClient": "Utilisateur introuvable dans ce compte"
+      "userNotFoundInClient": "Utilisateur introuvable dans ce compte",
+      "verifyWithBankAccount": "Votre compte est vérifié lorsque vous ajoutez votre compte bancaire de versement. Allez dans Paramètres du compte → Paiement pour l'ajouter."
     },
     "success": {
       "roleAssigned": "Rôle {{role}} assigné avec succès",
@@ -751,6 +762,7 @@
       "annualRequiresFixedTerm": "Les baux payés à l'année doivent être à durée déterminée",
       "annualMinimumTerm": "Les baux payés à l'année durent au moins 12 mois — la date de fin doit être au moins un an après le début",
       "annualRentNotAvailable": "Le loyer annuel n'est pas disponible pour les propriétés de ce pays",
+      "usdRequiresOfflinePayment": "Le loyer en USD n'est possible que si le loyer est payé en dehors de l'application (virement, espèces ou chèque), pas par prélèvement automatique",
       "endDateMustBeAfterStartDate": "La date de fin doit être postérieure à la date de début",
       "moveInDateMustBeOnOrAfterStartDate": "La date d’emménagement ne peut pas précéder la date de début",
       "rentMustBePositive": "Le loyer doit être supérieur à 0",

@@ -49,7 +49,16 @@
       "noPaymentMethodForManager": "No payment method found for this property manager.",
       "tenantOnlyFirstPayment": "Only tenants can initiate a first payment.",
       "insufficientRole": "Your role doesn't allow this action",
-      "forbidden": "You don't have permission to do this"
+      "forbidden": "You don't have permission to do this",
+      "linkedAccount": {
+        "ownerOnly": "Only the account owner can add a linked account.",
+        "limitReached": "You already have a linked account. Each login can have one.",
+        "paidPlanRequired": "A linked account uses your current plan, so it needs an active paid plan.",
+        "sameMarket": "A linked account is for properties in the other region: add a Nigerian account from an account outside Nigeria, or the reverse.",
+        "keepPaidPlan": "This plan is shared with your linked account, so it can't be changed to the free plan.",
+        "closeLinkedFirst": "Close your linked account first. It runs on this account's plan."
+      },
+      "signupCountryRequired": "Please include your country in your location, for example \"Lagos, Nigeria\". Your country sets your account's currency and how rent is collected."
     },
     "success": {
       "tokenRefreshed": "Token refreshed successfully",
@@ -65,7 +74,8 @@
       "activationLinkSent": "Activation link has been sent to {{email}}.",
       "passwordResetEmailSent": "Password reset email has been sent to {{email}}",
       "logoutSuccessful": "Logout successful.",
-      "onboardingCompleted": "Onboarding completed successfully."
+      "onboardingCompleted": "Onboarding completed successfully.",
+      "linkedAccountCreated": "Linked account created"
     }
   },
   "connection": {
@@ -121,7 +131,8 @@
       "fetchFailed": "Couldn't load account details",
       "missingParameters": "Required account details are missing",
       "cannotArchiveSelf": "You can't archive your own account",
-      "userNotFoundInClient": "User not found in this account"
+      "userNotFoundInClient": "User not found in this account",
+      "verifyWithBankAccount": "Your account is verified when you add your payout bank account. Go to Account settings → Payment to add it."
     },
     "success": {
       "roleAssigned": "Role {{role}} assigned successfully",
@@ -754,6 +765,7 @@
       "annualRequiresFixedTerm": "Leases paid yearly must be fixed-term",
       "annualMinimumTerm": "Leases paid yearly run at least 12 months — the end date must be at least a year after the start",
       "annualRentNotAvailable": "Rent paid yearly isn't available for properties in this country",
+      "usdRequiresOfflinePayment": "USD rent is only available when rent is paid outside the app (bank transfer, cash or cheque), not by automatic debit",
       "endDateMustBeAfterStartDate": "End date must be after the start date",
       "moveInDateMustBeOnOrAfterStartDate": "Move-in date can't be before the start date",
       "rentMustBePositive": "Rent must be greater than 0",

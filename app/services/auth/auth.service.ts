@@ -18,6 +18,7 @@ import { PaymentService } from '@services/payments/payments.service';
 import { IUserDocument, ISignupData } from '@interfaces/user.interface';
 import { TwilioService } from '@services/external/twilio/twilio.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
+import { PaymentProcessorProvider } from '@interfaces/paymentProcessor.interface';
 import { UserDisconnectedPayload, EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
 import { PaymentRecordType, IPaymentFormData } from '@interfaces/payments.interface';
@@ -1306,7 +1307,7 @@ export class AuthService {
     data: {
       hasPaymentMethod: boolean;
       // Lets the tenant screens show a Paystack saved card as a card, not a bank account
-      provider: 'stripe' | 'paystack';
+      provider: PaymentProcessorProvider;
       connectedAccountId?: string;
       paymentMethodId?: string;
       type?: string;

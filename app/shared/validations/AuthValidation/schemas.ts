@@ -404,6 +404,12 @@ export const completeOnboardingSchema = z
     path: ['confirmPassword'],
   });
 
+// An owner's second account, for properties in the other market; it shares the current plan
+export const AddLinkedAccountSchema = z.object({
+  displayName: z.string().trim().min(2).max(100),
+  location: z.string().trim().min(2).max(200),
+});
+
 export const SwitchClientAccountSchema = z.object({
   clientId: z.string({ message: 'clientId is required' }).min(1, 'clientId cannot be empty'),
 });

@@ -1,15 +1,15 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
-import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { EmailQueue } from '@queues/index';
 import { AuthCache } from '@caching/index';
 import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
+import { ClientSession, Types } from 'mongoose';
 import { UserCache } from '@caching/user.cache';
+import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { IUserRole } from '@shared/constants/roles.constants';
-import { paymentProviderForCountry } from '@utils/marketRules';
 import { PaymentMethodType } from '@interfaces/lease.interface';
 import { subscriptionPlanConfig } from '@services/subscription';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
@@ -23,10 +23,15 @@ import { UserDisconnectedPayload, EventTypes } from '@interfaces/events.interfac
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
 import { PaymentRecordType, IPaymentFormData } from '@interfaces/payments.interface';
 import { ISuccessReturnData, TokenType, MailType } from '@interfaces/utils.interface';
-import { IPaymentGatewayProvider, PlanName } from '@interfaces/subscription.interface';
+import { paymentProviderForCountry, PAYSTACK_COUNTRY_CODES } from '@utils/marketRules';
 import { SubscriptionService, AuthTokenService, VendorService } from '@services/index';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
+import {
+  IPaymentGatewayProvider,
+  ISubscriptionStatus,
+  PlanName,
+} from '@interfaces/subscription.interface';
 import {
   ValidationRequestError,
   InvalidRequestError,
@@ -37,9 +42,9 @@ import {
 } from '@shared/customErrors';
 import {
   STRIPE_SUPPORTED_COUNTRY_CODES,
-  getCountryCodeFromLocation,
   getCurrencyForCountry,
   readPaystackSavedCard,
+  getStatedCountryCode,
   getLocationDetails,
   generateShortUID,
   hashGenerator,
@@ -59,6 +64,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   featureFlagService: FeatureFlagService;
   emitterService: EventEmitterService;
+  subscriptionDAO: SubscriptionDAO;
   webAuthnService: WebAuthnService;
   paymentService: PaymentService;
   tokenService: AuthTokenService;
@@ -92,6 +98,7 @@ export class AuthService {
   private readonly twilioService: TwilioService;
   private readonly featureFlagService: FeatureFlagService;
   private readonly webAuthnService: WebAuthnService;
+  private readonly subscriptionDAO: SubscriptionDAO;
 
   constructor({
     userDAO,
@@ -111,6 +118,7 @@ export class AuthService {
     twilioService,
     featureFlagService,
     webAuthnService,
+    subscriptionDAO,
   }: IConstructor) {
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -129,6 +137,7 @@ export class AuthService {
     this.twilioService = twilioService;
     this.featureFlagService = featureFlagService;
     this.webAuthnService = webAuthnService;
+    this.subscriptionDAO = subscriptionDAO;
     this.log = createLogger('AuthService');
   }
 
@@ -274,6 +283,17 @@ export class AuthService {
    * Stripe countries, plus Paystack countries (Nigeria) while the Paystack switch is on.
    * Only rent and payouts use Paystack; the app subscription is billed on Stripe either way.
    */
+  /** ISO-2 codes a landlord can sign up from right now; the signup form checks against it. */
+  getSignupCountries(): ISuccessReturnData<{ countries: string[] }> {
+    const paystackCountries = this.featureFlagService.isEnabled(FeatureFlag.PAYSTACK)
+      ? PAYSTACK_COUNTRY_CODES
+      : [];
+    return {
+      success: true,
+      data: { countries: [...STRIPE_SUPPORTED_COUNTRY_CODES, ...paystackCountries] },
+    };
+  }
+
   private isSignupCountrySupported(countryCode: string | null | undefined): countryCode is string {
     if (!countryCode) return false;
     if (STRIPE_SUPPORTED_COUNTRY_CODES.includes(countryCode)) return true;
@@ -283,8 +303,146 @@ export class AuthService {
     );
   }
 
+  /**
+   * A landlord account owned by `ownerId`, in its country's currency. Signup gives it a new
+   * subscription; a linked account passes `subscription` to share its owner's plan instead.
+   */
+  private createClientForOwner(
+    ownerId: Types.ObjectId,
+    input: {
+      cuid: string;
+      displayName: string;
+      countryCode: string;
+      dataProcessingConsent: boolean;
+      accountType: { category: string; isEnterpriseAccount: boolean };
+      companyProfile?: ISignupData['companyProfile'];
+      subscription?: Types.ObjectId;
+    },
+    session?: ClientSession
+  ) {
+    return this.clientDAO.insert(
+      {
+        cuid: input.cuid,
+        accountAdmin: ownerId,
+        displayName: input.displayName,
+        dataProcessingConsent: input.dataProcessingConsent,
+        settings: { defaultCurrency: getCurrencyForCountry(input.countryCode) } as any,
+        accountType: input.accountType as any,
+        ...(input.companyProfile && { companyProfile: input.companyProfile }),
+        ...(input.subscription && { subscription: input.subscription }),
+      },
+      session
+    );
+  }
+
+  /**
+   * An owner's second (linked) account, for properties in the other market: a Canadian landlord
+   * adds a Nigerian account, or the reverse. It shares the first account's paid plan and limits,
+   * and sets up its own payout account. One extra account per owner.
+   */
+  async addLinkedAccount(
+    userId: string,
+    currentCuid: string,
+    input: { displayName: string; location: string }
+  ): Promise<ISuccessReturnData<{ cuid: string }>> {
+    const currentClient = await this.clientDAO.findFirst({ cuid: currentCuid });
+    if (!currentClient || currentClient.accountAdmin?.toString() !== userId) {
+      throw new ForbiddenError({ message: t('auth.errors.linkedAccount.ownerOnly') });
+    }
+
+    const { items: ownedAccounts } = await this.clientDAO.getClientsByAccountAdmin(userId);
+    if (ownedAccounts.length >= 2) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.limitReached') });
+    }
+
+    const subscription = await this.subscriptionDAO.findFirst({ cuid: currentCuid });
+    if (
+      !subscription ||
+      subscription.planName === 'essential' ||
+      subscription.status !== ISubscriptionStatus.ACTIVE
+    ) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.paidPlanRequired') });
+    }
+
+    // Same rule as signup: the country must be written out, since it picks the new account's
+    // currency and market ("London" alone could be Canada, the UK or the US)
+    const countryCode = getStatedCountryCode(input.location);
+    if (!countryCode) {
+      throw new BadRequestError({ message: t('auth.errors.signupCountryRequired') });
+    }
+    if (!this.isSignupCountrySupported(countryCode)) {
+      throw new BadRequestError({
+        message: t('auth.errors.unsupportedCountry', { country: input.location }),
+      });
+    }
+    const isNairaAccount = (currency?: string) => currency === 'NGN';
+    if (
+      isNairaAccount(getCurrencyForCountry(countryCode)) ===
+      isNairaAccount(currentClient.settings?.defaultCurrency)
+    ) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.sameMarket') });
+    }
+
+    const cuid = generateShortUID();
+    const ownerId = new Types.ObjectId(userId);
+    const session = await this.userDAO.startSession();
+    await this.userDAO.withTransaction(session, async (session) => {
+      // Checked again inside the transaction: two requests at once both write the owner's user
+      // document, so MongoDB retries the second one, which then stops here
+      if ((await this.clientDAO.countDocuments({ accountAdmin: ownerId }, session)) >= 2) {
+        throw new BadRequestError({ message: t('auth.errors.linkedAccount.limitReached') });
+      }
+      await this.createClientForOwner(
+        ownerId,
+        {
+          cuid,
+          displayName: input.displayName,
+          countryCode,
+          dataProcessingConsent: !!currentClient.dataProcessingConsent,
+          accountType: {
+            category: currentClient.accountType?.category,
+            isEnterpriseAccount: !!currentClient.accountType?.isEnterpriseAccount,
+          },
+          companyProfile: currentClient.accountType?.isEnterpriseAccount
+            ? (currentClient.companyProfile as ISignupData['companyProfile'])
+            : undefined,
+          subscription: subscription._id as Types.ObjectId,
+        },
+        session
+      );
+      await this.userDAO.updateById(
+        userId,
+        {
+          $push: {
+            cuids: {
+              cuid,
+              isConnected: true,
+              roles: [IUserRole.SUPER_ADMIN],
+              primaryRole: IUserRole.SUPER_ADMIN,
+              clientDisplayName: input.displayName,
+            },
+          },
+        },
+        {},
+        session
+      );
+    });
+
+    this.log.info({ userId, fromCuid: currentCuid, cuid }, 'Linked account created');
+    return {
+      success: true,
+      data: { cuid },
+      message: t('auth.success.linkedAccountCreated'),
+    };
+  }
+
   async signup(signupData: ISignupData): Promise<ISuccessReturnData> {
-    const countryCode = getCountryCodeFromLocation(signupData.location);
+    // The country must be written out: it sets the account's currency and payment provider,
+    // and can't be changed once payments are set up
+    const countryCode = getStatedCountryCode(signupData.location);
+    if (!countryCode) {
+      throw new BadRequestError({ message: t('auth.errors.signupCountryRequired') });
+    }
     if (!this.isSignupCountrySupported(countryCode)) {
       const normalizedLocation = getLocationDetails(signupData.location);
       const locationParts = normalizedLocation?.split(', ') ?? [];
@@ -352,20 +510,18 @@ export class AuthService {
           },
         };
       }
-      const client = await this.clientDAO.insert(
+      const client = await this.createClientForOwner(
+        _userId,
         {
           cuid: clientUid,
-          accountAdmin: _userId,
           displayName: signupData.displayName,
+          countryCode,
           dataProcessingConsent: signupData.termsAccepted,
-          settings: { defaultCurrency: getCurrencyForCountry(countryCode) } as any,
           accountType: {
             category: signupData.accountType.category,
-            isEnterpriseAccount: signupData.accountType.isEnterpriseAccount,
+            isEnterpriseAccount,
           },
-          ...(isEnterpriseAccount && {
-            companyProfile: signupData?.companyProfile,
-          }),
+          companyProfile: isEnterpriseAccount ? signupData.companyProfile : undefined,
         },
         session
       );

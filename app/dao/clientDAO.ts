@@ -84,6 +84,22 @@ export class ClientDAO extends BaseDAO<IClientDocument> implements IClientDAO {
     }
   }
 
+  /**
+   * Whether this account's plan is shared by the owner's linked account. The linked account's
+   * client record points at the shared subscription; the first account's record doesn't.
+   */
+  async hasLinkedAccount(
+    client: Pick<IClientDocument, 'cuid' | 'accountAdmin' | 'subscription'>
+  ): Promise<boolean> {
+    if (client.subscription) return false;
+    const linkedAccounts = await this.countDocuments({
+      accountAdmin: client.accountAdmin,
+      cuid: { $ne: client.cuid },
+      subscription: { $ne: null },
+    } as any);
+    return linkedAccounts > 0;
+  }
+
   async updateCompanyInfo(
     clientId: string,
     companyInfo: Partial<ICompanyProfile>

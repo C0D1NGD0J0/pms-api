@@ -20,6 +20,16 @@ router.post(
   })
 );
 
+// Public: the signup form checks the chosen country against this list before submitting
+router.get(
+  '/signup_countries',
+  basicLimiter(),
+  asyncWrapper((req, res) => {
+    const authController = req.container.resolve<AuthController>('authController');
+    return authController.getSignupCountries(req, res);
+  })
+);
+
 router.post(
   '/login',
   basicLimiter({ max: 10, windowMs: 15 * 60 * 1000 }),
@@ -86,6 +96,19 @@ router.patch(
   asyncWrapper((req, res) => {
     const authController = req.container.resolve<AuthController>('authController');
     return authController.switchClientAccount(req, res);
+  })
+);
+
+router.post(
+  '/:cuid/add_account',
+  isAuthenticated,
+  basicLimiter({ max: 5, windowMs: 60 * 60 * 1000 }),
+  validateRequest({
+    body: AuthValidations.addLinkedAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const authController = req.container.resolve<AuthController>('authController');
+    return authController.addLinkedAccount(req, res);
   })
 );
 

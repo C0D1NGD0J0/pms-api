@@ -402,7 +402,8 @@ router.post(
   '/:cuid/payout-account/banks/resolve',
   basicLimiter({ max: 10, windowMs: 15 * 60 * 1000 }),
   requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
-  requireVerifiedClient,
+  // No requireVerifiedClient on the bank routes: on Paystack, saving the bank account IS the
+  // verification (there's no identity check to pass first)
   validateRequest({
     params: UtilsValidations.cuid,
     body: PaymentValidations.paystackBankAccount,
@@ -417,7 +418,6 @@ router.post(
   '/:cuid/payout-account/bank',
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
   requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
-  requireVerifiedClient,
   idempotency,
   validateRequest({
     params: UtilsValidations.cuid,

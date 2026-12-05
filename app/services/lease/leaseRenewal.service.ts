@@ -52,10 +52,12 @@ import {
 import {
   assertAnnualRentAvailable,
   calculateRenewalMetadata,
+  getLeasePropertyCurrency,
   applyRentFrequencyRules,
   validateAnnualLeaseTerm,
   assertPropertyLeasable,
   getLeaseMarketAddress,
+  resolveLeaseCurrency,
   createSystemContext,
   findActiveLeasePDF,
   queueLeasePdf,
@@ -442,6 +444,15 @@ export class LeaseRenewalService {
         await getLeaseMarketAddress(this.propertyDAO, existingLease),
         existingLease.fees?.paymentFrequency
       );
+      // The renewal keeps its currency; a USD lease must stay paid outside the app
+      const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, existingLease);
+      if (propertyCurrency) {
+        renewalFees.currency = resolveLeaseCurrency(
+          propertyCurrency,
+          renewalFees.currency,
+          renewalFees.acceptedPaymentMethod
+        );
+      }
       // Dates someone entered; the cron's default renewal dates are left as they are
       if (renewalData.duration) {
         validateAnnualLeaseTerm({
@@ -1113,6 +1124,17 @@ export class LeaseRenewalService {
       if (fees) {
         const parsedFees = MoneyUtils.parseMoneyInput(fees);
         applyRentFrequencyRules(parsedFees, { fees: renewal.fees, status: renewal.status });
+        if (parsedFees.acceptedPaymentMethod) {
+          const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, renewal);
+          if (propertyCurrency) {
+            // Check only: the renewal keeps its currency; this refuses switching USD to auto-debit
+            resolveLeaseCurrency(
+              propertyCurrency,
+              renewal.fees?.currency,
+              parsedFees.acceptedPaymentMethod
+            );
+          }
+        }
         for (const [field, value] of Object.entries(parsedFees)) {
           updateData[`fees.${field}`] = value;
         }

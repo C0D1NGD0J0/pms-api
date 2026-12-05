@@ -11,6 +11,7 @@ import {
   generatePendingChangesPreview,
   calculateFinancialSummary,
   assertAnnualRentAvailable,
+  getLeasePropertyCurrency,
   calculateRenewalMetadata,
   calculateNextPaymentDate,
   findActiveLeaseAgreement,
@@ -22,6 +23,7 @@ import {
   buildManualSignatures,
   filterDocumentsByRole,
   validateAllowedFields,
+  resolveLeaseCurrency,
   hasHighImpactChanges,
   sanitizeUpdateData,
   findActiveLeasePDF,
@@ -696,5 +698,69 @@ describe('getLeaseMarketAddress', () => {
     } as any);
 
     expect(address).toBe('12 Admiralty Way, Lagos, Nigeria');
+  });
+});
+
+describe('resolveLeaseCurrency', () => {
+  const currencyError = (fn: () => void): string[] => {
+    try {
+      fn();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ValidationRequestError);
+      return Object.keys((error as ValidationRequestError).errorInfo ?? {});
+    }
+    return [];
+  };
+
+  it("uses the property's currency by default", () => {
+    expect(resolveLeaseCurrency('NGN', undefined, 'auto-debit')).toBe('NGN');
+    expect(resolveLeaseCurrency('CAD', 'CAD', 'auto-debit')).toBe('CAD');
+  });
+
+  it('lets a Nigerian property bill in USD when rent is paid outside the app', () => {
+    expect(resolveLeaseCurrency('NGN', 'USD', 'bank-transfer')).toBe('USD');
+    expect(resolveLeaseCurrency('NGN', 'usd', 'cash')).toBe('USD');
+  });
+
+  it('refuses USD with automatic debit, which is naira only', () => {
+    expect(currencyError(() => resolveLeaseCurrency('NGN', 'USD', 'auto-debit'))).toEqual([
+      'fees.currency',
+    ]);
+    expect(currencyError(() => resolveLeaseCurrency('NGN', 'USD', undefined))).toEqual([
+      'fees.currency',
+    ]);
+  });
+
+  it('ignores any other requested currency, as before', () => {
+    expect(resolveLeaseCurrency('CAD', 'USD', 'bank-transfer')).toBe('CAD');
+    expect(resolveLeaseCurrency('NGN', 'EUR', 'bank-transfer')).toBe('NGN');
+  });
+});
+
+describe('getLeasePropertyCurrency', () => {
+  const propertyId = new Types.ObjectId();
+
+  it("reads the property record's currency", async () => {
+    const propertyDAO = {
+      findFirst: jest.fn().mockResolvedValue({ fees: { currency: 'NGN' } }),
+    } as any;
+
+    const currency = await getLeasePropertyCurrency(propertyDAO, {
+      cuid: 'C1',
+      property: { id: propertyId },
+    } as any);
+
+    expect(currency).toBe('NGN');
+    expect(propertyDAO.findFirst).toHaveBeenCalledWith(
+      { _id: propertyId, cuid: 'C1', deletedAt: null },
+      { select: 'fees' }
+    );
+  });
+
+  it('returns nothing when the lease has no property reference', async () => {
+    const propertyDAO = { findFirst: jest.fn() } as any;
+
+    expect(await getLeasePropertyCurrency(propertyDAO, { cuid: 'C1' } as any)).toBeUndefined();
+    expect(propertyDAO.findFirst).not.toHaveBeenCalled();
   });
 });

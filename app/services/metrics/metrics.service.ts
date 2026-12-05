@@ -319,23 +319,18 @@ export class MetricsService implements ICronProvider {
 
     const properties = { ...unitCounts, propertyCount };
 
-    // Resolve the client's configured currency so top-level convenience fields
-    // always reflect the primary operating currency, not an arbitrary first entry.
-    const clientCurrency = ((client as any)?.settings?.currency || 'USD').toUpperCase();
+    // Top-level totals are in the account's own currency only. Other currencies (e.g. USD
+    // leases on a naira account) stay in byCurrency and are never added into these totals.
+    const clientCurrency = (client?.settings?.defaultCurrency || 'USD').toUpperCase();
 
-    const primaryPayment =
-      payments.byCurrency.find((c) => c.currency === clientCurrency) ?? payments.byCurrency[0];
-    const primaryExpense =
-      expenseStats.byCurrency.find((c) => c.currency === clientCurrency) ??
-      expenseStats.byCurrency[0];
+    const primaryPayment = payments.byCurrency.find((c) => c.currency === clientCurrency);
+    const primaryExpense = expenseStats.byCurrency.find((c) => c.currency === clientCurrency);
 
     return {
       leases: {
         ...leases,
         totalMonthlyRent:
-          leases.monthlyRentByCurrency.find((c: any) => c.currency === clientCurrency)?.total ??
-          leases.monthlyRentByCurrency[0]?.total ??
-          0,
+          leases.monthlyRentByCurrency.find((c: any) => c.currency === clientCurrency)?.total ?? 0,
       },
       payments: {
         byCurrency: payments.byCurrency,

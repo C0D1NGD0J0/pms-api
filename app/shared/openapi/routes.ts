@@ -301,6 +301,15 @@ openApiRegistry.registerPath({
 });
 
 openApiRegistry.registerPath({
+  method: 'post',
+  path: '/auth/{cuid}/add_account',
+  summary: "Add the owner's linked account in the other market and switch to it",
+  tags: ['Auth'],
+  request: { params: cuidParams },
+  responses: { ...created201, ...err400, ...err401, ...err403 },
+});
+
+openApiRegistry.registerPath({
   method: 'patch',
   path: '/auth/forgot_password',
   summary: 'Request password reset email',

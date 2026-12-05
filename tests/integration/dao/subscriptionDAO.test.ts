@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
-import { Subscription } from '@models/index';
 import { clearTestDatabase } from '@tests/helpers';
+import { Subscription, Client } from '@models/index';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
 
@@ -30,6 +30,78 @@ describe('SubscriptionDAO - updateResourceCount', () => {
         customerId: 'none',
         planId: 'none',
       },
+    });
+  });
+
+  describe("linked account — uses the owner's first account's subscription", () => {
+    let sharedId: Types.ObjectId;
+    let linkedClientId: Types.ObjectId;
+
+    beforeEach(async () => {
+      sharedId = (await Subscription.findOne({ cuid: 'TEST_CLIENT' }).lean())!
+        ._id as Types.ObjectId;
+      linkedClientId = (
+        await Client.collection.insertOne({
+          cuid: 'LINKED_CLIENT',
+          displayName: 'Lagos Homes',
+          accountAdmin: new Types.ObjectId(),
+          settings: { defaultCurrency: 'NGN' },
+          subscription: sharedId,
+        })
+      ).insertedId;
+    });
+
+    it('finds the shared subscription by the linked account', async () => {
+      const found = await subscriptionDAO.findFirst({ cuid: 'LINKED_CLIENT' });
+      expect(found?._id).toEqual(sharedId);
+    });
+
+    it('updates the shared subscription by the linked account', async () => {
+      await subscriptionDAO.update({ cuid: 'LINKED_CLIENT' }, { $set: { totalMonthlyPrice: 99 } });
+      expect((await Subscription.findById(sharedId).lean())?.totalMonthlyPrice).toBe(99);
+    });
+
+    it('counts usage and limits on the shared subscription', async () => {
+      await subscriptionDAO.incrementUsageCounter('LINKED_CLIENT', 'manualRecords.countThisPeriod');
+      const underLimit = await subscriptionDAO.incrementUsageCounterIfUnder(
+        'LINKED_CLIENT',
+        'manualRecords.countThisPeriod',
+        2
+      );
+      const atLimit = await subscriptionDAO.incrementUsageCounterIfUnder(
+        'LINKED_CLIENT',
+        'manualRecords.countThisPeriod',
+        2
+      );
+
+      expect(underLimit).not.toBeNull();
+      expect(atLimit).toBeNull();
+      expect((await Subscription.findById(sharedId).lean())?.manualRecords?.countThisPeriod).toBe(
+        2
+      );
+    });
+
+    it('adds resources from the linked account to the shared count', async () => {
+      await subscriptionDAO.updateResourceCount('property', linkedClientId, 1, 3);
+      expect((await Subscription.findById(sharedId).lean())?.resourceTracker?.propertyCount).toBe(
+        3
+      );
+    });
+
+    it('sets flags and usage fields on the shared subscription', async () => {
+      await subscriptionDAO.setFlagIfFalse('LINKED_CLIENT', 'smsUsage.notifiedAt80');
+      await subscriptionDAO.setUsageFields(
+        { cuid: 'LINKED_CLIENT' },
+        { 'reportGenerationUsage.countThisPeriod': 4 }
+      );
+
+      const shared = (await Subscription.findById(sharedId).lean()) as any;
+      expect(shared.smsUsage?.notifiedAt80).toBe(true);
+      expect(shared.reportGenerationUsage?.countThisPeriod).toBe(4);
+    });
+
+    it('returns nothing for an account with no subscription and no link', async () => {
+      expect(await subscriptionDAO.findFirst({ cuid: 'UNKNOWN_CLIENT' })).toBeNull();
     });
   });
 

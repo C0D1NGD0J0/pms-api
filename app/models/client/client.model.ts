@@ -31,7 +31,10 @@ const ClientSchema = new Schema<IClientDocument>(
     },
     identityVerification: {
       sessionId: { type: String, select: false },
-      sessionStatus: { type: String, enum: ['requires_input', 'stripe_verified'] },
+      sessionStatus: {
+        type: String,
+        enum: ['requires_input', 'stripe_verified', 'bank_account_verified'],
+      },
       documentType: { type: String },
       issuingCountry: { type: String },
       expiryDate: { type: Date },

@@ -1,9 +1,9 @@
 import { Types } from 'mongoose';
 import { ProfileDAO } from '@dao/profileDAO';
 import { clearTestDatabase } from '@tests/helpers';
-import { PaymentProcessor, Profile, User } from '@models/index';
 import { DataRetentionPolicy } from '@interfaces/profile.interface';
 import { PaymentProcessorAccountType } from '@interfaces/paymentProcessor.interface';
+import { PaymentProcessor, Subscription, Profile, Client, User } from '@models/index';
 
 describe('ProfileDAO Integration Tests', () => {
   let profileDAO: ProfileDAO;
@@ -795,6 +795,48 @@ describe('ProfileDAO Integration Tests', () => {
         expect((result?.client as any)?.isPrimaryVendor).toBe(true);
         // subscription must still be absent for vendor
         expect((result as any)?.subscription).toBeUndefined();
+      });
+    });
+
+    describe('subscription on a linked account', () => {
+      it("shows the first account's plan on the linked account", async () => {
+        const sharedId = (
+          await Subscription.collection.insertOne({
+            cuid: 'FIRST_CUID',
+            client: new Types.ObjectId(),
+            planName: 'growth',
+            status: 'active',
+          })
+        ).insertedId;
+        await Client.collection.insertOne({
+          cuid: 'LINKED_CUID',
+          displayName: 'Lagos Homes',
+          accountAdmin: testUserId,
+          subscription: sharedId,
+        });
+        await User.updateOne(
+          { _id: testUserId },
+          {
+            activecuid: 'LINKED_CUID',
+            cuids: [
+              {
+                cuid: 'LINKED_CUID',
+                clientDisplayName: 'Lagos Homes',
+                roles: ['super-admin'],
+                primaryRole: 'super-admin',
+                isConnected: true,
+              },
+            ],
+          }
+        );
+
+        const result = await profileDAO.generateCurrentUserInfo(
+          testUserId.toString(),
+          'LINKED_CUID'
+        );
+
+        expect(result?.subscription?.plan?.name).toBe('growth');
+        expect((result?.client as any)?.subscription).toBeUndefined();
       });
     });
 

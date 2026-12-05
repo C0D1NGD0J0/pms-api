@@ -144,6 +144,7 @@ describe('InvitationController Integration Tests', () => {
       twilioService: {} as any,
       featureFlagService: { isEnabled: jest.fn().mockReturnValue(false) } as any,
       webAuthnService: {} as any,
+      subscriptionDAO: {} as any,
     });
 
     const mockUserService = {

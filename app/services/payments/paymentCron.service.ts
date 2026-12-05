@@ -14,6 +14,7 @@ import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
+import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { MaintenanceFundsAvailablePayload, EventTypes } from '@interfaces/events.interface';
 import {
@@ -260,7 +261,7 @@ export class PaymentCronService implements ICronProvider {
         enabled: true,
         service: 'PaymentCronService',
         description:
-          'Sync Stripe Connect account statuses (chargesEnabled, payoutsEnabled, detailsSubmitted) for all active processors',
+          'Sync payout account statuses: Stripe Connect (charges, payouts, details) and Paystack subaccounts (active)',
         timeout: 300000,
       },
     ];
@@ -2055,14 +2056,14 @@ export class PaymentCronService implements ICronProvider {
   }
 
   private async syncConnectAccountStatuses(): Promise<void> {
-    this.log.info('Starting Stripe Connect account status sync');
+    this.log.info('Starting payout account status sync');
 
-    // Paystack subaccounts have no Stripe Connect status to sync
+    // Vendor Paystack recipients have no status to sync; client subaccounts do
     const processors = await this.paymentProcessorDAO.list(
       {
         accountId: { $exists: true, $ne: null },
         deletedAt: null,
-        provider: { $ne: 'paystack' },
+        $or: [{ provider: { $ne: 'paystack' } }, { ownerType: { $ne: 'vendor' } }],
       } as any,
       { limit: 10000 }
     );
@@ -2072,6 +2073,11 @@ export class PaymentCronService implements ICronProvider {
 
     for (const proc of processors.items) {
       try {
+        if (proc.provider === 'paystack') {
+          if (await this.syncPaystackSubaccountStatus(proc)) synced++;
+          continue;
+        }
+
         const result = await this.paymentGatewayService.getConnectAccount(
           IPaymentGatewayProvider.STRIPE,
           proc.accountId
@@ -2104,8 +2110,28 @@ export class PaymentCronService implements ICronProvider {
 
     this.log.info(
       { synced, errors, total: processors.items.length },
-      'Connect status sync complete'
+      'Payout account status sync complete'
     );
+  }
+
+  /**
+   * A Paystack subaccount can be deactivated after setup (by Paystack or in its dashboard). Its
+   * `active` flag drives both charges and payouts, as it does when the account is first saved.
+   */
+  private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<boolean> {
+    const subaccount = await this.paymentGatewayService.fetchPayoutSubaccount(proc.accountId);
+    const isActive = subaccount.active !== false;
+    if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return true;
+
+    await this.paymentProcessorDAO.update(
+      { _id: proc._id },
+      { $set: { chargesEnabled: isActive, payoutsEnabled: isActive } }
+    );
+    this.log.warn(
+      { cuid: proc.cuid, accountId: proc.accountId, isActive },
+      'Paystack subaccount status changed'
+    );
+    return true;
   }
 }
 

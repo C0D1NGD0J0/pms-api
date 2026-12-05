@@ -31,6 +31,17 @@ export interface IPaystackTransaction {
   id: number;
 }
 
+export interface IPaystackCreateSubaccountInput {
+  primary_contact_email?: string;
+  // 0: the platform's share is sent per charge as transaction_charge instead
+  percentage_charge: number;
+  settlement_bank: string; // bank code
+  account_number: string;
+  business_name: string;
+  description?: string;
+  metadata?: string; // stringified JSON — we store { cuid } so a subaccount can be found again
+}
+
 export interface IPaystackChargeAuthorizationInput {
   bearer?: 'account' | 'subaccount';
   transaction_charge?: number;
@@ -43,14 +54,22 @@ export interface IPaystackChargeAuthorizationInput {
   email: string;
 }
 
-export interface IPaystackCreateSubaccountInput {
-  primary_contact_email?: string;
-  // 0: the platform's share is sent per charge as transaction_charge instead
+export interface IPaystackSubaccount {
+  metadata?: string | Record<string, unknown> | null; // returned as the string we sent
   percentage_charge: number;
-  settlement_bank: string; // bank code
+  subaccount_code: string; // ACCT_…
+  settlement_bank: string;
   account_number: string;
   business_name: string;
   description?: string;
+  active?: boolean;
+}
+
+export interface IPaystackCreateRefundInput {
+  merchant_note?: string;
+  transaction: string; // the transaction reference (or id)
+  reference?: string; // ours, 8–64 of [A-Za-z0-9_-]; reusing one returns 409 instead of refunding again
+  amount?: number; // kobo; omitted = full refund
 }
 
 export interface IPaystackBank {
@@ -92,15 +111,6 @@ export interface IPaystackRefund {
   id: number;
 }
 
-export interface IPaystackSubaccount {
-  percentage_charge: number;
-  subaccount_code: string; // ACCT_…
-  settlement_bank: string;
-  account_number: string;
-  business_name: string;
-  active?: boolean;
-}
-
 export interface IPaystackTransfer {
   status: PaystackTransferStatus;
   reason?: string | null;
@@ -110,15 +120,9 @@ export interface IPaystackTransfer {
   amount: number; // kobo
 }
 
-export interface IPaystackCreateRefundInput {
-  merchant_note?: string;
-  transaction: string; // the transaction reference (or id)
-  amount?: number; // kobo; omitted = full refund
-}
-
 /** Every Paystack response is wrapped in this envelope. */
 export interface IPaystackResponse<T> {
-  meta?: { next?: string | null }; // list endpoints with use_cursor=true
+  meta?: { next?: string | null; page?: number; pageCount?: number }; // cursor or page-numbered lists
   status: boolean;
   message: string;
   data: T;

@@ -55,6 +55,7 @@ export interface IPaymentDocument extends Document {
     gatewayRefundId?: string;
     failureReason?: string; // last gateway refund failure — cleared when a refund succeeds
     failedAt?: Date;
+    processedAt?: Date; // Paystack refund.processed: the money reached the tenant
   };
   splitInvoices?: {
     invoiceId: string;

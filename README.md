@@ -173,7 +173,7 @@ pms-api/
 - Manual payment recording
 - Subscription plan management with usage tracking and entitlements
 - Refund processing through a provider-agnostic `PaymentGatewayService`
-- Paystack support for African market payments (NGN, GHS, ZAR, KES)
+- Paystack for Nigerian (NGN) accounts: tenant card payments, saved-card autopay, and bank payouts to landlords and vendors
 - Automated rent charge and autopay cron jobs
 
 ### Communication & Notifications

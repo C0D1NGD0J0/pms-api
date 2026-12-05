@@ -131,6 +131,26 @@ describe('PaymentGatewayService - Paystack calls', () => {
     });
   });
 
+  it('sends the idempotency key as a Paystack refund reference', async () => {
+    const createRefund = jest
+      .fn()
+      .mockResolvedValue({ id: 1, status: 'pending', amount: 50000, currency: 'NGN' });
+    const gateway = new PaymentGatewayService({
+      stripeService: {} as any,
+      paystackService: { createRefund } as any,
+    });
+
+    await gateway.createRefund(IPaymentGatewayProvider.PAYSTACK, {
+      chargeId: '4099260516',
+      amountInCents: 50000,
+      idempotencyKey: 'refund:PYT1:50000',
+    });
+
+    expect(createRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ reference: 'refund-PYT1-50000' })
+    );
+  });
+
   it('returns a refused Paystack refund as a failure, but throws an outage', async () => {
     const createRefund = jest
       .fn()
@@ -174,5 +194,50 @@ describe('PaymentGatewayService - Paystack calls', () => {
     );
 
     expect(result.success).toBe(false);
+  });
+});
+
+describe('PaymentGatewayService - findPayoutSubaccountForClient', () => {
+  const makeWithPages = (pages: { items: Record<string, unknown>[]; hasMore: boolean }[]) => {
+    const listSubaccounts = jest.fn((page: number) => Promise.resolve(pages[page - 1]));
+    const gateway = new PaymentGatewayService({
+      stripeService: {} as any,
+      paystackService: { listSubaccounts } as any,
+    });
+    return { gateway, listSubaccounts };
+  };
+
+  it("finds the client's subaccount by the cuid in its metadata, on a later page", async () => {
+    const { gateway, listSubaccounts } = makeWithPages([
+      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: true },
+      { items: [{ subaccount_code: 'ACCT_mine', metadata: '{"cuid":"CUID1"}' }], hasMore: false },
+    ]);
+
+    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
+      subaccount_code: 'ACCT_mine',
+    });
+    expect(listSubaccounts).toHaveBeenCalledTimes(2);
+  });
+
+  it('also finds older subaccounts by their description', async () => {
+    const { gateway } = makeWithPages([
+      {
+        items: [{ subaccount_code: 'ACCT_old', description: 'PropertyDesk client CUID1' }],
+        hasMore: false,
+      },
+    ]);
+
+    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
+      subaccount_code: 'ACCT_old',
+    });
+  });
+
+  it('returns null once the last page has no match', async () => {
+    const { gateway, listSubaccounts } = makeWithPages([
+      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: false },
+    ]);
+
+    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toBeNull();
+    expect(listSubaccounts).toHaveBeenCalledTimes(1);
   });
 });

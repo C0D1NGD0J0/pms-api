@@ -4,7 +4,6 @@ import { createLogger } from '@utils/index';
 import { IPromiseReturnedData } from '@interfaces/index';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
-import { PAYSTACK_REFERENCE_PREFIX } from '@utils/paystackReference';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -15,6 +14,12 @@ import {
   BadRequestError,
   CustomError,
 } from '@shared/customErrors';
+import {
+  paystackSubaccountDescription,
+  toPaystackRefundReference,
+  PAYSTACK_REFERENCE_PREFIX,
+  readSubaccountCuid,
+} from '@utils/paystackReference';
 import {
   IPaystackChargeAuthorizationInput,
   IPaystackInitiateTransferInput,
@@ -67,6 +72,9 @@ export { PAYSTACK_REFERENCE_PREFIX };
 
 /** `error` on a failure result when the provider was down rather than the request being wrong. */
 export const PROVIDER_UNAVAILABLE = 'provider_unavailable';
+
+// 100 per page: enough to find a client's subaccount without walking an unbounded list
+const MAX_SUBACCOUNT_PAGES = 20;
 
 export class PaymentGatewayService {
   private log = createLogger('PaymentGatewayService');
@@ -1239,6 +1247,34 @@ export class PaymentGatewayService {
     return this.paystack().updateSubaccount(subaccountCode, input);
   }
 
+  deactivateSavedCard(authorizationCode: string): Promise<void> {
+    return this.paystack().deactivateAuthorization(authorizationCode);
+  }
+
+  fetchPayoutSubaccount(subaccountCode: string): Promise<IPaystackSubaccount> {
+    return this.paystack().fetchSubaccount(subaccountCode);
+  }
+
+  /**
+   * A subaccount made for this client on an earlier attempt that was never saved here (the save
+   * failed after Paystack created it). Found by the `cuid` we store in its metadata, or by the
+   * description older subaccounts were given.
+   */
+  async findPayoutSubaccountForClient(cuid: string): Promise<IPaystackSubaccount | null> {
+    const legacyDescription = paystackSubaccountDescription(cuid);
+    for (let page = 1; page <= MAX_SUBACCOUNT_PAGES; page++) {
+      const { items, hasMore } = await this.paystack().listSubaccounts(page);
+      const match = items.find(
+        (item) =>
+          readSubaccountCuid(item.metadata) === cuid || item.description === legacyDescription
+      );
+      if (match) return match;
+      if (!hasMore) return null;
+    }
+    this.log.warn({ cuid }, 'Stopped searching Paystack subaccounts after the page limit');
+    return null;
+  }
+
   createTransferRecipient(input: IPaystackCreateRecipientInput): Promise<IPaystackRecipient> {
     return this.paystack().createTransferRecipient(input);
   }
@@ -1284,11 +1320,13 @@ export class PaymentGatewayService {
     currency: string;
   } | null> {
     try {
-      // chargeId is the Paystack transaction id (or reference); Paystack has no idempotency key
+      // chargeId is the Paystack transaction id (or reference). The idempotency key becomes the
+      // refund reference, so a retry after a timeout returns the first refund instead of a second
       const refund = await this.paystack().createRefund({
         transaction: params.chargeId,
         amount: params.amountInCents,
         merchant_note: params.note,
+        reference: toPaystackRefundReference(params.idempotencyKey),
       });
       return {
         success: true,

@@ -355,7 +355,12 @@ describe('PaystackPaymentService - settleTransaction', () => {
     await expect(service.settleTransaction(REFERENCE)).resolves.toBe('refunded_duplicate');
     expect(paymentGatewayService.createRefund).toHaveBeenCalledWith(
       'paystack',
-      expect.objectContaining({ chargeId: '4099260516', amountInCents: 120_000_000 })
+      expect.objectContaining({
+        chargeId: '4099260516',
+        amountInCents: 120_000_000,
+        // Stable per transaction, so a webhook retry can't refund it a second time
+        idempotencyKey: `duplicate-refund:${REFERENCE}`,
+      })
     );
     expect(emitterService.emit).toHaveBeenCalledWith(
       EventTypes.PAYMENT_REFUNDED,
@@ -499,6 +504,51 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
       currency: 'NGN',
     });
   });
+
+  it('reads a failed refund amount Paystack sends as a string', async () => {
+    const { service, paymentDAO, emitterService } = makeService();
+    paymentDAO.update.mockResolvedValue(makePayment());
+
+    await service.handleWebhookEvent({
+      event: 'refund.failed',
+      data: { transaction_reference: REFERENCE, amount: '5000000' },
+    });
+
+    expect(emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.PAYMENT_REFUND_FAILED,
+      expect.objectContaining({ amount: 5_000_000 })
+    );
+  });
+
+  it('records when Paystack confirms a refund reached the tenant, leaving failures alone', async () => {
+    const { service, paymentDAO, emitterService } = makeService();
+    paymentDAO.update.mockResolvedValue(makePayment());
+
+    await service.handleWebhookEvent({
+      event: 'refund.processed',
+      data: { transaction_reference: REFERENCE, refund_reference: 'TRF_x', amount: 5_000_000 },
+    });
+
+    expect(paymentDAO.update).toHaveBeenCalledWith(
+      { gatewayPaymentId: REFERENCE },
+      { $set: { 'refund.processedAt': expect.any(Date) } }
+    );
+    expect(emitterService.emit).not.toHaveBeenCalled();
+  });
+
+  it.each(['refund.pending', 'refund.processing'])(
+    'only logs %s, since the refund was recorded when it was made',
+    async (eventName) => {
+      const { service, paymentDAO } = makeService();
+
+      await service.handleWebhookEvent({
+        event: eventName,
+        data: { transaction_reference: REFERENCE, refund_reference: null },
+      });
+
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    }
+  );
 
   it('uses the deposit alert (in-app + email) for a failed deposit refund', async () => {
     const { service, paymentDAO, emitterService } = makeService();

@@ -114,6 +114,8 @@ const PaymentSchema = new Schema<IPaymentDocument>(
       vendorTransferReversalId: { type: String, trim: true },
       failureReason: { type: String, trim: true },
       failedAt: { type: Date },
+      // Paystack confirmed the money went back (refund.processed); Stripe refunds settle on creation
+      processedAt: { type: Date },
     },
     managerReviewRequired: {
       type: Boolean,

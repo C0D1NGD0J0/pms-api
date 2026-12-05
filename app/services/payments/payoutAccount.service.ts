@@ -8,6 +8,7 @@ import { EventTypes } from '@interfaces/events.interface';
 import { IPaymentGatewayProvider } from '@interfaces/index';
 import { EventEmitterService } from '@services/eventEmitter';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
+import { paystackSubaccountDescription } from '@utils/paystackReference';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
 import { IPromiseReturnedData, ISuccessReturnData } from '@interfaces/utils.interface';
 import {
@@ -514,17 +515,32 @@ export class PayoutAccountService {
 
       const { bank, account } = await this.verifyBankAccount(cuid, data);
 
-      const subaccount = await this.paymentGatewayService.createPayoutSubaccount({
-        business_name:
-          client.companyProfile?.tradingName ||
-          client.companyProfile?.legalEntityName ||
-          client.displayName,
-        settlement_bank: data.bankCode,
-        account_number: data.accountNumber,
-        // The platform fee is taken per charge (transaction_charge), not as a fixed share
-        percentage_charge: 0,
-        description: `PropertyDesk client ${cuid}`,
-      });
+      // An earlier attempt may have created the subaccount but failed to save it here. Reusing it
+      // (pointed at the bank chosen now) keeps one subaccount per client instead of an orphan.
+      const unlinked = await this.paymentGatewayService.findPayoutSubaccountForClient(cuid);
+      const subaccount = unlinked
+        ? await this.paymentGatewayService.updatePayoutSubaccount(unlinked.subaccount_code, {
+            settlement_bank: data.bankCode,
+            account_number: data.accountNumber,
+          })
+        : await this.paymentGatewayService.createPayoutSubaccount({
+            business_name:
+              client.companyProfile?.tradingName ||
+              client.companyProfile?.legalEntityName ||
+              client.displayName,
+            settlement_bank: data.bankCode,
+            account_number: data.accountNumber,
+            // The platform fee is taken per charge (transaction_charge), not as a fixed share
+            percentage_charge: 0,
+            description: paystackSubaccountDescription(cuid),
+            metadata: JSON.stringify({ cuid }),
+          });
+      if (unlinked) {
+        this.log.warn(
+          { cuid, subaccountCode: unlinked.subaccount_code },
+          'Linking a Paystack subaccount left over from an earlier failed setup'
+        );
+      }
 
       const bankDetails = {
         bankCode: bank.code,
@@ -548,7 +564,7 @@ export class PayoutAccountService {
           bankDetails,
         });
       } catch (saveError) {
-        // The subaccount exists at Paystack but isn't linked here: logged so it can be linked by hand
+        // The subaccount exists at Paystack but isn't linked here; retrying the setup links it
         this.log.error(
           {
             error: saveError,
@@ -556,7 +572,7 @@ export class PayoutAccountService {
             subaccountCode: subaccount.subaccount_code,
             accountNumberLast4: bankDetails.accountNumberLast4,
           },
-          'Paystack subaccount created but not saved — link it to the account manually'
+          'Paystack subaccount created but not saved — retrying the setup will link it'
         );
         throw handleMongoError(saveError as Error);
       }

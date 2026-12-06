@@ -231,7 +231,30 @@ export const diskUpload =
     });
   };
 
+/**
+ * Collects the request's uploaded files into req.scannedFiles. These files go on to S3 (or, for
+ * CSV imports, to the worker), and the worker virus-scans them there in the background when
+ * ClamAV is on (see MediaUploadService / withCsvFile), so the request never waits on a scan.
+ */
 export const scanFile = async (req: Request, _res: Response, next: NextFunction) => {
+  const files = req.files;
+  if (!files) {
+    return next();
+  }
+  if (!req.context.currentuser) {
+    return next(new UnauthorizedError({ message: 'Unauthorized action.' }));
+  }
+
+  (req as AppRequest).scannedFiles = extractMulterFiles(files, req.context.currentuser.sub);
+  return next();
+};
+
+/**
+ * Scans uploads before the handler runs, for files that never reach S3 or the worker (AI receipt
+ * and invoice scans, the property-unit CSV import). With ClamAV on, a scanner that can't be
+ * reached gets a 503 — the file is never let through unscanned.
+ */
+export const scanFileNow = async (req: Request, _res: Response, next: NextFunction) => {
   const logger = createLogger('ScanFileMiddleware');
   const { emitterService }: { emitterService: EventEmitterService } = req.container.cradle;
 
@@ -244,30 +267,23 @@ export const scanFile = async (req: Request, _res: Response, next: NextFunction)
   if (!req.context.currentuser) {
     return next(new UnauthorizedError({ message: 'Unauthorized action.' }));
   }
+  const deleteUploadedFiles = () =>
+    emitterService.emit(
+      EventTypes.DELETE_LOCAL_ASSET,
+      _files.map((file) => file.filename)
+    );
+
+  const clamScanner: ClamScannerService = req.container.resolve('clamScanner');
+  if (!(await clamScanner.ensureReady())) {
+    logger.error(
+      { userId: req.context.currentuser.sub, fileCount: _files.length },
+      'ClamAV scanner unavailable - upload refused'
+    );
+    deleteUploadedFiles();
+    return next(new ServiceUnavailableError({ message: t('fileUpload.errors.scanUnavailable') }));
+  }
 
   try {
-    const hasClamScanner = req.container.hasRegistration('clamScanner');
-
-    if (!hasClamScanner) {
-      logger.warn(
-        { userId: req.context.currentuser.sub, fileCount: _files.length },
-        'ClamAV scanner unavailable - skipping virus scan'
-      );
-      (req as AppRequest).scannedFiles = _files;
-      return next();
-    }
-
-    const clamScanner: ClamScannerService = req.container.resolve('clamScanner');
-
-    if (!clamScanner.isReady()) {
-      logger.warn(
-        { userId: req.context.currentuser.sub, fileCount: _files.length },
-        'ClamAV scanner not ready - skipping virus scan'
-      );
-      (req as AppRequest).scannedFiles = _files;
-      return next();
-    }
-
     const foundViruses: { fileName: string; viruses: string[]; createdAt: string }[] = [];
     const validFiles = [];
 
@@ -285,28 +301,16 @@ export const scanFile = async (req: Request, _res: Response, next: NextFunction)
     }
 
     if (foundViruses.length > 0) {
-      emitterService.emit(
-        EventTypes.DELETE_LOCAL_ASSET,
-        foundViruses.map((file) => file.fileName)
-      );
+      deleteUploadedFiles();
       logger.error({ viruses: foundViruses }, 'File upload rejected: Viruses detected');
       return next(new InvalidRequestError({ message: 'Error processing uploaded files.' }));
     }
 
-    if (validFiles.length) {
-      (req as AppRequest).scannedFiles = validFiles;
-    }
-
+    (req as AppRequest).scannedFiles = validFiles;
     return next();
   } catch (error) {
     logger.error({ error }, 'Error during file virus scanning');
-
-    // Delete files from disk when an error occurs
-    if (req.files) {
-      const filesToDelete = extractMulterFiles(req.files).map((file) => file.filename);
-      emitterService.emit(EventTypes.DELETE_LOCAL_ASSET, filesToDelete);
-    }
-
+    deleteUploadedFiles();
     next(new InvalidRequestError({ message: 'Error processing uploaded files.' }));
   }
 };

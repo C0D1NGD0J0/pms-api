@@ -102,4 +102,35 @@ export class ServiceAreaService {
       message: `Location is within service area (${distance.toFixed(2)}km from vendor)`,
     };
   }
+
+  /**
+   * Distance in km from the target to each vendor, in one $geoNear query.
+   * Vendors without a computedLocation are left out of the map.
+   */
+  public async getVendorDistancesKm(
+    vendorIds: Types.ObjectId[],
+    targetCoords: [number, number]
+  ): Promise<Map<string, number>> {
+    const distances = new Map<string, number>();
+    if (vendorIds.length === 0) return distances;
+
+    // key is required when the collection has more than one 2dsphere index.
+    const results = (await this.vendorDAO.aggregate([
+      {
+        $geoNear: {
+          near: { type: 'Point', coordinates: targetCoords },
+          distanceField: 'distance',
+          key: 'address.computedLocation',
+          spherical: true,
+          query: { _id: { $in: vendorIds } },
+        },
+      },
+      { $project: { _id: 1, distance: 1 } },
+    ])) as unknown as { _id: Types.ObjectId; distance: number }[];
+
+    for (const result of results) {
+      distances.set(result._id.toString(), result.distance / 1000);
+    }
+    return distances;
+  }
 }

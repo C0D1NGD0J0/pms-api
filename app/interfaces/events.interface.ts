@@ -387,6 +387,18 @@ export interface InvitationEventPayload {
   cuid: string; // Client unique ID
 }
 
+export interface PdfGenerationRequestedPayload {
+  reportOptions?: { includePhotos: boolean; forceRegenerate: boolean };
+  senderInfo?: {
+    email: string;
+    name: string;
+  };
+  jobId: string | number;
+  resource: ResourceInfo;
+  templateType?: string;
+  cuid: string;
+}
+
 export interface EmailFailedPayload {
   error: {
     message: string;
@@ -593,7 +605,6 @@ export interface MaintenanceFeedbackSubmittedPayload {
   mruid: string;
   cuid: string;
 }
-
 export interface InspectionApprovedPayload {
   depositAmount?: number;
   refundAmount?: number;
@@ -604,6 +615,7 @@ export interface InspectionApprovedPayload {
   iuid: string;
   cuid: string;
 }
+
 export interface PaymentFailedPayload {
   hostedInvoiceUrl?: string;
   failureReason?: string;
@@ -634,17 +646,6 @@ export interface PaymentDisputeCreatedPayload {
   pytuid: string;
   amount: number;
   reason: string;
-  cuid: string;
-}
-
-export interface PdfGenerationRequestedPayload {
-  senderInfo?: {
-    email: string;
-    name: string;
-  };
-  jobId: string | number;
-  resource: ResourceInfo;
-  templateType?: string;
   cuid: string;
 }
 

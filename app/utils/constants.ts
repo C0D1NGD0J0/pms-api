@@ -56,6 +56,7 @@ export const JOB_NAME = {
   MEDIA_UPLOAD_JOB: 'mediaUploadJob',
   CSV_VALIDATION_JOB: 'csv_validation',
   MEDIA_REMOVAL_JOB: 'mediaRemovalJob',
+  MEDIA_SCAN_JOB: 'mediaScanJob',
   PDF_GENERATION_JOB: 'pdfGenerationJob',
   REQUEST_SIGNATURE: 'request_signature',
   STORE_SIGNED_DOCUMENT: 'store_signed_document',
@@ -456,3 +457,29 @@ export const INSTANT_PAYOUT_MAX_CENTS: Record<string, number> = {
   usd: 999900,
   cad: 999900,
 };
+
+/** Kinds of PDF rendered by the pdf queue; PdfWorker sends each to the service that renders it. */
+export const PDF_RESOURCE = {
+  LEASE: 'lease',
+  PAYMENT_INVOICE: 'payment-invoice',
+  PAYMENT_RECEIPT: 'payment-receipt',
+  INSPECTION_REPORT: 'inspection-report',
+} as const;
+
+/**
+ * S3 key prefixes for files the app writes itself. CSV_IMPORTS is a hand-off between the API
+ * and the worker; an S3 lifecycle rule on that prefix only expires leftovers after 1 day.
+ */
+export const S3_PREFIXES = {
+  CSV_IMPORTS: 'csv-imports',
+  PAYMENT_RECEIPT: 'payment-receipt',
+  INSPECTION_REPORT: 'inspection',
+} as const;
+
+/** Actions on the SSE 'resource-event' refetch signals sent when a generated document changes. */
+export const DOCUMENT_EVENT_ACTIONS = {
+  INVOICE_ATTACHED: 'document-attached',
+  INVOICE_FAILED: 'document-failed',
+  REPORT_READY: 'report-ready',
+  REPORT_FAILED: 'report-failed',
+} as const;

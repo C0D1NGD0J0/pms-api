@@ -669,8 +669,6 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
         paymentWebhookService: {} as any,
         payoutAccountService: {} as any,
         paymentCronService: {} as any,
-        invoiceTemplateRenderer: {} as any,
-        pdfGeneratorService: {} as any,
         stripeService: {} as any,
         invoiceDAO: {} as any,
         propertyDAO: {} as any,

@@ -457,17 +457,15 @@ export class PaymentController {
     }
   }
 
+  /** Signed download link when the receipt exists; otherwise it's queued (status 'queued'). */
   async downloadMyReceipt(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
-    const { buffer, filename } = await this.paymentService.generateTenantReceipt(
+    const data = await this.invoiceService.requestTenantReceipt(
       pytuid,
       cuid,
       req.context.currentuser!.sub
     );
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Length', buffer.length);
-    res.status(200).end(buffer);
+    return res.status(200).json({ success: true, data });
   }
 
   async getVendorEarnings(req: AppRequest, res: Response) {

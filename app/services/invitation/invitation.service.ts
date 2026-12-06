@@ -6,13 +6,13 @@ import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UserCache } from '@caching/user.cache';
 import { ProfileService } from '@services/profile';
-import { createLogger, JOB_NAME } from '@utils/index';
 import { SSEService } from '@services/sse/sse.service';
 import { MailType } from '@interfaces/utils.interface';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { InvitationQueue, EmailQueue } from '@queues/index';
 import { EventEmitterService } from '@services/eventEmitter';
 import { getUidsByUserId } from '@services/property/propertyHelpers';
+import { iterateInPages, createLogger, JOB_NAME } from '@utils/index';
 import { SHORT_UID_REGEX } from '@shared/validations/UtilsValidation';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { InvitationValidations } from '@shared/validations/InvitationValidation';
@@ -1024,29 +1024,43 @@ export class InvitationService {
 
   async expireInvitations(): Promise<ISuccessReturnData<{ expiredCount: number }>> {
     try {
-      const expiredInvitations = await this.invitationDAO.list(
-        {
-          status: { $in: ['pending', 'sent'] },
-          expiresAt: { $lte: new Date() },
-        },
-        { limit: 1000 }
-      );
+      const expiredInvitations: IInvitationDocument[] = [];
+      for await (const invitation of iterateInPages<IInvitationDocument>(
+        this.invitationDAO,
+        { status: { $in: ['pending', 'sent'] }, expiresAt: { $lte: new Date() } },
+        { projection: 'inviteeEmail clientId role' },
+        1000
+      )) {
+        expiredInvitations.push(invitation);
+      }
 
       const expiredCount = await this.invitationDAO.expireInvitations();
 
+      // One query for every client's cuid instead of one per invitation
+      const clientIds = [...new Set(expiredInvitations.map((inv) => inv.clientId.toString()))];
+      const cuidByClientId = new Map<string, string>();
+      if (clientIds.length > 0) {
+        for await (const client of iterateInPages(
+          this.clientDAO,
+          { _id: { $in: clientIds.map((id) => new Types.ObjectId(id)) } },
+          { projection: 'cuid' },
+          1000
+        )) {
+          cuidByClientId.set(client._id.toString(), client.cuid);
+        }
+      }
+
       // Emit events for each expired invitation (for seat tracking)
-      for (const invitation of expiredInvitations.items) {
+      for (const invitation of expiredInvitations) {
         try {
-          const client = await this.clientDAO.findFirst({
-            _id: new Types.ObjectId(invitation.clientId),
-          });
-          if (client) {
+          const cuid = cuidByClientId.get(invitation.clientId.toString());
+          if (cuid) {
             this.emitterService.emit(EventTypes.INVITATION_EXPIRED, {
               invitationId: invitation._id.toString(),
               inviteeEmail: invitation.inviteeEmail,
               clientId: invitation.clientId.toString(),
               role: invitation.role,
-              cuid: client.cuid,
+              cuid,
             });
           }
         } catch (eventError) {

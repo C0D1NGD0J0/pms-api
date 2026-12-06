@@ -98,10 +98,11 @@ describe('Lease document upload (create/update) — saved during the request', (
     addToUploadQueue = jest.fn();
     const queueFactory = container.resolve<QueueFactory>('queueFactory');
     const getQueue = queueFactory.getQueue.bind(queueFactory);
-    jest
-      .spyOn(queueFactory, 'getQueue')
-      .mockImplementation(((name: string) =>
-        name === 'uploadQueue' ? { addToUploadQueue } : getQueue(name as any)) as any);
+    jest.spyOn(queueFactory, 'getQueue').mockImplementation(((name: string) =>
+      name === 'uploadQueue'
+        ? // User uploads also queue a background virus scan
+          { addToUploadQueue, addToScanQueue: jest.fn().mockResolvedValue({ id: 'scan' }) }
+        : getQueue(name as any)) as any);
 
     // Temp-file clean-up (error handler → DELETE_LOCAL_ASSET) as registered at API start-up
     EventListenerSetup.registerInfrastructureListeners(container);

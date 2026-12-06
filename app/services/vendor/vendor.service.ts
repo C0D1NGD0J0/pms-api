@@ -13,6 +13,7 @@ import { GeoCoderService } from '@services/external';
 import { PermissionService } from '@services/permission';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { IFindOptions } from '@dao/interfaces/baseDAO.interface';
+import { isAddressMove } from '@services/property/propertyAddress';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { IUserRole, ROLES } from '@shared/constants/roles.constants';
 import { IVendorFilterOptions } from '@dao/interfaces/vendorDAO.interface';
@@ -260,10 +261,13 @@ export class VendorService {
     callerUserId?: string
   ): Promise<ISuccessReturnData<IVendorDocument>> {
     try {
+      // getVendorById accepts a vuid or an _id, so the ownership check can't be skipped by
+      // passing an id the vuid lookup doesn't recognise
+      const existing =
+        callerUserId || updateData.address?.fullAddress
+          ? await this.vendorDAO.getVendorById(vendorId)
+          : null;
       if (callerUserId) {
-        // getVendorById accepts a vuid or an _id, so the ownership check can't be skipped by
-        // passing an id the vuid lookup doesn't recognise
-        const existing = await this.vendorDAO.getVendorById(vendorId);
         if (!existing) {
           throw new NotFoundError({
             message: t('common.errors.notFound', { resource: 'Vendor' }),
@@ -279,7 +283,18 @@ export class VendorService {
         }
       }
 
-      if (updateData.address?.fullAddress) {
+      // The UI re-sends the full address on every save: only a real move is looked up (each
+      // lookup is a paid call); otherwise keep the coordinates we already have
+      if (
+        updateData.address?.fullAddress &&
+        existing &&
+        !isAddressMove(existing as any, updateData.address)
+      ) {
+        updateData.address = {
+          ...updateData.address,
+          computedLocation: existing.address?.computedLocation,
+        } as typeof updateData.address;
+      } else if (updateData.address?.fullAddress) {
         const geoResult = await this.geoCoderService.parseLocation(updateData.address.fullAddress);
         if (geoResult.success && geoResult.data) {
           const { street, city, state, postCode, country, coordinates } = geoResult.data;

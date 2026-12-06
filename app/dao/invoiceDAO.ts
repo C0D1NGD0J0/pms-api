@@ -1,6 +1,6 @@
 import Logger from 'bunyan';
-import { createLogger } from '@utils/index';
 import { type QueryFilter, Model, Types } from 'mongoose';
+import { iterateInPages, createLogger } from '@utils/index';
 import { ListResultWithPagination } from '@interfaces/utils.interface';
 import {
   TenantPaymentStatus,
@@ -92,41 +92,43 @@ export class InvoiceDAO extends BaseDAO<IInvoiceDocument> {
     }
   }
 
-  async findPendingFundsCheck(limit = 500): Promise<IInvoiceDocument[]> {
+  private async listAllInPages(filter: QueryFilter<IInvoiceDocument>): Promise<IInvoiceDocument[]> {
+    const invoices: IInvoiceDocument[] = [];
+    for await (const invoice of iterateInPages<IInvoiceDocument>(this, filter)) {
+      invoices.push(invoice);
+    }
+    return invoices;
+  }
+
+  /** Every match, oldest first. A fixed page let skipped invoices block newer ones forever. */
+  async findPendingFundsCheck(): Promise<IInvoiceDocument[]> {
     try {
-      const { items } = await this.list(
-        {
-          vendorPayoutStatus: 'pending',
-          tenantPaymentStatus: TenantPaymentStatus.PAID,
-          fundsAvailable: false,
-          isDeleted: false,
-        },
-        { limit, sort: { createdAt: 1 } }
-      );
-      return items;
+      return await this.listAllInPages({
+        vendorPayoutStatus: 'pending',
+        tenantPaymentStatus: TenantPaymentStatus.PAID,
+        fundsAvailable: false,
+        isDeleted: false,
+      });
     } catch (error: any) {
       this.log.error({ error }, 'Error finding invoices pending funds check');
       throw this.throwErrorHandler(error);
     }
   }
 
-  async findReadyForAutoPayout(limit = 100): Promise<IInvoiceDocument[]> {
+  /** Every match, oldest first. A fixed page let failing payouts block newer ones forever. */
+  async findReadyForAutoPayout(): Promise<IInvoiceDocument[]> {
     try {
       const cutoff = new Date();
       cutoff.setDate(cutoff.getDate() - 5);
 
-      const { items } = await this.list(
-        {
-          vendorPayoutStatus: 'pending',
-          tenantPaymentStatus: TenantPaymentStatus.PAID,
-          fundsAvailable: true,
-          fundsAvailableAt: { $lte: cutoff },
-          status: InvoiceStatus.APPROVED,
-          isDeleted: false,
-        },
-        { limit, sort: { fundsAvailableAt: 1 } }
-      );
-      return items;
+      return await this.listAllInPages({
+        vendorPayoutStatus: 'pending',
+        tenantPaymentStatus: TenantPaymentStatus.PAID,
+        fundsAvailable: true,
+        fundsAvailableAt: { $lte: cutoff },
+        status: InvoiceStatus.APPROVED,
+        isDeleted: false,
+      });
     } catch (error: any) {
       this.log.error({ error }, 'Error finding invoices ready for auto-payout');
       throw this.throwErrorHandler(error);

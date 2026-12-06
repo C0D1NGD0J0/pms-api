@@ -12,11 +12,11 @@ import { AuthCache } from '@caching/auth.cache';
 import { S3Service } from '@services/fileUpload';
 import { EmailQueue, UserQueue } from '@queues/index';
 import { ICronJob } from '@interfaces/cron.interface';
-import { createLogger, JOB_NAME } from '@utils/index';
 import { MailType } from '@interfaces/utils.interface';
 import { LeaseStatus } from '@interfaces/lease.interface';
 import { IUserRole } from '@shared/constants/roles.constants';
 import { ForbiddenError, NotFoundError } from '@shared/customErrors';
+import { iterateInPages, createLogger, JOB_NAME } from '@utils/index';
 import { EventEmitterService, VendorService, UserService } from '@services/index';
 
 export interface DSARExport {
@@ -124,26 +124,18 @@ export class DSARService {
   private async enforceDataRetention(): Promise<void> {
     const now = new Date();
 
-    const expiredProfiles = await this.profileDAO.list(
-      {
-        'settings.gdprSettings.retentionExpiryDate': { $lte: now },
-        deletedAt: null,
-      },
-      { limit: 50 }
+    // Every match is read: already-anonymised profiles keep their expiry date, so a fixed
+    // page of them would starve newer profiles forever
+    const profiles = iterateInPages(
+      this.profileDAO,
+      { 'settings.gdprSettings.retentionExpiryDate': { $lte: now }, deletedAt: null },
+      { projection: 'user' }
     );
-
-    const profiles = expiredProfiles?.items ?? [];
-    if (profiles.length === 0) {
-      this.log.info('Data retention enforcement: no expired profiles found');
-      return;
-    }
-
-    this.log.info(`Data retention enforcement: found ${profiles.length} expired profile(s)`);
 
     let anonymised = 0;
     let skipped = 0;
 
-    for (const profile of profiles) {
+    for await (const profile of profiles) {
       try {
         const userId = (profile as any).user?.toString();
         if (!userId) {
@@ -419,30 +411,25 @@ export class DSARService {
     const roles: string[] = connection?.roles || [];
 
     // Reassign managed properties to supervisor
-    const managedProperties = await this.propertyDAO.getPropertiesByClientId(
-      cuid,
-      { managedBy: userId, deletedAt: null },
-      { limit: 1000 }
-    );
+    const managedFilter = { cuid, managedBy: userId, deletedAt: null };
+    const managedCount = await this.propertyDAO.countDocuments(managedFilter);
 
-    if (managedProperties.items.length > 0) {
+    if (managedCount > 0) {
       const supervisorId = await this.userService.getUserSupervisor(userId, cuid);
 
       if (supervisorId) {
-        for (const property of managedProperties.items) {
-          await this.propertyDAO.updateById(property._id.toString(), {
-            managedBy: new Types.ObjectId(supervisorId),
-          });
-        }
+        await this.propertyDAO.updateMany(managedFilter, {
+          managedBy: new Types.ObjectId(supervisorId),
+        });
         this.log.info('Properties reassigned to supervisor', {
           uid,
           supervisorId,
-          count: managedProperties.items.length,
+          count: managedCount,
         });
       } else {
         this.log.warn('No supervisor found — properties need manual reassignment', {
           uid,
-          count: managedProperties.items.length,
+          count: managedCount,
         });
       }
     }

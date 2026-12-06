@@ -1,17 +1,20 @@
 import Logger from 'bunyan';
+import { t } from '@shared/languages';
 import { PaymentDAO } from '@dao/index';
 import { PdfQueue } from '@queues/index';
-import { createLogger } from '@utils/index';
 import { QueueFactory } from '@services/queue';
 import { EventEmitterService } from '@services/index';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { ResourceContext } from '@interfaces/utils.interface';
-import { IPaymentPopulated } from '@interfaces/payments.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { PdfGeneratorService, MediaUploadService } from '@services/index';
+import { PaymentRecordStatus, IPaymentPopulated } from '@interfaces/payments.interface';
+import { DOCUMENT_EVENT_ACTIONS, PDF_RESOURCE, createLogger, S3_PREFIXES } from '@utils/index';
 import {
   PdfGenerationRequestedPayload,
+  PaymentSucceededPayload,
   InvoiceGeneratedPayload,
   UploadCompletedPayload,
   UploadFailedPayload,
@@ -50,6 +53,7 @@ interface IConstructor {
   queueFactory: QueueFactory;
   sseService: SSEService;
   paymentDAO: PaymentDAO;
+  s3Service: S3Service;
 }
 
 const MONTHS = [
@@ -67,13 +71,15 @@ const MONTHS = [
   'December',
 ];
 
-const RESOURCE_NAME = 'payment-invoice';
+const RESOURCE_NAME = PDF_RESOURCE.PAYMENT_INVOICE;
+const RECEIPT_RESOURCE_NAME = PDF_RESOURCE.PAYMENT_RECEIPT;
 
 export class InvoiceService {
   private readonly log: Logger;
   private readonly paymentDAO: PaymentDAO;
   private readonly queueFactory: QueueFactory;
   private readonly sseService: SSEService;
+  private readonly s3Service: S3Service;
   private readonly emitterService: EventEmitterService;
   private readonly mediaUploadService: MediaUploadService;
   private readonly pdfGeneratorService: PdfGeneratorService;
@@ -87,6 +93,7 @@ export class InvoiceService {
     sseService,
     queueFactory,
     paymentDAO,
+    s3Service,
   }: IConstructor) {
     this.log = createLogger('InvoiceService');
     this.invoiceTemplateRenderer = invoiceTemplateRenderer;
@@ -96,6 +103,7 @@ export class InvoiceService {
     this.sseService = sseService;
     this.queueFactory = queueFactory;
     this.paymentDAO = paymentDAO;
+    this.s3Service = s3Service;
   }
 
   /**
@@ -183,9 +191,12 @@ export class InvoiceService {
       });
     }
 
-    // Return cached URL if already generated
-    if (payment.invoiceDocument?.url) {
-      return { status: 'ready', url: payment.invoiceDocument.url };
+    // Return a signed link if already generated (the bucket is private)
+    if (payment.invoiceDocument?.key) {
+      return {
+        status: 'ready',
+        url: await this.s3Service.getSignedUrl(payment.invoiceDocument.key),
+      };
     }
 
     const pdfQueue = this.queueFactory.getQueue('pdfGeneratorQueue') as PdfQueue;
@@ -204,29 +215,89 @@ export class InvoiceService {
     return { status: 'queued', jobId: job?.id ?? 'unknown' };
   }
 
+  /**
+   * A tenant's receipt for one of their paid charges. Receipts are normally made by the worker
+   * as soon as the payment succeeds; older payments are queued on first request and the tenant
+   * is sent a refetch signal when it's ready.
+   */
+  async requestTenantReceipt(
+    pytuid: string,
+    cuid: string,
+    tenantUserId: string
+  ): Promise<{ status: 'ready'; url: string } | { status: 'queued' }> {
+    const payment = await this.paymentDAO.findFirst(
+      { pytuid, cuid, deletedAt: null },
+      { populate: { path: 'tenant', select: 'user' } }
+    );
+    const tenant = (payment as unknown as IPaymentPopulated | null)?.tenant;
+    if (!payment || tenant?.user?.toString() !== tenantUserId) {
+      throw new NotFoundError({ message: t('payment.errors.notFound') });
+    }
+    if ((payment.status as string) !== PaymentRecordStatus.PAID) {
+      throw new BadRequestError({ message: t('payment.errors.receiptNotPaid') });
+    }
+
+    if (payment.invoiceDocument?.key) {
+      const url = await this.s3Service.getSignedUrl(payment.invoiceDocument.key, {
+        disposition: 'attachment',
+        filename: `receipt-${payment.invoiceNumber}.pdf`,
+      });
+      return { status: 'ready', url };
+    }
+
+    await this.queueReceipt(pytuid, cuid);
+    return { status: 'queued' };
+  }
+
+  private async queueReceipt(pytuid: string, cuid: string): Promise<void> {
+    const pdfQueue = this.queueFactory.getQueue('pdfGeneratorQueue') as PdfQueue;
+    await pdfQueue.addToPdfQueue({
+      resource: {
+        resourceId: pytuid,
+        resourceName: RECEIPT_RESOURCE_NAME,
+        actorId: 'system',
+        resourceType: 'document',
+        fieldName: 'invoiceDocument',
+      },
+      cuid,
+    });
+  }
+
   // ── Private: event listener setup ────────────────────────────────────────────
 
   /**
-   * Register event handlers. Only activates in the worker process — Puppeteer
-   * must not run inside the main API process.
+   * Registered in both processes (see SERVICE_EVENT_LISTENERS): a payment can succeed in either,
+   * and the handler only queues a job — rendering happens in the worker. Upload events are only
+   * emitted in the worker.
    */
-  /** Registered in the worker process only (see SERVICE_EVENT_LISTENERS). */
   registerEventListeners(): void {
-    this.emitterService.on(
-      EventTypes.PDF_GENERATION_REQUESTED,
-      this.handlePdfGenerationRequest.bind(this)
-    );
+    this.emitterService.on(EventTypes.PAYMENT_SUCCEEDED, this.handlePaymentSucceeded.bind(this));
     this.emitterService.on(EventTypes.UPLOAD_COMPLETED, this.handleUploadCompleted.bind(this));
     this.emitterService.on(EventTypes.UPLOAD_FAILED, this.handleUploadFailed.bind(this));
   }
 
-  // ── Private: generate PDF in worker ──────────────────────────────────────────
-  private handlePdfGenerationRequest = async (
-    payload: PdfGenerationRequestedPayload
-  ): Promise<void> => {
-    const { resource, cuid, jobId } = payload;
+  /** Make the receipt now, so the tenant's first download is instant. */
+  private handlePaymentSucceeded = async (payload: PaymentSucceededPayload): Promise<void> => {
+    if (!payload?.pytuid || !payload?.cuid) return;
+    try {
+      await this.queueReceipt(payload.pytuid, payload.cuid);
+    } catch (error) {
+      // Not fatal: the receipt is queued again when the tenant asks for it
+      this.log.warn({ error, pytuid: payload.pytuid }, 'Could not queue receipt pre-generation');
+    }
+  };
 
-    if (resource.resourceName !== RESOURCE_NAME) return; // not ours
+  /** Render the PDF for a pdf queue job (called by PdfWorker). Throws on failure. */
+  generatePdfForJob = async (payload: PdfGenerationRequestedPayload): Promise<void> => {
+    if (payload.resource.resourceName === RECEIPT_RESOURCE_NAME) {
+      return this.generateReceiptForJob(payload);
+    }
+    return this.generateInvoiceForJob(payload);
+  };
+
+  // ── Private: generate PDF in worker ──────────────────────────────────────────
+  private generateInvoiceForJob = async (payload: PdfGenerationRequestedPayload): Promise<void> => {
+    const { resource, cuid, jobId } = payload;
 
     this.log.info('Handling invoice PDF generation request', {
       jobId,
@@ -285,29 +356,20 @@ export class InvoiceService {
       });
 
       if (!result.success || !result.buffer) {
-        this.log.error('Invoice PDF generation failed', { pytuid: resource.resourceId });
-        this.emitterService.emit(EventTypes.PDF_GENERATION_FAILED, {
-          jobId,
-          resourceId: resource.resourceId,
-          error: 'PDF generation failed',
-        });
-        return;
+        throw new Error(result.error || 'PDF generation failed');
       }
 
-      // Fire-and-forget upload — UPLOAD_COMPLETED will update the payment record
-      this.mediaUploadService
-        .handleBuffer(result.buffer, `invoice-${payment.invoiceNumber}.pdf`, {
+      // Uploads now; UPLOAD_COMPLETED then saves the link on the payment record
+      await this.mediaUploadService.handleBuffer(
+        result.buffer,
+        `invoice-${payment.invoiceNumber}.pdf`,
+        {
           primaryResourceId: resource.resourceId,
           uploadedBy: resource.actorId,
           resourceContext: ResourceContext.PAYMENT,
           fieldName: 'invoiceDocument',
-        })
-        .catch((err) => {
-          this.log.error(
-            { error: err, pytuid: resource.resourceId },
-            'Failed to queue invoice PDF buffer for upload'
-          );
-        });
+        }
+      );
 
       this.log.info('Invoice PDF generated, upload queued', {
         pytuid: resource.resourceId,
@@ -318,8 +380,154 @@ export class InvoiceService {
         error: error instanceof Error ? error.message : String(error),
         pytuid: resource.resourceId,
       });
+      this.emitterService.emit(EventTypes.PDF_GENERATION_FAILED, {
+        jobId,
+        resourceId: resource.resourceId,
+        error: error instanceof Error ? error.message : 'PDF generation failed',
+      });
+      throw error;
     }
   };
+
+  private generateReceiptForJob = async (payload: PdfGenerationRequestedPayload): Promise<void> => {
+    const { resource, cuid } = payload;
+    const pytuid = resource.resourceId;
+
+    const payment = await this.paymentDAO.findFirst(
+      { pytuid, cuid, deletedAt: null },
+      {
+        populate: [
+          { path: 'lease', select: 'leaseNumber property' },
+          { path: 'tenant', select: 'personalInfo user' },
+        ],
+      }
+    );
+    // Nothing to do: gone, not paid (yet), or already made by an earlier job
+    if (!payment || (payment.status as string) !== PaymentRecordStatus.PAID) return;
+    if (payment.invoiceDocument?.key) return;
+
+    const tenantUserId = (payment as unknown as IPaymentPopulated).tenant?.user?.toString();
+    try {
+      const html = await this.buildReceiptHtml(payment as unknown as IPaymentPopulated);
+      const result = await this.pdfGeneratorService.generatePdf(html, {
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' },
+        displayHeaderFooter: false,
+      });
+      if (!result.success || !result.buffer) {
+        throw new Error(result.error || 'Failed to generate receipt PDF');
+      }
+
+      const { url, key } = await this.s3Service.uploadBuffer(
+        result.buffer,
+        `${S3_PREFIXES.PAYMENT_RECEIPT}/receipt|||${pytuid}|||_${Date.now()}.pdf`,
+        'application/pdf',
+        pytuid
+      );
+      await this.paymentDAO.update(
+        { pytuid, cuid },
+        { $set: { invoiceDocument: { url, key, generatedAt: new Date() } } }
+      );
+
+      await this.notifyTenantOfReceipt(
+        tenantUserId,
+        cuid,
+        pytuid,
+        DOCUMENT_EVENT_ACTIONS.INVOICE_ATTACHED
+      );
+      this.log.info('Receipt PDF generated', { pytuid, fileSize: result.metadata?.fileSize });
+    } catch (error) {
+      this.log.error({ error, pytuid }, 'Receipt PDF generation failed');
+      await this.notifyTenantOfReceipt(
+        tenantUserId,
+        cuid,
+        pytuid,
+        DOCUMENT_EVENT_ACTIONS.INVOICE_FAILED
+      );
+      throw error;
+    }
+  };
+
+  /**
+   * Silent refetch signal to the tenant who owns the payment only — the receipt is theirs,
+   * so nobody else in the client needs to hear about it.
+   */
+  private async notifyTenantOfReceipt(
+    tenantUserId: string | undefined,
+    cuid: string,
+    pytuid: string,
+    action: (typeof DOCUMENT_EVENT_ACTIONS)['INVOICE_ATTACHED' | 'INVOICE_FAILED']
+  ): Promise<void> {
+    if (!tenantUserId) return;
+    try {
+      await this.sseService.sendToUser(
+        tenantUserId,
+        cuid,
+        { resource: 'invoice', action, resourceUId: pytuid },
+        'resource-event'
+      );
+    } catch (sseErr) {
+      this.log.warn({ sseErr, pytuid }, '[InvoiceService] SSE notify failed (non-fatal)');
+    }
+  }
+
+  private async buildReceiptHtml(payment: IPaymentPopulated): Promise<string> {
+    const personalInfo = payment.tenant?.personalInfo;
+    const tenantName =
+      `${personalInfo?.firstName || ''} ${personalInfo?.lastName || ''}`.trim() || 'Tenant';
+    const lease = payment.lease;
+    const propertyAddress =
+      typeof lease?.property?.address === 'string'
+        ? lease.property.address
+        : (lease?.property?.address as any)?.fullAddress || '';
+
+    const fmt = (cents: number) =>
+      `${payment.currency} ${FinancialCalculator.centsToDisplay(cents)}`;
+    const fmtDate = (d: Date) =>
+      d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+    const titleCase = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+    const tenantFee = FinancialCalculator.tenantProcessingFee(payment);
+    const total = FinancialCalculator.paymentTotal(payment);
+
+    const referenceEntries: { key: string; value: string }[] = [];
+    if (lease?.leaseNumber) referenceEntries.push({ key: 'Lease', value: lease.leaseNumber });
+    if (payment.period) {
+      referenceEntries.push({
+        key: 'Period',
+        value: `${payment.period.month}/${payment.period.year}`,
+      });
+    }
+    referenceEntries.push({ key: 'Due Date', value: fmtDate(payment.dueDate) });
+    if (payment.paidAt) referenceEntries.push({ key: 'Paid On', value: fmtDate(payment.paidAt) });
+
+    const lineItems = [
+      { description: titleCase(payment.paymentType as string), amount: fmt(payment.baseAmount) },
+    ];
+    if (tenantFee > 0) {
+      lineItems.push({ description: 'Processing Fee', amount: fmt(tenantFee) });
+    }
+
+    return this.invoiceTemplateRenderer.render({
+      companyName: 'Property Management',
+      documentTitle: 'Payment Receipt',
+      invoiceNumber: payment.invoiceNumber,
+      statusLabel: 'PAID',
+      statusKey: 'paid',
+      billTo: { label: 'Tenant', name: tenantName, address: propertyAddress },
+      reference: { label: 'Payment Reference', entries: referenceEntries },
+      details: [{ key: 'Payment Type', value: titleCase(payment.paymentType as string) }],
+      detailsTitle: 'Payment Details',
+      lineItems,
+      lineItemsTitle: 'Amount Breakdown',
+      subtotals: tenantFee > 0 ? [{ label: 'Subtotal', amount: fmt(payment.baseAmount) }] : [],
+      totalAmount: fmt(total),
+      footerNote: 'This is an official payment receipt.',
+      accentColor: '#16a34a',
+      accentColorLight: '#4ade80',
+    });
+  }
 
   // ── Private: handle S3 upload completion ─────────────────────────────────────
   private handleUploadCompleted = async (payload: UploadCompletedPayload): Promise<void> => {
@@ -352,7 +560,11 @@ export class InvoiceService {
         try {
           await this.sseService.broadcastToClient(
             updatedPayment.cuid,
-            { resource: 'invoice', action: 'document-attached', resourceUId: pytuid },
+            {
+              resource: 'invoice',
+              action: DOCUMENT_EVENT_ACTIONS.INVOICE_ATTACHED,
+              resourceUId: pytuid,
+            },
             'resource-event'
           );
         } catch (sseErr) {

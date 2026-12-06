@@ -37,6 +37,7 @@ export const idempotency = async (
 
     if (typeof claim === 'object') {
       logger.info({ idempotencyKey, cuid }, 'Returning cached idempotent response');
+      res.setHeader('Idempotent-Replay', 'true');
       res.status(claim.statusCode).json(claim.body);
       return;
     }

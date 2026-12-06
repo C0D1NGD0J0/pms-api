@@ -13,7 +13,7 @@ jest.mock('@queues/base.queue', () => ({
 }));
 
 jest.mock('@queues/csvFileTransfer', () => ({
-  attachCsvToJob: jest.fn(async (data: any) => ({ ...data, csvContentBase64: 'Q1NW' })),
+  attachCsvToJob: jest.fn(async (data: any) => ({ ...data, csvS3Key: 'csv-imports/C1/x.csv' })),
   withCsvFile: jest.fn((handler: any) => ({ wrapped: handler })),
 }));
 const jobData = {
@@ -54,7 +54,7 @@ describe('PropertyQueue CSV handoff', () => {
       expect(options).toEqual(expect.objectContaining({ attempts: 1 }));
     }
     for (const [, data] of (queue as any).addJobToQueue.mock.calls) {
-      expect(data.csvContentBase64).toBe('Q1NW');
+      expect(data.csvS3Key).toBe('csv-imports/C1/x.csv');
     }
   });
 });
@@ -79,7 +79,7 @@ describe('InvitationQueue CSV handoff', () => {
 
     const added = (queue as any).addJobToQueue.mock.calls;
     expect(added).toHaveLength(2);
-    for (const [, data] of added) expect(data.csvContentBase64).toBe('Q1NW');
+    for (const [, data] of added) expect(data.csvS3Key).toBe('csv-imports/C1/x.csv');
   });
 });
 

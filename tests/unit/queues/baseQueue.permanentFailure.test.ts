@@ -38,7 +38,7 @@ const makeJob = (attemptsMade: number, attempts: number) => ({
   name: 'csv_validation',
   attemptsMade,
   opts: { attempts },
-  data: { userId: 'u1', csvContentBase64: 'Q1NW', csvFilePath: '/tmp/x.csv' },
+  data: { userId: 'u1', csvS3Key: 'csv-imports/C1/x.csv', csvFilePath: '/tmp/x.csv' },
 });
 
 describe('BaseQueue permanent-failure hook', () => {
@@ -72,12 +72,15 @@ describe('BaseQueue permanent-failure hook', () => {
     expect(dlqAdd).toHaveBeenCalled();
   });
 
-  it('keeps uploaded file contents out of the DLQ copy', async () => {
+  it('copies the job data into the DLQ entry (CSV jobs carry only an S3 key, never file bytes)', async () => {
     await handlers.failed(makeJob(1, 1), new Error('boom'));
 
     const dlqData = dlqAdd.mock.calls[0][1].data;
-    expect(dlqData).not.toHaveProperty('csvContentBase64');
-    expect(dlqData).toEqual({ userId: 'u1', csvFilePath: '/tmp/x.csv' });
+    expect(dlqData).toEqual({
+      userId: 'u1',
+      csvS3Key: 'csv-imports/C1/x.csv',
+      csvFilePath: '/tmp/x.csv',
+    });
   });
 
   describe('Sentry reporting (free plan: once per problem per window)', () => {
@@ -100,7 +103,7 @@ describe('BaseQueue permanent-failure hook', () => {
         expect.objectContaining({ queue: 'test-queue', jobName: 'csv_validation' })
       );
       expect(scope.setContext).toHaveBeenCalledWith('job', {
-        data: { userId: 'u1', csvFilePath: '/tmp/x.csv' },
+        data: { userId: 'u1', csvS3Key: 'csv-imports/C1/x.csv', csvFilePath: '/tmp/x.csv' },
       });
     });
 

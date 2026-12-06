@@ -202,12 +202,8 @@ const makeServiceWithMocks = (
     paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     paymentCronService,
     rentPaymentService,
-    invoiceTemplateRenderer: {
-      render: jest.fn().mockReturnValue(Promise.resolve('<html></html>')),
-    } as any,
     subscriptionPlanConfig,
     paymentGatewayService,
-    pdfGeneratorService: {} as any,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,

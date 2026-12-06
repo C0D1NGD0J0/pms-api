@@ -378,7 +378,8 @@
       "fileNotFound": "File {{filename}} not found",
       "fileTypeNotSupported": "File type not supported. Allowed types: {{allowedTypes}}",
       "invalidFileTypeForField": "For field \"{{fieldname}}\", only these file types are allowed: {{fileTypes}}",
-      "fileSizeExceeded": "{{filename}} exceeds max allowed size of {{maxSize}}MB for field \"{{fieldname}}\""
+      "fileSizeExceeded": "{{filename}} exceeds max allowed size of {{maxSize}}MB for field \"{{fieldname}}\"",
+      "scanUnavailable": "File scanning is temporarily unavailable. Please try again in a few minutes."
     }
   },
   "csv": {
@@ -663,7 +664,9 @@
       "proofReceiptRequired": "Please attach your receipt.",
       "amountMustMatchCharge": "The amount must match the full charge. Partial payments aren't supported.",
       "noReviewNeeded": "This payment isn't waiting for a review.",
-      "onlyProofCanBeRejected": "Only a tenant's proof of payment can be rejected."
+      "onlyProofCanBeRejected": "Only a tenant's proof of payment can be rejected.",
+      "notFound": "Payment not found",
+      "receiptNotPaid": "A receipt is only available once the payment is paid"
     },
     "success": {
       "instantPayoutRequested": "Instant payout requested. Funds usually arrive within 30 minutes.",
@@ -1159,6 +1162,16 @@
         "default": "the tenant could not be found"
       },
       "unknownError": "unknown error"
+    },
+    "inspection": {
+      "reportReady": {
+        "title": "Inspection report ready",
+        "message": "The inspection report for {{propertyName}} is ready to download."
+      },
+      "reportFailed": {
+        "title": "Inspection report failed",
+        "message": "We couldn't create the inspection report for {{propertyName}}. Please try again."
+      }
     }
   },
   "report": {

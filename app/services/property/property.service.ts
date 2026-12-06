@@ -86,6 +86,7 @@ import {
   calcOccupancyRate,
   generateShortUID,
   calcTotalPages,
+  iterateInPages,
   createLogger,
   escapeRegExp,
   MoneyUtils,
@@ -3201,7 +3202,8 @@ export class PropertyService implements ICronProvider {
     const warningDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000); // 30 days from now
 
     // Find external/self-owned properties with authorization expiring within 30 days or already expired
-    const properties = await this.propertyDAO.list(
+    const properties = iterateInPages<IPropertyDocument>(
+      this.propertyDAO,
       {
         deletedAt: null,
         'owner.type': { $in: [OwnershipType.EXTERNAL_OWNER, OwnershipType.SELF_OWNED] },
@@ -3211,7 +3213,9 @@ export class PropertyService implements ICronProvider {
       { projection: 'pid cuid name authorization owner' }
     );
 
-    for (const property of properties.items) {
+    let processedCount = 0;
+    for await (const property of properties) {
+      processedCount++;
       const expiryDate = new Date(property.authorization!.expiresAt!);
       const isExpired = expiryDate < now;
       const daysUntilExpiry = Math.ceil(
@@ -3265,6 +3269,6 @@ export class PropertyService implements ICronProvider {
       }
     }
 
-    this.log.info(`Processed ${properties.items.length} properties for authorization expiry`);
+    this.log.info(`Processed ${processedCount} properties for authorization expiry`);
   }
 }

@@ -13,13 +13,13 @@ import { FinancialCalculator } from '@utils/financial';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { SSEService } from '@services/sse/sse.service';
 import { EventEmitterService } from '@services/eventEmitter';
-import { LEASE_CONSTANTS, createLogger, toId } from '@utils/index';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { DEFAULT_INSPECTION_ROOMS } from '@models/inspection/inspection.model';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { PaymentRefundedPayload, EventTypes } from '@interfaces/events.interface';
 import { NotificationService } from '@services/notification/notification.service';
+import { LEASE_CONSTANTS, iterateInPages, createLogger, toId } from '@utils/index';
 import {
   IPromiseReturnedData,
   ExtractedMediaFile,
@@ -141,6 +141,22 @@ export class InspectionService implements ICronProvider {
     this.emitterService.on(EventTypes.PAYMENT_REFUNDED, this.handlePaymentRefunded.bind(this));
   }
 
+  /**
+   * Every inspection matching the filter, read in pages. Cron jobs use this instead of a single
+   * capped list() so nothing past the first page is silently skipped.
+   */
+  private async listAllInspections(
+    filter: Record<string, any>
+  ): Promise<{ items: IInspectionDocument[] }> {
+    const items: IInspectionDocument[] = [];
+    for await (const inspection of iterateInPages<IInspectionDocument>(
+      this.inspectionDAO,
+      filter
+    )) {
+      items.push(inspection);
+    }
+    return { items };
+  }
   getCronJobs(): ICronJob[] {
     return [
       {
@@ -1135,14 +1151,11 @@ export class InspectionService implements ICronProvider {
     const now = new Date();
     const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
-    const upcoming = await this.inspectionDAO.list(
-      {
-        status: InspectionStatus.SCHEDULED,
-        scheduledDate: { $gte: now, $lte: tomorrow },
-        deletedAt: null,
-      },
-      { limit: 100 }
-    );
+    const upcoming = await this.listAllInspections({
+      status: InspectionStatus.SCHEDULED,
+      scheduledDate: { $gte: now, $lte: tomorrow },
+      deletedAt: null,
+    });
 
     for (const inspection of upcoming.items) {
       this.emitterService.emit(EventTypes.INSPECTION_REMINDER, {
@@ -1562,15 +1575,12 @@ export class InspectionService implements ICronProvider {
       const sevenDaysAgo = new Date();
       sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-      const staleInspections = await this.inspectionDAO.list(
-        {
-          type: InspectionType.MOVE_OUT,
-          status: InspectionStatus.PENDING_REVIEW,
-          updatedAt: { $lte: sevenDaysAgo },
-          deletedAt: null,
-        } as any,
-        { limit: 200 }
-      );
+      const staleInspections = await this.listAllInspections({
+        type: InspectionType.MOVE_OUT,
+        status: InspectionStatus.PENDING_REVIEW,
+        updatedAt: { $lte: sevenDaysAgo },
+        deletedAt: null,
+      });
 
       if (staleInspections.items.length === 0) {
         this.log.info('No unresponsive move-out inspections to auto-close');
@@ -1686,14 +1696,11 @@ export class InspectionService implements ICronProvider {
       const sevenDaysAgo = new Date();
       sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-      const expiredInspections = await this.inspectionDAO.list(
-        {
-          status: InspectionStatus.SCHEDULED,
-          scheduledDate: { $lte: sevenDaysAgo },
-          deletedAt: null,
-        } as any,
-        { limit: 200 }
-      );
+      const expiredInspections = await this.listAllInspections({
+        status: InspectionStatus.SCHEDULED,
+        scheduledDate: { $lte: sevenDaysAgo },
+        deletedAt: null,
+      });
 
       if (expiredInspections.items.length === 0) {
         this.log.info('No expired scheduled inspections to auto-cancel');
@@ -1774,23 +1781,6 @@ export class InspectionService implements ICronProvider {
   // ─── Report document persistence (called by upload worker after S3 upload) ────
 
   /** Saves the generated report PDF; returns what the worker needs to notify the client. */
-  async updateReportDocument(
-    inspectionId: string,
-    pdfResult: { url: string; key?: string; size?: number }
-  ): Promise<{ cuid: string; iuid: string } | null> {
-    const inspection = await this.inspectionDAO.updateById(inspectionId, {
-      $set: {
-        'reportDocument.url': pdfResult.url,
-        'reportDocument.key': pdfResult.key,
-        'reportDocument.size': pdfResult.size,
-        'reportDocument.status': 'active',
-        'reportDocument.generatedAt': new Date(),
-      },
-    });
-
-    return inspection ? { cuid: inspection.cuid, iuid: inspection.iuid } : null;
-  }
-
   // ─── Uploaded media (saved during the request that sent it) ──────────────────
 
   private uploadInspectionMedia(

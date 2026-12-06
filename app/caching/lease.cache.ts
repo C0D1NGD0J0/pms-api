@@ -263,7 +263,7 @@ export class LeaseCache extends BaseCache {
       }
 
       const listPattern = `${this.KEY_PREFIXES.CLIENT_LEASES}:${cuid}:*`;
-      const listKeys = await this.client.keys(listPattern);
+      const listKeys = await this.scanKeys(listPattern);
 
       const allKeys = [...listKeys];
       if (allKeys.length > 0) {
@@ -304,7 +304,7 @@ export class LeaseCache extends BaseCache {
         ? `${this.KEY_PREFIXES.CLIENT_LEASES}:${cuid}:${listKey}:*`
         : `${this.KEY_PREFIXES.CLIENT_LEASES}:${cuid}:*`;
 
-      const keys = await this.client.keys(pattern);
+      const keys = await this.scanKeys(pattern);
       if (keys.length > 0) {
         await this.deleteItems(keys);
       }

@@ -72,10 +72,12 @@ export class DatabaseService implements IDatabaseService {
       mongoose.set('strictQuery', true);
 
       const url = this.getDatabaseUrl(env);
+      // The worker runs a few jobs at a time, so it needs fewer connections than the API
+      const isWorker = process.env.PROCESS_TYPE === 'worker';
       const mongoOptions = {
         family: 4,
-        minPoolSize: parseInt(process.env.MONGO_MIN_POOL_SIZE ?? '5'),
-        maxPoolSize: parseInt(process.env.MONGO_MAX_POOL_SIZE ?? '25'),
+        minPoolSize: parseInt(process.env.MONGO_MIN_POOL_SIZE ?? (isWorker ? '2' : '5')),
+        maxPoolSize: parseInt(process.env.MONGO_MAX_POOL_SIZE ?? (isWorker ? '10' : '25')),
         socketTimeoutMS: 45000,
         connectTimeoutMS: 10000,
         serverSelectionTimeoutMS: 15000,

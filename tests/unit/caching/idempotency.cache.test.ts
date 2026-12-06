@@ -260,7 +260,7 @@ describe('IdempotencyCache', () => {
   // ── cacheRouteResponse ───────────────────────────────────────────────────
 
   describe('cacheRouteResponse', () => {
-    it('should call SETEX with a SHA-256-hashed route key and the 24 h TTL', async () => {
+    it('should call SETEX with a SHA-256-hashed route key and the route TTL', async () => {
       // Arrange
       mockClient.SETEX.mockReturnValue(Promise.resolve('OK'));
 
@@ -308,6 +308,16 @@ describe('IdempotencyCache', () => {
       const storedValue = mockClient.SETEX.mock.calls[0][2] as string;
       const parsed = JSON.parse(storedValue);
       expect(parsed).toEqual({ statusCode: 204, body: null });
+    });
+
+    it('stores only success and message when the body is larger than 16 KB', async () => {
+      mockClient.SETEX.mockReturnValue(Promise.resolve('OK'));
+      const bigBody = { success: true, message: 'Done', data: 'x'.repeat(20 * 1024) };
+
+      await cache.cacheRouteResponse('POST', '/route', 'u', 'c', 'k', 201, bigBody);
+
+      const parsed = JSON.parse(mockClient.SETEX.mock.calls[0][2] as string);
+      expect(parsed).toEqual({ statusCode: 201, body: { success: true, message: 'Done' } });
     });
 
     it('should produce the same key for the same inputs (deterministic hash)', async () => {

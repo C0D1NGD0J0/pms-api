@@ -32,6 +32,7 @@ import {
 } from '@services/notification/notificationPolicy';
 import {
   calcDaysElapsed,
+  iterateInPages,
   hashGenerator,
   createLogger,
   hashToken,
@@ -2875,12 +2876,14 @@ export class UserService implements ICronProvider {
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-      const staleTenants = await this.userDAO.listUsers({
-        'cuids.pendingDeactivation': true,
-        'cuids.leaseExpiredAt': { $lt: thirtyDaysAgo },
+      // $elemMatch: both conditions must hold on the same client connection
+      const staleTenants = iterateInPages<IUserDocument>(this.userDAO, {
+        cuids: {
+          $elemMatch: { pendingDeactivation: true, leaseExpiredAt: { $lt: thirtyDaysAgo } },
+        },
       });
 
-      for (const user of staleTenants.items || []) {
+      for await (const user of staleTenants) {
         for (const conn of user.cuids || []) {
           if (
             conn.pendingDeactivation &&

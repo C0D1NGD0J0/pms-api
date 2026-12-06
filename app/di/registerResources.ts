@@ -394,8 +394,8 @@ const QueuesResources = {
 
 const UtilsResources = {
   serviceAreaService: asClass(ServiceAreaService).singleton(),
-  geoCoderService: asFunction(() => {
-    return new GeoCoderService();
+  geoCoderService: asFunction(({ redisService }) => {
+    return new GeoCoderService(redisService);
   }).singleton(),
   redisService: asFunction(() => {
     return new RedisService('Redis Service');
@@ -418,23 +418,13 @@ const SocketIOResources = {
 export const initQueues = (container: AwilixContainer) => {
   const logger = createLogger('DIContainer');
 
-  // ClamAV initialization with error handling
-  // Prevents crashes if ClamAV is not configured or fails to start
-  const hasClamAVConfig =
-    envVariables.CLAMAV && (envVariables.CLAMAV.HOST || envVariables.CLAMAV.SOCKET);
-
-  if (!hasClamAVConfig) {
-    logger.debug('ClamAV not configured - virus scanning disabled');
+  // Connect to ClamAV at startup when scanning is on (the worker scans uploads in the
+  // background). Connection failures are logged and retried on the next scan.
+  if (envVariables.CLAMAV?.ENABLED) {
+    container.resolve('clamScanner');
+    logger.debug('ClamAV scanner connecting');
   } else {
-    try {
-      container.resolve('clamScanner');
-      logger.debug('ClamAV scanner initialized');
-    } catch (error) {
-      logger.error(
-        { error },
-        'Failed to initialize ClamAV - file uploads will proceed without scanning'
-      );
-    }
+    logger.debug('ClamAV disabled - virus scanning off');
   }
 
   // Ensure the metrics time-series collection exists (no-op if already present)

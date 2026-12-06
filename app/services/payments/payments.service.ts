@@ -8,7 +8,6 @@ import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
-import { PdfGeneratorService } from '@services/pdfGenerator';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
@@ -16,7 +15,6 @@ import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPayoutAccountInfo } from '@interfaces/paymentProcessor.interface';
-import { InvoiceTemplateRenderer, InvoiceRenderData } from '@services/invoice';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { isAllowedCheckoutReturnUrl } from '@shared/validations/PaymentsValidation/checkoutReturnUrl';
@@ -90,14 +88,12 @@ export type IManualPaymentResult = { manualEntryOutcome: ManualEntryOutcome } & 
 
 interface IConstructor {
   maintenancePaymentService: MaintenancePaymentService;
-  invoiceTemplateRenderer: InvoiceTemplateRenderer;
   subscriptionPlanConfig: SubscriptionPlanConfig;
   paystackPaymentService: PaystackPaymentService;
   paymentGatewayService: PaymentGatewayService;
   paymentWebhookService: PaymentWebhookService;
   maintenanceRequestDAO: MaintenanceRequestDAO;
   payoutAccountService: PayoutAccountService;
-  pdfGeneratorService: PdfGeneratorService;
   paymentProcessorDAO: PaymentProcessorDAO;
   paymentCronService: PaymentCronService;
   rentPaymentService: RentPaymentService;
@@ -161,8 +157,6 @@ export class PaymentService implements ICronProvider {
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly paymentGatewayService: PaymentGatewayService;
   private readonly stripeService: StripeService;
-  private readonly pdfGeneratorService: PdfGeneratorService;
-  private readonly invoiceTemplateRenderer: InvoiceTemplateRenderer;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
 
   constructor({
@@ -172,10 +166,8 @@ export class PaymentService implements ICronProvider {
     paymentCronService,
     maintenancePaymentService,
     rentPaymentService,
-    invoiceTemplateRenderer,
     subscriptionPlanConfig,
     paymentGatewayService,
-    pdfGeneratorService,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,
@@ -215,8 +207,6 @@ export class PaymentService implements ICronProvider {
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
     this.stripeService = stripeService;
-    this.pdfGeneratorService = pdfGeneratorService;
-    this.invoiceTemplateRenderer = invoiceTemplateRenderer;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.log = createLogger('PaymentService');
   }
@@ -446,16 +436,20 @@ export class PaymentService implements ICronProvider {
 
   /**
    * Receipts sit in a private bucket: replace the stored links with short-lived signed ones so the
-   * landlord can open the tenant's proof and both can open the recorded receipt.
+   * landlord can open the tenant's proof and both can open the recorded receipt and the
+   * generated invoice / receipt PDF.
    */
   private async signReceiptLinks(paymentObj: {
     receipt?: { url?: string; key?: string };
+    invoiceDocument?: { url?: string; key?: string };
     tenantProof?: { receipt?: { url?: string; key?: string } };
   }): Promise<void> {
     if (!this.s3Service) return;
-    const files = [paymentObj.receipt, paymentObj.tenantProof?.receipt].filter(
-      (file): file is { url?: string; key?: string } => !!file?.key
-    );
+    const files = [
+      paymentObj.receipt,
+      paymentObj.invoiceDocument,
+      paymentObj.tenantProof?.receipt,
+    ].filter((file): file is { url?: string; key?: string } => !!file?.key);
     await this.s3Service.signFileUrls(files);
   }
 
@@ -2755,107 +2749,6 @@ export class PaymentService implements ICronProvider {
     await this.paymentDAO.updateById(payment._id.toString(), {
       $unset: { gatewayPaymentId: 1, splitInvoices: 1 },
     });
-  }
-
-  async generateTenantReceipt(
-    pytuid: string,
-    cuid: string,
-    tenantUserId: string
-  ): Promise<{ buffer: Buffer; filename: string }> {
-    try {
-      const tenantProfile = await this.profileDAO.findFirst(
-        { user: new Types.ObjectId(tenantUserId) },
-        { populate: { path: 'user', select: 'email' } }
-      );
-      if (!tenantProfile) throw new NotFoundError({ message: 'Tenant profile not found' });
-
-      const payment = await this.paymentDAO.findFirst(
-        { pytuid, cuid, tenant: tenantProfile._id, deletedAt: null },
-        { populate: [{ path: 'lease', select: 'leaseNumber property' }] }
-      );
-      if (!payment) throw new NotFoundError({ message: 'Payment not found' });
-      if ((payment.status as string) !== PaymentRecordStatus.PAID) {
-        throw new BadRequestError({ message: 'Receipt only available for paid payments' });
-      }
-
-      const tenantName =
-        `${tenantProfile.personalInfo?.firstName || ''} ${tenantProfile.personalInfo?.lastName || ''}`.trim() ||
-        'Tenant';
-      const lease = (payment as unknown as IPaymentPopulated).lease;
-      const propertyAddress =
-        typeof lease?.property?.address === 'string'
-          ? lease.property.address
-          : lease?.property?.address?.fullAddress || '';
-
-      const fmt = (cents: number) =>
-        `${payment.currency} ${FinancialCalculator.centsToDisplay(cents)}`;
-      const fmtDate = (d: Date) =>
-        d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-      const titleCase = (s: string) =>
-        s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-
-      const tenantFee = FinancialCalculator.tenantProcessingFee(payment);
-      const total = FinancialCalculator.paymentTotal(payment);
-
-      const referenceEntries: { key: string; value: string }[] = [];
-      if (lease?.leaseNumber) referenceEntries.push({ key: 'Lease', value: lease.leaseNumber });
-      if (payment.period)
-        referenceEntries.push({
-          key: 'Period',
-          value: `${payment.period.month}/${payment.period.year}`,
-        });
-      referenceEntries.push({ key: 'Due Date', value: fmtDate(payment.dueDate) });
-      if (payment.paidAt) referenceEntries.push({ key: 'Paid On', value: fmtDate(payment.paidAt) });
-
-      const lineItems = [
-        { description: titleCase(payment.paymentType as string), amount: fmt(payment.baseAmount) },
-      ];
-      if (tenantFee > 0) {
-        lineItems.push({ description: 'Processing Fee', amount: fmt(tenantFee) });
-      }
-
-      const renderData: InvoiceRenderData = {
-        companyName: 'Property Management',
-        documentTitle: 'Payment Receipt',
-        invoiceNumber: payment.invoiceNumber,
-        statusLabel: 'PAID',
-        statusKey: 'paid',
-        billTo: {
-          label: 'Tenant',
-          name: tenantName,
-          address: propertyAddress,
-        },
-        reference: {
-          label: 'Payment Reference',
-          entries: referenceEntries,
-        },
-        details: [{ key: 'Payment Type', value: titleCase(payment.paymentType as string) }],
-        detailsTitle: 'Payment Details',
-        lineItems,
-        lineItemsTitle: 'Amount Breakdown',
-        subtotals: tenantFee > 0 ? [{ label: 'Subtotal', amount: fmt(payment.baseAmount) }] : [],
-        totalAmount: fmt(total),
-        footerNote: 'This is an official payment receipt.',
-        accentColor: '#16a34a',
-        accentColorLight: '#4ade80',
-      };
-
-      const html = await this.invoiceTemplateRenderer.render(renderData);
-
-      const result = await this.pdfGeneratorService.generatePdf(html, {
-        format: 'A4',
-        printBackground: true,
-        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' },
-        displayHeaderFooter: false,
-      });
-
-      if (!result.success || !result.buffer) throw new Error('Failed to generate receipt PDF');
-
-      return { buffer: result.buffer, filename: `receipt-${payment.invoiceNumber}.pdf` };
-    } catch (error) {
-      this.log.error('Error generating tenant receipt', error);
-      throw error;
-    }
   }
 
   // ── Payout Account ──────────────────────────────────────────────────

@@ -32,12 +32,24 @@ const makePayment = (overrides: Record<string, any> = {}) => ({
 
 // Builds an InvoiceService with injectable mocks.
 // Returns the service plus the key mocks for assertion.
+const SIGNED_URL = 'https://s3.example.com/signed?X-Amz-Signature=abc';
+
 const makeService = (
   overrides: {
     paymentDAO?: jest.Mocked<PaymentDAO>;
     addToPdfQueue?: jest.Mock;
+    pdfGeneratorService?: any;
   } = {}
 ) => {
+  const s3Service = {
+    getSignedUrl: jest.fn().mockReturnValue(Promise.resolve(SIGNED_URL)),
+    uploadBuffer: jest
+      .fn()
+      .mockReturnValue(
+        Promise.resolve({ url: 'https://s3/receipt.pdf', key: 'payment-receipt/r.pdf' })
+      ),
+  };
+  const sseService = { sendToUser: jest.fn().mockReturnValue(Promise.resolve()) };
   const addToPdfQueue =
     overrides.addToPdfQueue ??
     (jest.fn().mockReturnValue(Promise.resolve({ id: JOB_ID })) as jest.Mock);
@@ -46,16 +58,17 @@ const makeService = (
   const service = new InvoiceService({
     paymentDAO: (overrides.paymentDAO ?? {}) as jest.Mocked<PaymentDAO>,
     queueFactory: { getQueue } as any,
-    pdfGeneratorService: {} as any,
+    pdfGeneratorService: (overrides.pdfGeneratorService ?? {}) as any,
     mediaUploadService: {} as any,
     invoiceTemplateRenderer: {
       render: jest.fn().mockReturnValue(Promise.resolve('<html></html>')),
     } as any,
     emitterService: { emit: jest.fn(), on: jest.fn() } as any,
-    sseService: { sendToUser: jest.fn() } as any,
+    sseService: sseService as any,
+    s3Service: s3Service as any,
   });
 
-  return { service, getQueue, addToPdfQueue };
+  return { service, getQueue, addToPdfQueue, s3Service, sseService };
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -75,7 +88,7 @@ describe('InvoiceService - requestInvoice', () => {
     jest.clearAllMocks();
   });
 
-  it('returns { status: "ready", url } immediately when invoiceDocument.url is already cached', async () => {
+  it('returns a signed link immediately when the invoice was already generated', async () => {
     const cachedUrl = 'https://s3.example.com/invoices/inv-001.pdf';
     (mockPaymentDAO.findFirst as jest.Mock).mockReturnValue(
       Promise.resolve(
@@ -85,10 +98,12 @@ describe('InvoiceService - requestInvoice', () => {
       )
     );
 
-    const { service } = makeService({ paymentDAO: mockPaymentDAO });
+    const { service, s3Service } = makeService({ paymentDAO: mockPaymentDAO });
     const result = await service.requestInvoice(PYTUID, CUID);
 
-    expect(result).toEqual({ status: 'ready', url: cachedUrl });
+    // The bucket is private, so the stored URL is never handed out as-is
+    expect(s3Service.getSignedUrl).toHaveBeenCalledWith('invoices/inv-001.pdf');
+    expect(result).toEqual({ status: 'ready', url: SIGNED_URL });
   });
 
   it('does not enqueue a PDF job when URL is already cached', async () => {
@@ -171,6 +186,156 @@ describe('InvoiceService - requestInvoice', () => {
 
     expect(mockPaymentDAO.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ pytuid: PYTUID, cuid: CUID, deletedAt: null })
+    );
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Tenant receipts
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('InvoiceService - requestTenantReceipt', () => {
+  const TENANT_USER_ID = new Types.ObjectId();
+  const onlinePayment = (overrides: Record<string, any> = {}) =>
+    makePayment({ isManualEntry: false, tenant: { user: TENANT_USER_ID }, ...overrides });
+
+  it('returns a signed download link when the receipt already exists', async () => {
+    const paymentDAO = {
+      findFirst: jest
+        .fn()
+        .mockReturnValue(
+          Promise.resolve(onlinePayment({ invoiceDocument: { key: 'payment-receipt/r.pdf' } }))
+        ),
+    } as any;
+    const { service, s3Service, addToPdfQueue } = makeService({ paymentDAO });
+
+    const result = await service.requestTenantReceipt(PYTUID, CUID, TENANT_USER_ID.toString());
+
+    expect(result).toEqual({ status: 'ready', url: SIGNED_URL });
+    expect(s3Service.getSignedUrl).toHaveBeenCalledWith('payment-receipt/r.pdf', {
+      disposition: 'attachment',
+      filename: 'receipt-INV-2026-001.pdf',
+    });
+    expect(addToPdfQueue).not.toHaveBeenCalled();
+  });
+
+  it('queues the receipt when it has not been made yet', async () => {
+    const paymentDAO = {
+      findFirst: jest.fn().mockReturnValue(Promise.resolve(onlinePayment())),
+    } as any;
+    const { service, addToPdfQueue } = makeService({ paymentDAO });
+
+    const result = await service.requestTenantReceipt(PYTUID, CUID, TENANT_USER_ID.toString());
+
+    expect(result).toEqual({ status: 'queued' });
+    expect(addToPdfQueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: expect.objectContaining({ resourceId: PYTUID, resourceName: 'payment-receipt' }),
+      })
+    );
+  });
+
+  it("hides another tenant's payment", async () => {
+    const paymentDAO = {
+      findFirst: jest.fn().mockReturnValue(Promise.resolve(onlinePayment())),
+    } as any;
+    const { service } = makeService({ paymentDAO });
+
+    await expect(
+      service.requestTenantReceipt(PYTUID, CUID, new Types.ObjectId().toString())
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('rejects unpaid payments', async () => {
+    const paymentDAO = {
+      findFirst: jest
+        .fn()
+        .mockReturnValue(Promise.resolve(onlinePayment({ status: PaymentRecordStatus.PENDING }))),
+    } as any;
+    const { service } = makeService({ paymentDAO });
+
+    await expect(
+      service.requestTenantReceipt(PYTUID, CUID, TENANT_USER_ID.toString())
+    ).rejects.toBeInstanceOf(BadRequestError);
+  });
+});
+
+describe('InvoiceService - receipt PDF job', () => {
+  const TENANT_USER_ID = new Types.ObjectId();
+  const receiptJob = {
+    jobId: 'job-1',
+    cuid: CUID,
+    resource: { resourceId: PYTUID, resourceName: 'payment-receipt' },
+  } as any;
+  const paidPayment = (overrides: Record<string, any> = {}) =>
+    makePayment({
+      isManualEntry: false,
+      dueDate: new Date('2026-09-01'),
+      paidAt: new Date('2026-09-01'),
+      tenant: { user: TENANT_USER_ID, personalInfo: { firstName: 'Ada', lastName: 'Obi' } },
+      ...overrides,
+    });
+
+  it('stores the receipt and signals only the owning tenant', async () => {
+    const paymentDAO = {
+      findFirst: jest.fn().mockReturnValue(Promise.resolve(paidPayment())),
+      update: jest.fn().mockReturnValue(Promise.resolve({})),
+    } as any;
+    const pdfGeneratorService = {
+      generatePdf: jest
+        .fn()
+        .mockReturnValue(Promise.resolve({ success: true, buffer: Buffer.from('%PDF') })),
+    };
+    const { service, s3Service, sseService } = makeService({ paymentDAO, pdfGeneratorService });
+
+    await service.generatePdfForJob(receiptJob);
+
+    expect(s3Service.uploadBuffer).toHaveBeenCalled();
+    expect(paymentDAO.update).toHaveBeenCalledWith(
+      { pytuid: PYTUID, cuid: CUID },
+      {
+        $set: {
+          invoiceDocument: expect.objectContaining({ key: 'payment-receipt/r.pdf' }),
+        },
+      }
+    );
+    expect(sseService.sendToUser).toHaveBeenCalledWith(
+      TENANT_USER_ID.toString(),
+      CUID,
+      { resource: 'invoice', action: 'document-attached', resourceUId: PYTUID },
+      'resource-event'
+    );
+  });
+
+  it('skips payments that already have a receipt', async () => {
+    const paymentDAO = {
+      findFirst: jest
+        .fn()
+        .mockReturnValue(Promise.resolve(paidPayment({ invoiceDocument: { key: 'existing' } }))),
+    } as any;
+    const pdfGeneratorService = { generatePdf: jest.fn() };
+    const { service } = makeService({ paymentDAO, pdfGeneratorService });
+
+    await service.generatePdfForJob(receiptJob);
+
+    expect(pdfGeneratorService.generatePdf).not.toHaveBeenCalled();
+  });
+
+  it('tells the tenant and fails the job when rendering fails', async () => {
+    const paymentDAO = {
+      findFirst: jest.fn().mockReturnValue(Promise.resolve(paidPayment())),
+    } as any;
+    const pdfGeneratorService = {
+      generatePdf: jest.fn().mockReturnValue(Promise.resolve({ success: false, error: 'boom' })),
+    };
+    const { service, sseService } = makeService({ paymentDAO, pdfGeneratorService });
+
+    await expect(service.generatePdfForJob(receiptJob)).rejects.toThrow('boom');
+    expect(sseService.sendToUser).toHaveBeenCalledWith(
+      TENANT_USER_ID.toString(),
+      CUID,
+      { resource: 'invoice', action: 'document-failed', resourceUId: PYTUID },
+      'resource-event'
     );
   });
 });

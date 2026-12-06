@@ -1,7 +1,8 @@
 import { Types } from 'mongoose';
 import { createLogger } from '@utils/index';
-import { Subscription } from '@models/index';
+import { Subscription, Client } from '@models/index';
 import { isUnlimited } from '@utils/planLimits.utils';
+import { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
 import {
   IPaymentGatewayProvider,
   ISubscriptionDocument,
@@ -20,6 +21,49 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
   }
 
   /**
+   * A linked account (an owner's second account, in the other market) has no subscription of its
+   * own: its client record points at the first account's subscription, and both share that plan
+   * and its limits. Turns a filter by account (cuid or client id) into one for the shared
+   * subscription, or null when the account isn't linked. Only called after a lookup by account
+   * matched nothing, so accounts with their own subscription never pay for it.
+   */
+  private async sharedSubscriptionFilter(
+    filter: Record<string, any>
+  ): Promise<Record<string, any> | null> {
+    const { cuid, client, ...rest } = filter ?? {};
+    if (typeof cuid !== 'string' && !client) return null;
+    const account = await Client.findOne(typeof cuid === 'string' ? { cuid } : { _id: client }, {
+      subscription: 1,
+    }).lean();
+    if (!account?.subscription) return null;
+    return { ...rest, _id: account.subscription };
+  }
+
+  async findFirst(
+    filter: QueryFilter<ISubscriptionDocument>,
+    opts?: IFindOptions,
+    select?: Record<string, number>,
+    session?: ClientSession
+  ): Promise<ISubscriptionDocument | null> {
+    const own = await super.findFirst(filter, opts, select, session);
+    if (own) return own;
+    const shared = await this.sharedSubscriptionFilter(filter);
+    return shared ? super.findFirst(shared as any, opts, select, session) : null;
+  }
+
+  async update(
+    filter: QueryFilter<ISubscriptionDocument>,
+    updateOperation: UpdateQuery<ISubscriptionDocument>,
+    opts?: Record<string, any>,
+    session?: ClientSession
+  ): Promise<ISubscriptionDocument | null> {
+    const own = await super.update(filter, updateOperation, opts, session);
+    if (own) return own;
+    const shared = await this.sharedSubscriptionFilter(filter);
+    return shared ? super.update(shared as any, updateOperation, opts, session) : null;
+  }
+
+  /**
    * Atomically increment a usage counter on the subscription.
    * Uses updateOne instead of findOneAndUpdate to avoid Mongoose 9 strict-mode
    * quirks with $inc on nested subdocument paths via findOneAndUpdate.
@@ -32,7 +76,11 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
       | 'manualRecords.countThisPeriod',
     amount = 1
   ): Promise<{ matched: boolean; modified: boolean }> {
-    const result = await Subscription.updateOne({ cuid }, { $inc: { [field]: amount } });
+    let result = await Subscription.updateOne({ cuid }, { $inc: { [field]: amount } });
+    if (!result.matchedCount) {
+      const shared = await this.sharedSubscriptionFilter({ cuid });
+      if (shared) result = await Subscription.updateOne(shared, { $inc: { [field]: amount } });
+    }
     return {
       matched: result.matchedCount > 0,
       modified: result.modifiedCount > 0,
@@ -54,8 +102,16 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     limit: number
   ): Promise<ISubscriptionDocument | null> {
     const underLimitFilter = isUnlimited(limit) ? {} : { [field]: { $lt: limit } };
-    return Subscription.findOneAndUpdate(
+    const own = await Subscription.findOneAndUpdate(
       { cuid, ...underLimitFilter },
+      { $inc: { [field]: 1 } },
+      { returnDocument: 'after' }
+    );
+    if (own) return own;
+    const shared = await this.sharedSubscriptionFilter({ cuid });
+    if (!shared) return null;
+    return Subscription.findOneAndUpdate(
+      { ...shared, ...underLimitFilter },
       { $inc: { [field]: 1 } },
       { returnDocument: 'after' }
     );
@@ -67,10 +123,19 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
    * Used for SMS threshold notifications (notifiedAt80, notifiedAt100).
    */
   async setFlagIfFalse(cuid: string, field: string, value: unknown = true): Promise<boolean> {
-    const result = await Subscription.updateOne(
+    let result = await Subscription.updateOne(
       { cuid, [field]: false },
       { $set: { [field]: value } }
     );
+    if (!result.matchedCount) {
+      const shared = await this.sharedSubscriptionFilter({ cuid });
+      if (shared) {
+        result = await Subscription.updateOne(
+          { ...shared, [field]: false },
+          { $set: { [field]: value } }
+        );
+      }
+    }
     return result.modifiedCount > 0;
   }
 
@@ -82,7 +147,11 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     filter: Record<string, unknown>,
     setFields: Record<string, unknown>
   ): Promise<number> {
-    const result = await Subscription.updateOne(filter, { $set: setFields });
+    let result = await Subscription.updateOne(filter, { $set: setFields });
+    if (!result.matchedCount) {
+      const shared = await this.sharedSubscriptionFilter(filter);
+      if (shared) result = await Subscription.updateOne(shared, { $set: setFields });
+    }
     return result.modifiedCount;
   }
 

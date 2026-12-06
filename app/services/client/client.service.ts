@@ -1033,6 +1033,11 @@ export class ClientService {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
     if (client.isVerified)
       throw new BadRequestError({ message: t('client.errors.alreadyVerified') });
+    // Paystack accounts are verified by adding their payout bank account, not an ID check
+    const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+    if (provider === IPaymentGatewayProvider.PAYSTACK) {
+      throw new BadRequestError({ message: t('client.errors.verifyWithBankAccount') });
+    }
 
     const returnUrl = `${envVariables.FRONTEND.URL}/client/${cuid}/account_settings`;
 

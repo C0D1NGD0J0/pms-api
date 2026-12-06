@@ -237,6 +237,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                   vendorPayoutMode: '$settings.vendorPayoutMode',
                   tenantFeatures: '$settings.tenantFeatures',
                   suspension: 1,
+                  subscription: 1,
                 },
               },
             ],
@@ -273,8 +274,24 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
         {
           $lookup: {
             from: 'subscriptions',
-            let: { activeCuid: activeCuidExpr },
-            pipeline: [{ $match: { $expr: { $eq: ['$cuid', '$$activeCuid'] } } }],
+            let: {
+              activeCuid: activeCuidExpr,
+              // A linked account uses its owner's first account's subscription
+              sharedSubscription: { $arrayElemAt: ['$clientsData.subscription', 0] },
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $or: [
+                      { $eq: ['$cuid', '$$activeCuid'] },
+                      { $eq: ['$_id', '$$sharedSubscription'] },
+                    ],
+                  },
+                },
+              },
+              { $limit: 1 },
+            ],
             as: 'subscriptionData',
           },
         },

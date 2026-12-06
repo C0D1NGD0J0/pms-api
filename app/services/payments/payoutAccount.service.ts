@@ -3,10 +3,12 @@ import Logger from 'bunyan';
 import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { envVariables } from '@shared/config';
+import { AuthCache } from '@caching/auth.cache';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { IPaymentGatewayProvider } from '@interfaces/index';
 import { EventEmitterService } from '@services/eventEmitter';
+import { IClientDocument } from '@interfaces/client.interface';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { paystackSubaccountDescription } from '@utils/paystackReference';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
@@ -59,6 +61,16 @@ export type InstantPayoutIneligibleReason =
   | 'no_instant_balance'
   | 'pricing_unavailable';
 
+interface IConstructor {
+  paymentGatewayService: PaymentGatewayService;
+  paymentProcessorDAO: PaymentProcessorDAO;
+  emitterService: EventEmitterService;
+  profileDAO: ProfileDAO;
+  authCache: AuthCache;
+  clientDAO: ClientDAO;
+  vendorDAO: VendorDAO;
+}
+
 interface IStripePayoutEntry {
   application_fee_amount?: number | null;
   description?: string | null;
@@ -69,15 +81,6 @@ interface IStripePayoutEntry {
   amount: number;
   status: string;
   id: string;
-}
-
-interface IConstructor {
-  paymentGatewayService: PaymentGatewayService;
-  paymentProcessorDAO: PaymentProcessorDAO;
-  emitterService: EventEmitterService;
-  profileDAO: ProfileDAO;
-  clientDAO: ClientDAO;
-  vendorDAO: VendorDAO;
 }
 
 interface IStripeInstantBalanceEntry extends IStripeBalanceEntry {
@@ -109,6 +112,7 @@ export class PayoutAccountService {
   private readonly profileDAO: ProfileDAO;
   private readonly clientDAO: ClientDAO;
   private readonly vendorDAO: VendorDAO;
+  private readonly authCache: AuthCache;
 
   constructor({
     paymentGatewayService,
@@ -117,6 +121,7 @@ export class PayoutAccountService {
     profileDAO,
     clientDAO,
     vendorDAO,
+    authCache,
   }: IConstructor) {
     this.log = createLogger('PayoutAccountService');
     this.paymentGatewayService = paymentGatewayService;
@@ -124,6 +129,7 @@ export class PayoutAccountService {
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.profileDAO = profileDAO;
     this.clientDAO = clientDAO;
+    this.authCache = authCache;
     this.vendorDAO = vendorDAO;
   }
 
@@ -577,6 +583,12 @@ export class PayoutAccountService {
         throw handleMongoError(saveError as Error);
       }
 
+      // Paystack has no identity verification: a bank account whose holder name Paystack
+      // confirmed is what verifies a Nigerian account (Stripe accounts use Stripe Identity)
+      if (!client.isVerified) {
+        await this.markVerifiedByBankAccount(client);
+      }
+
       return {
         success: true,
         data: {
@@ -590,6 +602,27 @@ export class PayoutAccountService {
     } catch (error) {
       this.log.error({ error, cuid }, 'Error creating Paystack payout account');
       throw error;
+    }
+  }
+
+  private async markVerifiedByBankAccount(client: IClientDocument): Promise<void> {
+    try {
+      await this.clientDAO.updateById(client._id.toString(), {
+        $set: {
+          isVerified: true,
+          'identityVerification.sessionStatus': 'bank_account_verified',
+          'identityVerification.verifiedAt': new Date(),
+        },
+      });
+      // currentuser.client.isVerified is cached — bust it so the account unlocks right away
+      const adminId = client.accountAdmin?.toString();
+      if (adminId) await this.authCache.invalidateCurrentUser(adminId, client.cuid);
+    } catch (error) {
+      // The payout account is saved; verification can be retried by saving the bank again
+      this.log.error(
+        { error, cuid: client.cuid },
+        'Could not mark account verified by bank account'
+      );
     }
   }
 
@@ -1008,10 +1041,8 @@ export class PayoutAccountService {
       if (!vendor) {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Vendor' }) });
       }
-      // Same rule as Stripe vendor onboarding: only clients that pay vendors through the app
-      if ((client.settings as any)?.vendorPayoutMode !== 'express') {
-        throw new BadRequestError({ message: t('common.errors.featureNotAvailable') });
-      }
+      // No express/hold choice on Paystack: vendors are paid by bank transfer once the tenant's
+      // payment has settled, so any connected vendor can add a bank account
 
       // Adding and changing are separate actions, so a resubmitted "add" can't silently replace
       // the bank account, and only a change sends the account holder an alert

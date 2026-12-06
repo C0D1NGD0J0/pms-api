@@ -139,6 +139,7 @@ const makeServiceWithMocks = (
     profileDAO,
     clientDAO,
     vendorDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
+    authCache: { invalidateCurrentUser: jest.fn().mockResolvedValue(undefined) } as any,
   });
 
   const maintenancePaymentService = new MaintenancePaymentService({
@@ -865,6 +866,43 @@ describe('PaymentService - getPaymentStats', () => {
     expect(result.data.overdue).toBe(50000);
     expect(result.data.refunded).toBe(120000);
     expect(result.data.expectedRevenue).toBe(500000); // CANCELLED and REFUNDED excluded
+  });
+
+  it("totals only the account's own currency, never adding USD into naira", async () => {
+    mockClientDAO.findFirst.mockResolvedValue({
+      cuid: CUID,
+      settings: { defaultCurrency: 'NGN' },
+    } as any);
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [
+        makeStat(PaymentRecordStatus.PAID, 250000000, { currency: 'NGN' }),
+        makeStat(PaymentRecordStatus.PENDING, 8000000, { currency: 'USD' }),
+      ],
+      total: 2,
+    } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(result.data.currency).toBe('NGN');
+    expect(result.data.collected).toBe(250000000);
+    expect(result.data.pending).toBe(0);
+    expect(result.data.expectedRevenue).toBe(250000000);
+  });
+
+  it("uses the charges' currency when every charge in view is in it (tenant on a USD lease)", async () => {
+    mockClientDAO.findFirst.mockResolvedValue({
+      cuid: CUID,
+      settings: { defaultCurrency: 'NGN' },
+    } as any);
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [makeStat(PaymentRecordStatus.PENDING, 8000000, { currency: 'USD' })],
+      total: 1,
+    } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(result.data.currency).toBe('USD');
+    expect(result.data.pending).toBe(8000000);
   });
 
   it('should use refund.amount (not baseAmount) for partial refunds', async () => {
@@ -5658,11 +5696,35 @@ describe('PaymentService - getVendorEarnings', () => {
       findFirst: jest.fn().mockResolvedValue({ _id: VENDOR_OID, uid: VENDOR_UID } as any),
     } as unknown as jest.Mocked<UserDAO>;
 
-    paymentService = makeServiceWithMocks({ userDAO: mockUserDAO });
+    paymentService = makeServiceWithMocks({
+      userDAO: mockUserDAO,
+      clientDAO: {
+        getClientByCuid: jest.fn().mockResolvedValue({ settings: { defaultCurrency: 'USD' } }),
+      } as any,
+    });
     (paymentService as any).invoiceDAO = mockInvoiceDAO;
   });
 
   afterEach(() => jest.clearAllMocks());
+
+  it("shows a naira vendor's earnings in naira, without adding other currencies to the totals", async () => {
+    (paymentService as any).clientDAO.getClientByCuid.mockResolvedValue({
+      settings: { defaultCurrency: 'NGN' },
+    });
+    mockInvoiceDAO.listByVendor.mockResolvedValue({
+      items: [
+        makeInvoice({ invuid: INVUID_1, currency: 'NGN', amountInCents: 5000000 }),
+        makeInvoice({ invuid: INVUID_2, mruid: 'MR-002', currency: 'USD', amountInCents: 20000 }),
+      ],
+      pagination: null,
+    } as any);
+
+    const result = await paymentService.getVendorEarnings(CUID, VENDOR_UID);
+
+    expect(result.data.items.map((i) => i.currency)).toEqual(['NGN', 'USD']);
+    expect(result.data.stats.currency).toBe('NGN');
+    expect(result.data.stats.pendingPayoutInCents).toBe(5000000);
+  });
 
   it('returns invoice-based earnings with correct paid/pending split', async () => {
     mockInvoiceDAO.listByVendor.mockResolvedValue({
@@ -7431,7 +7493,9 @@ describe('PaymentService - Paystack payout account', () => {
         cuid: CUID,
         displayName: 'Lekki Homes',
         companyProfile: { tradingName: 'Lekki Homes Ltd' },
+        isVerified: false,
       }),
+      updateById: jest.fn().mockResolvedValue({}),
     } as unknown as jest.Mocked<ClientDAO>;
     mockPaymentProcessorDAO = {
       findFirst: jest.fn().mockResolvedValue(null),

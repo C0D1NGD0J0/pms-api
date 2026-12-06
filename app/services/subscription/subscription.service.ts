@@ -823,6 +823,13 @@ export class SubscriptionService {
       );
       const gracePeriodExpired = !client.isVerified && daysSinceCreation > 5;
       const daysRemaining = client.isVerified ? null : Math.max(0, 5 - daysSinceCreation);
+      // How the account gets verified: Stripe Identity, or (Paystack) adding the payout bank account
+      const verificationMethod = client.isVerified
+        ? null
+        : (await this.paymentGatewayService.getProviderForClient(cuid)) ===
+            IPaymentGatewayProvider.PAYSTACK
+          ? 'bank_account'
+          : 'identity';
 
       const config = subscriptionPlanConfig.getConfig(subscription.planName);
       const maxAllowedSeats = config.seatPricing.includedSeats + subscription.seats.additional;
@@ -868,6 +875,7 @@ export class SubscriptionService {
           requiresVerification: !client.isVerified,
           gracePeriodExpired,
           daysRemaining,
+          method: verificationMethod,
           accountCreatedAt: client.createdAt,
         },
         manualRecords: (() => {
@@ -1381,6 +1389,10 @@ export class SubscriptionService {
 
       // Free plan: activate directly without Stripe checkout
       if (checkoutData.planName === 'essential') {
+        // Linked accounts run on a shared paid plan, so it can't drop to free
+        if (client.subscription || (await this.clientDAO.hasLinkedAccount(client))) {
+          throw new BadRequestError({ message: t('auth.errors.linkedAccount.keepPaidPlan') });
+        }
         await this.subscriptionDAO.activateEssentialPlan(subscription._id.toString());
         await this.notifyAccountAdminViaSSE(cuid, {
           type: 'subscription_activated',

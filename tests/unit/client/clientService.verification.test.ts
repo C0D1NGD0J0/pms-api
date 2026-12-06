@@ -238,4 +238,24 @@ describe('ClientService - Account Verification', () => {
       expect(mockSSEService.sendToUser).not.toHaveBeenCalled();
     });
   });
+
+  describe('initiateIdentityVerification', () => {
+    it('points a Paystack account to its payout bank account instead of an ID check', async () => {
+      const createIdentityVerificationSession = jest.fn();
+      (clientService as any).paymentGatewayService = {
+        getProviderForClient: jest.fn().mockResolvedValue('paystack'),
+        createIdentityVerificationSession,
+      };
+      mockClientDAO.getClientByCuid.mockResolvedValue({
+        _id: mockClientId,
+        cuid: 'TEST123',
+        isVerified: false,
+      } as IClientDocument);
+
+      await expect(clientService.initiateIdentityVerification(mockContext)).rejects.toThrow(
+        BadRequestError
+      );
+      expect(createIdentityVerificationSession).not.toHaveBeenCalled();
+    });
+  });
 });

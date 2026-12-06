@@ -29,6 +29,10 @@ export class AuthController {
     res.status(httpStatusCodes.OK).json(rest);
   };
 
+  getSignupCountries = async (_req: Request, res: Response) => {
+    res.status(httpStatusCodes.OK).json(this.authService.getSignupCountries());
+  };
+
   login = async (req: Request, res: Response) => {
     const result = await this.authService.login(req.body);
 
@@ -102,6 +106,33 @@ export class AuthController {
       success: true,
       msg: result.message,
       activeAccount: result.data.activeAccount,
+    });
+  };
+
+  /** Creates the owner's linked account, then switches the session to it. */
+  addLinkedAccount = async (req: AppRequest, res: Response) => {
+    const { currentuser } = req.context;
+    if (!currentuser || currentuser.client.cuid !== req.params.cuid) {
+      return res.status(httpStatusCodes.UNAUTHORIZED).json({
+        success: false,
+        message: t('common.errors.unauthorized'),
+      });
+    }
+
+    const created = await this.authService.addLinkedAccount(
+      currentuser.sub,
+      currentuser.client.cuid,
+      req.body
+    );
+    const switched = await this.authService.switchActiveAccount(currentuser.sub, created.data.cuid);
+    res = setAuthCookies(
+      { accessToken: switched.data.accessToken, refreshToken: switched.data.refreshToken },
+      res
+    );
+    res.status(httpStatusCodes.CREATED).json({
+      success: true,
+      msg: created.message,
+      activeAccount: switched.data.activeAccount,
     });
   };
 

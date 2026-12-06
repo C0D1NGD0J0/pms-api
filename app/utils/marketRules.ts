@@ -82,5 +82,10 @@ export const allowsAnnualRent = (address?: AddressInput): boolean => {
  * The provider for rent, maintenance charges and payouts in a country (ISO-2), or null for
  * the default (Stripe). The app subscription is always Stripe, whatever this returns.
  */
+/** Countries whose rent and payouts go through Paystack (ISO-2). */
+export const PAYSTACK_COUNTRY_CODES = Object.keys(MARKET_RULES).filter(
+  (code) => MARKET_RULES[code].paymentProvider === 'paystack'
+);
+
 export const paymentProviderForCountry = (countryCode?: string | null): 'paystack' | null =>
   (countryCode && MARKET_RULES[countryCode.toUpperCase()]?.paymentProvider) || null;

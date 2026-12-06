@@ -283,4 +283,27 @@ describe('AuthService — signup country (Paystack for Nigeria)', () => {
 
     await expect(service.signup(makeSignupData({ location: 'Accra, Ghana' }))).rejects.toThrow();
   });
+
+  it.each(['London', 'Lagos', 'Toronto'])(
+    'asks for the country when only a city is given (%s exists in several countries)',
+    async (location) => {
+      const mocks = makeMocks();
+      const service = makeService(mocks, { paystackEnabled: true });
+
+      await expect(service.signup(makeSignupData({ location }))).rejects.toThrow(
+        expect.objectContaining({ message: expect.stringContaining('signupCountryRequired') })
+      );
+      expect(mocks.clientDAO.insert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('lists Nigeria as a signup country only while the Paystack switch is on', () => {
+    const off = makeService(makeMocks(), { paystackEnabled: false }).getSignupCountries();
+    const on = makeService(makeMocks(), { paystackEnabled: true }).getSignupCountries();
+
+    expect(off.data.countries).toContain('CA');
+    expect(off.data.countries).not.toContain('NG');
+    expect(on.data.countries).toContain('NG');
+    expect(on.data.countries).not.toContain('GH');
+  });
 });

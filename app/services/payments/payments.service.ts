@@ -717,6 +717,16 @@ export class PaymentService implements ICronProvider {
       // restricting to current month would hide unpaid historical debt.
       const allPayments = await this.fetchAllPaymentsForStats(cuid, daoFilters);
 
+      // Totals are never added across currencies. They use the account's own currency, unless
+      // every charge in view is in another one (e.g. a tenant on a USD lease of a naira account).
+      const accountCurrency = (client.settings?.defaultCurrency || 'USD').toUpperCase();
+      const currencyOf = (payment: { currency?: string }) =>
+        (payment.currency || accountCurrency).toUpperCase();
+      const currenciesInView = new Set(allPayments.map(currencyOf));
+      const statsCurrency =
+        currenciesInView.size === 1 ? [...currenciesInView][0] : accountCurrency;
+      const paymentsInCurrency = allPayments.filter((p) => currencyOf(p) === statsCurrency);
+
       // Running totals — all values are in cents (e.g. 150000 = $1,500.00)
       let expectedRevenue = 0; // PAID + PENDING + OVERDUE (excludes CANCELLED, FAILED, REFUNDED)
       let collected = 0; // Sum of all PAID payments (baseAmount)
@@ -729,7 +739,7 @@ export class PaymentService implements ICronProvider {
       let rentExpected = 0;
       let rentCollected = 0;
 
-      allPayments.forEach((payment) => {
+      paymentsInCurrency.forEach((payment) => {
         // baseAmount is stored in cents. Guard against missing values on legacy records.
         const amount = payment.baseAmount ?? 0;
         const isRent = payment.paymentType === PaymentRecordType.RENT;
@@ -841,7 +851,7 @@ export class PaymentService implements ICronProvider {
           overdue, // OVERDUE only (in cents)
           refunded, // REFUNDED amounts (in cents)
           collectionRate, // percentage (0–100)
-          currency: allPayments[allPayments.length - 1]?.currency ?? 'USD', // most recent record
+          currency: statsCurrency,
         },
       };
     } catch (error: any) {
@@ -1022,8 +1032,12 @@ export class PaymentService implements ICronProvider {
         );
       }
 
+      const client = await this.clientDAO.getClientByCuid(cuid);
+      const accountCurrency = (client?.settings?.defaultCurrency || 'USD').toUpperCase();
+
       const items: IVendorEarningItem[] = invoices.map((inv) => ({
         invuid: inv.invuid,
+        currency: (inv.currency || accountCurrency).toUpperCase(),
         mruid: inv.mruid,
         pytuid: pytuidByMruid.get(inv.mruid) ?? null,
         title: inv.description,
@@ -1036,8 +1050,9 @@ export class PaymentService implements ICronProvider {
         createdAt: inv.createdAt,
       }));
 
-      const paid = items.filter((i) => i.status === PaymentRecordStatus.PAID);
-      const pending = items.filter((i) => i.status === PaymentRecordStatus.PENDING);
+      const inAccountCurrency = items.filter((i) => i.currency === accountCurrency);
+      const paid = inAccountCurrency.filter((i) => i.status === PaymentRecordStatus.PAID);
+      const pending = inAccountCurrency.filter((i) => i.status === PaymentRecordStatus.PENDING);
 
       const totalPaidInCents = paid.reduce((s, i) => s + i.amountInCents, 0);
       const pendingPayoutInCents = pending.reduce((s, i) => s + i.amountInCents, 0);
@@ -1047,9 +1062,10 @@ export class PaymentService implements ICronProvider {
         data: {
           items,
           stats: {
+            currency: accountCurrency,
             totalPaidInCents,
             pendingPayoutInCents,
-            completedJobs: paid.length,
+            completedJobs: items.filter((i) => i.status === PaymentRecordStatus.PAID).length,
             expectedEarningsInCents: pendingPayoutInCents,
           },
           pagination: result.pagination

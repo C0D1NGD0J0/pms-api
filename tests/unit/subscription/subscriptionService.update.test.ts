@@ -90,6 +90,41 @@ describe('SubscriptionService - Subscription Updates (Active → Billing/Plan Ch
     });
   });
 
+  describe('initSubscriptionPayment - plan shared with a linked account', () => {
+    const switchToFree = () =>
+      subscriptionService.initSubscriptionPayment(mockContext as any, {
+        planName: 'essential',
+        priceId: '',
+      });
+
+    beforeEach(() => {
+      mockSubscriptionDAO.findFirst.mockResolvedValue({
+        _id: new Types.ObjectId(),
+        planName: 'growth',
+        status: ISubscriptionStatus.ACTIVE,
+      } as any);
+      (mockSubscriptionDAO as any).activateEssentialPlan = jest.fn();
+    });
+
+    it('refuses the free plan while a linked account shares it', async () => {
+      (mockClientDAO as any).hasLinkedAccount = jest.fn().mockResolvedValue(true);
+
+      await expect(switchToFree()).rejects.toMatchObject({ statusCode: 400 });
+      expect((mockSubscriptionDAO as any).activateEssentialPlan).not.toHaveBeenCalled();
+    });
+
+    it('refuses the free plan from the linked account itself', async () => {
+      mockClientDAO.getClientByCuid.mockResolvedValue({
+        _id: new Types.ObjectId(),
+        accountAdmin: new Types.ObjectId(),
+        subscription: new Types.ObjectId(),
+      } as any);
+      (mockClientDAO as any).hasLinkedAccount = jest.fn().mockResolvedValue(false);
+
+      await expect(switchToFree()).rejects.toMatchObject({ statusCode: 400 });
+    });
+  });
+
   describe('initSubscriptionPayment - Update Flow (ACTIVE subscription)', () => {
     it('should update billing interval from monthly to annual for active subscription', async () => {
       const mockSubscription = {

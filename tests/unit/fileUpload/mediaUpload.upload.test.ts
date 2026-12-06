@@ -32,7 +32,10 @@ const uploadResultFor = (file: ExtractedMediaFile) => ({
 });
 
 const makeService = () => {
-  const uploadQueue = { addToUploadQueue: jest.fn() };
+  const uploadQueue = {
+    addToUploadQueue: jest.fn(),
+    addToScanQueue: jest.fn().mockResolvedValue({ id: 'scan-1' }),
+  };
   const s3Service = { uploadFiles: jest.fn(), deleteFiles: jest.fn().mockResolvedValue(true) };
   const emitterService = { emit: jest.fn() };
   const assetService = { deleteAssetsByS3Keys: jest.fn().mockResolvedValue(undefined) };
@@ -115,6 +118,48 @@ describe('MediaUploadService.uploadRequestFiles', () => {
       expect.any(Array),
       expect.objectContaining({ resourceName: 'expense', resourceType: 'image' })
     );
+  });
+
+  it('queues a background virus scan of the uploaded keys (the request does not wait)', async () => {
+    const { service, s3Service, uploadQueue } = makeService();
+    const file = makeTempFile('receipt.jpg', 'receipt.file');
+    const uploaded = uploadResultFor(file);
+    s3Service.uploadFiles.mockResolvedValue([uploaded]);
+
+    await service.uploadRequestFiles({ scannedFiles: [file] } as any, {
+      resourceName: 'expense',
+      resourceId: 'EXP1',
+      fieldName: 'receipt',
+      actorId: 'user-1',
+    });
+
+    // The test env runs with ENABLE_CLAMAV on
+    expect(uploadQueue.addToScanQueue).toHaveBeenCalledWith({
+      keys: [uploaded.key],
+      resourceName: 'expense',
+      resourceId: 'EXP1',
+      uploadedBy: 'user-1',
+    });
+  });
+});
+
+describe('MediaUploadService.uploadRequestFiles — scan queue problems', () => {
+  it('still returns the upload when the scan job cannot be queued', async () => {
+    const { service, s3Service, uploadQueue } = makeService();
+    const file = makeTempFile('receipt.jpg', 'receipt.file');
+    s3Service.uploadFiles.mockResolvedValue([uploadResultFor(file)]);
+    uploadQueue.addToScanQueue.mockImplementation(() => {
+      throw new Error('Redis down');
+    });
+
+    const results = await service.uploadRequestFiles({ scannedFiles: [file] } as any, {
+      resourceName: 'expense',
+      resourceId: 'EXP1',
+      fieldName: 'receipt',
+      actorId: 'user-1',
+    });
+
+    expect(results).toHaveLength(1);
   });
 });
 

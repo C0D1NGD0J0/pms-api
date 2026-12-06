@@ -16,6 +16,7 @@ import {
   basicLimiter,
   idempotency,
   requireRole,
+  scanFileNow,
   diskUpload,
   scanFile,
 } from '@shared/middlewares';
@@ -83,7 +84,8 @@ router.post(
   })
 );
 
-// Tenant's own PDF receipt (line items) for a paid charge; the service scopes it to the caller.
+// Tenant's own PDF receipt for a paid charge: a signed link when ready, otherwise queued.
+// The service scopes it to the caller.
 router.get(
   '/:cuid/:pytuid/receipt',
   basicLimiter(),
@@ -197,7 +199,7 @@ router.post(
   requirePermission(PermissionResource.PAYMENT, PermissionAction.CREATE),
   requireVerifiedClient,
   diskUpload(['receipt']),
-  scanFile,
+  scanFileNow,
   validateRequest({ params: UtilsValidations.cuid }),
   asyncWrapper((req, res) => {
     const controller = req.container.resolve<PaymentController>('paymentController');

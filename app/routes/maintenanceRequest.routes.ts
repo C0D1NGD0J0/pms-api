@@ -17,6 +17,7 @@ import {
   requireFeature,
   basicLimiter,
   idempotency,
+  scanFileNow,
   diskUpload,
   scanFile,
 } from '@shared/middlewares';
@@ -348,7 +349,7 @@ router.post(
     params: UtilsValidations.cuid.merge(MaintenanceValidations.mruidParam),
   }),
   diskUpload(['invoice']),
-  scanFile,
+  scanFileNow,
   asyncWrapper(async (req: AppRequest, res) => {
     const controller = req.container.resolve<MaintenanceController>('maintenanceController');
     return controller.scanInvoice(req, res);

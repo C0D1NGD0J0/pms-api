@@ -13,6 +13,7 @@ import {
   basicLimiter,
   idempotency,
   requireRole,
+  scanFileNow,
   diskUpload,
   scanFile,
 } from '@shared/middlewares';
@@ -198,7 +199,7 @@ router.post(
   requirePropertyPermission(PermissionAction.CREATE),
   basicLimiter(),
   diskUpload(['csv_file']),
-  scanFile,
+  scanFileNow,
   asyncWrapper((req, res) => {
     const propertyUnitController =
       req.container.resolve<PropertyUnitController>('propertyUnitController');
@@ -212,7 +213,7 @@ router.post(
   idempotency,
   basicLimiter(),
   diskUpload(['csv_file']),
-  scanFile,
+  scanFileNow,
   asyncWrapper((req, res) => {
     const propertyUnitController =
       req.container.resolve<PropertyUnitController>('propertyUnitController');

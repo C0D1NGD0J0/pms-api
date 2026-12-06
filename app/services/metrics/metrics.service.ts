@@ -7,6 +7,7 @@ import { createLogger } from '@utils/index';
 import { MetricsDAO } from '@dao/metricsDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { ExpenseDAO } from '@dao/expenseDAO';
+import { RedisService } from '@database/index';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { InspectionDAO } from '@dao/inspectionDAO';
 import { calcPercentChange } from '@utils/math.utils';
@@ -45,6 +46,7 @@ interface IConstructor {
   emitterService: EventEmitterService;
   propertyUnitDAO: PropertyUnitDAO;
   inspectionDAO: InspectionDAO;
+  redisService: RedisService;
   propertyDAO: PropertyDAO;
   metricsDAO: MetricsDAO;
   paymentDAO: PaymentDAO;
@@ -54,6 +56,27 @@ interface IConstructor {
   leaseDAO: LeaseDAO;
   userDAO: UserDAO;
 }
+
+// Dashboard stats are cached per client and deleted whenever an event changes them, so the
+// TTL is only a safety net for a change that doesn't emit an event (same as the UI's poll).
+const DASHBOARD_CACHE_KEY = (cuid: string) => `dashboard:stats:${cuid}`;
+const DASHBOARD_CACHE_TTL_SECONDS = 5 * 60;
+
+// Events that change dashboard counts but have no live update of their own
+const DASHBOARD_CACHE_CLEAR_EVENTS = [
+  EventTypes.LEASE_TERMINATED,
+  EventTypes.LEASE_EXPIRED,
+  EventTypes.LEASE_RENEWED,
+  EventTypes.UNIT_CREATED,
+  EventTypes.UNIT_BATCH_CREATED,
+  EventTypes.UNIT_ARCHIVED,
+  EventTypes.UNIT_UNARCHIVED,
+  EventTypes.INVITATION_ACCEPTED,
+  EventTypes.USER_DISCONNECTED,
+  EventTypes.USER_ARCHIVED,
+  EventTypes.PAYMENT_CANCELLED,
+  EventTypes.PAYMENT_FAILED,
+] as const;
 
 export class MetricsService implements ICronProvider {
   private readonly log: Logger;
@@ -69,6 +92,7 @@ export class MetricsService implements ICronProvider {
   private readonly expenseDAO: ExpenseDAO;
   private readonly emitterService: EventEmitterService;
   private readonly sseService: SSEService;
+  private readonly redisService: RedisService;
 
   // Stable bound handlers — prevents listener accumulation on hot reloads
   private readonly onPaymentSucceeded = this.handlePaymentSucceeded.bind(this);
@@ -87,6 +111,8 @@ export class MetricsService implements ICronProvider {
   private readonly onInspectionCancelled = this.handleInspectionCancelled.bind(this);
   private readonly onExpenseChanged = this.handleExpenseChanged.bind(this);
   private readonly onUserSignup = this.handleUserSignup.bind(this);
+  private readonly onDashboardCountChanged = (payload: { cuid?: string }) =>
+    payload?.cuid ? this.clearDashboardCache(payload.cuid) : undefined;
 
   constructor(deps: IConstructor) {
     this.log = createLogger('MetricsService');
@@ -102,6 +128,7 @@ export class MetricsService implements ICronProvider {
     this.expenseDAO = deps.expenseDAO;
     this.emitterService = deps.emitterService;
     this.sseService = deps.sseService;
+    this.redisService = deps.redisService;
   }
 
   registerEventListeners(): void {
@@ -123,6 +150,9 @@ export class MetricsService implements ICronProvider {
     this.emitterService.on(EventTypes.EXPENSE_UPDATED, this.onExpenseChanged);
     this.emitterService.on(EventTypes.EXPENSE_DELETED, this.onExpenseChanged);
     this.emitterService.on(EventTypes.USER_SIGNUP_INITIATED, this.onUserSignup);
+    for (const event of DASHBOARD_CACHE_CLEAR_EVENTS) {
+      this.emitterService.on(event, this.onDashboardCountChanged);
+    }
   }
 
   getCronJobs(): ICronJob[] {
@@ -163,6 +193,8 @@ export class MetricsService implements ICronProvider {
   }
 
   private async pushDelta(cuid: string, delta: Omit<IMetricsDelta, 'cuid'>): Promise<void> {
+    // Cleared before the live update goes out, so the refetch it triggers is never stale
+    await this.clearDashboardCache(cuid);
     try {
       await this.sseService.broadcastToClient(cuid, { cuid, ...delta }, 'metrics:update');
     } catch (err) {
@@ -294,7 +326,35 @@ export class MetricsService implements ICronProvider {
     await this.pushDelta(payload.cuid, { type: 'metrics:invalidate' });
   }
 
+  private async clearDashboardCache(cuid: string): Promise<void> {
+    try {
+      await this.redisService.client.del(DASHBOARD_CACHE_KEY(cuid));
+    } catch (err) {
+      this.log.warn({ err, cuid }, 'Could not clear cached dashboard stats');
+    }
+  }
+
+  /** Cached per client; a cache failure just falls through to the database. */
   async getDashboardStats(cuid: string): Promise<IDashboardStats> {
+    try {
+      const cached = await this.redisService.client.get(DASHBOARD_CACHE_KEY(cuid));
+      if (cached) return JSON.parse(cached) as IDashboardStats;
+    } catch (err) {
+      this.log.warn({ err, cuid }, 'Could not read cached dashboard stats');
+    }
+
+    const stats = await this.computeDashboardStats(cuid);
+    try {
+      await this.redisService.client.set(DASHBOARD_CACHE_KEY(cuid), JSON.stringify(stats), {
+        EX: DASHBOARD_CACHE_TTL_SECONDS,
+      });
+    } catch (err) {
+      this.log.warn({ err, cuid }, 'Could not cache dashboard stats');
+    }
+    return stats;
+  }
+
+  private async computeDashboardStats(cuid: string): Promise<IDashboardStats> {
     const [
       leases,
       payments,
@@ -537,5 +597,8 @@ export class MetricsService implements ICronProvider {
     this.emitterService.off(EventTypes.EXPENSE_UPDATED, this.onExpenseChanged);
     this.emitterService.off(EventTypes.EXPENSE_DELETED, this.onExpenseChanged);
     this.emitterService.off(EventTypes.USER_SIGNUP_INITIATED, this.onUserSignup);
+    for (const event of DASHBOARD_CACHE_CLEAR_EVENTS) {
+      this.emitterService.off(event, this.onDashboardCountChanged);
+    }
   }
 }

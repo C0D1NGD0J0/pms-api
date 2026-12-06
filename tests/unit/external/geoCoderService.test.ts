@@ -88,3 +88,56 @@ describe('GeoCoderService.parseLocation', () => {
     expect(mockGeocode).not.toHaveBeenCalled();
   });
 });
+
+describe('GeoCoderService geocode cache', () => {
+  const makeRedis = () => {
+    const store = new Map<string, string>();
+    return {
+      store,
+      client: {
+        get: jest.fn(async (key: string) => store.get(key) ?? null),
+        set: jest.fn(async (key: string, value: string) => {
+          store.set(key, value);
+          return 'OK';
+        }),
+      },
+    };
+  };
+
+  beforeEach(() => mockGeocode.mockReset());
+
+  it('looks an address up once, however it is typed', async () => {
+    mockGeocode.mockResolvedValue([googleEntry]);
+    const service = new GeoCoderService(makeRedis() as any);
+
+    const first = await service.parseLocation('88 Kensington Avenue, Toronto');
+    const second = await service.parseLocation('  88 kensington   avenue, TORONTO ');
+
+    expect(mockGeocode).toHaveBeenCalledTimes(1);
+    expect(second.data).toEqual(first.data);
+  });
+
+  it('does not cache addresses that were not found', async () => {
+    mockGeocode.mockResolvedValue([]);
+    const redis = makeRedis();
+    const service = new GeoCoderService(redis as any);
+
+    await service.parseLocation('99999 Nowhere Lane, Atlantis');
+
+    expect(redis.store.size).toBe(0);
+  });
+
+  it('still geocodes when the cache is down', async () => {
+    mockGeocode.mockResolvedValue([googleEntry]);
+    const service = new GeoCoderService({
+      client: {
+        get: jest.fn().mockRejectedValue(new Error('redis down')),
+        set: jest.fn().mockRejectedValue(new Error('redis down')),
+      },
+    } as any);
+
+    const result = await service.parseLocation('88 Kensington Avenue, Toronto');
+
+    expect(result.success).toBe(true);
+  });
+});

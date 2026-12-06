@@ -91,6 +91,47 @@ describe('Vendor team-member links use the vendor vuid', () => {
     });
   });
 
+  describe('VendorService.updateVendorInfo geocoding', () => {
+    const location = { type: 'Point', coordinates: [-79.4, 43.65] };
+    const vendorDAO = { getVendorById: jest.fn(), updateVendor: jest.fn() };
+    const geoCoderService = { parseLocation: jest.fn() };
+    const service = new VendorService({ vendorDAO, geoCoderService } as any);
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      vendorDAO.getVendorById.mockResolvedValue({
+        address: { fullAddress: '88 Kensington Ave, Toronto', computedLocation: location },
+      });
+      vendorDAO.updateVendor.mockResolvedValue({ vuid });
+    });
+
+    it('skips the paid lookup when the same address is re-sent, keeping its coordinates', async () => {
+      await service.updateVendorInfo(vuid, {
+        address: { fullAddress: ' 88 kensington ave, TORONTO ' },
+      } as any);
+
+      expect(geoCoderService.parseLocation).not.toHaveBeenCalled();
+      expect(vendorDAO.updateVendor).toHaveBeenCalledWith(
+        vuid,
+        { address: expect.objectContaining({ computedLocation: location }) },
+        undefined
+      );
+    });
+
+    it('looks the address up when the vendor moves', async () => {
+      geoCoderService.parseLocation.mockResolvedValue({
+        success: true,
+        data: { city: 'Ottawa', coordinates: [-75.7, 45.4] },
+      });
+
+      await service.updateVendorInfo(vuid, {
+        address: { fullAddress: '1 Wellington St, Ottawa' },
+      } as any);
+
+      expect(geoCoderService.parseLocation).toHaveBeenCalledWith('1 Wellington St, Ottawa');
+    });
+  });
+
   describe('UserDAO.getLinkedVendorUsers', () => {
     const dao = Object.create(UserDAO.prototype) as { list: jest.Mock; logger: any } & UserDAO;
 

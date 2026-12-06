@@ -390,11 +390,6 @@ export class LeasePdfService {
   registerEventListeners(): void {
     this.emitterService.on(EventTypes.UPLOAD_COMPLETED, this.handleUploadCompleted.bind(this));
     this.emitterService.on(EventTypes.UPLOAD_FAILED, this.handleUploadFailed.bind(this));
-
-    this.emitterService.on(
-      EventTypes.PDF_GENERATION_REQUESTED,
-      this.handlePdfGenerationRequest.bind(this)
-    );
     this.emitterService.on(
       EventTypes.PDF_GENERATED,
       this.handlePdfGeneratedForESignature.bind(this)
@@ -402,14 +397,12 @@ export class LeasePdfService {
   }
 
   /**
-   * Handle PDF generation request event
+   * Render a lease PDF for a pdf queue job (called by PdfWorker, which waits for it).
+   * Throws on failure so the job is marked failed.
    */
-  private handlePdfGenerationRequest = async (
-    payload: PdfGenerationRequestedPayload
-  ): Promise<void> => {
+  generatePdfForJob = async (payload: PdfGenerationRequestedPayload): Promise<void> => {
     try {
       const { jobId, resource, templateType, cuid, senderInfo } = payload;
-      if (resource.resourceName !== 'lease') return; // invoice PDFs are handled by InvoiceService
 
       this.log.info('Handling PDF generation request', { jobId, resourceId: resource.resourceId });
 
@@ -438,18 +431,7 @@ export class LeasePdfService {
         // Clean up stored senderInfo
         this.pendingSenderInfo.delete(resource.resourceId);
       } else if (!result.success) {
-        this.emitterService.emit(EventTypes.PDF_GENERATION_FAILED, {
-          jobId,
-          resourceId: resource.resourceId,
-          error: result.error || 'PDF generation failed',
-        });
-        // Clean up stored senderInfo
-        this.pendingSenderInfo.delete(resource.resourceId);
-        await this.notifyLeasePdfGenerationFailed(
-          cuid,
-          resource.resourceId,
-          result.error || 'PDF generation failed'
-        );
+        throw new Error(result.error || 'PDF generation failed');
       } else {
         // PDF is being uploaded, wait for UPLOAD_COMPLETED event
         this.log.info('PDF upload in progress, waiting for UPLOAD_COMPLETED event', {
@@ -474,6 +456,7 @@ export class LeasePdfService {
         payload.resource.resourceId,
         error instanceof Error ? error.message : 'Unknown error'
       );
+      throw error;
     }
   };
 

@@ -189,6 +189,12 @@ export class PdfGeneratorService {
 
     // Schedule cleanup after idle timeout
     this.cleanupTimer = setTimeout(async () => {
+      // A long render (e.g. a report with many photos) can outlast the timeout — never close
+      // the browser under it; check again later instead
+      if (this.activePagesCount > 0) {
+        this.resetCleanupTimer();
+        return;
+      }
       if (this.browser && this.lastUsed) {
         const idleTime = Date.now() - this.lastUsed.getTime();
         if (idleTime >= this.BROWSER_IDLE_TIMEOUT) {

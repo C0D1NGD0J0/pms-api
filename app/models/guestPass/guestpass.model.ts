@@ -164,6 +164,8 @@ const GuestPassSchema = new Schema<IGuestPassDocument>(
 GuestPassSchema.index({ cuid: 1, propertyId: 1, createdAt: -1 });
 GuestPassSchema.index({ cuid: 1, status: 1, validUntil: 1 });
 GuestPassSchema.index({ code: 1, cuid: 1, status: 1 });
+// The expire-stale-passes cron filters on status + validUntil across all clients
+GuestPassSchema.index({ status: 1, validUntil: 1 });
 
 GuestPassSchema.virtual('isExpired').get(function (this: IGuestPassDocument) {
   return this.validUntil ? dayjs().isAfter(dayjs(this.validUntil)) : false;

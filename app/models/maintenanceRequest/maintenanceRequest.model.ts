@@ -213,6 +213,8 @@ const MaintenanceRequestSchema = new Schema<IMaintenanceRequestDocument>(
 );
 
 MaintenanceRequestSchema.index({ cuid: 1, status: 1 });
+// list() sorts by newest first by default
+MaintenanceRequestSchema.index({ cuid: 1, createdAt: -1 });
 MaintenanceRequestSchema.index({ cuid: 1, propertyId: 1 });
 MaintenanceRequestSchema.index({ cuid: 1, assignedBy: 1 });
 MaintenanceRequestSchema.index({ cuid: 1, createdBy: 1 });

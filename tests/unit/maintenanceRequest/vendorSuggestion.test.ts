@@ -49,7 +49,7 @@ const createService = (mocks: {
     propertyDAO: { findFirst: jest.fn(), ...mocks.propertyDAO } as any,
     aiService: { categorizeMaintenanceRequest: jest.fn(), selectBestVendor: jest.fn() } as any,
     serviceAreaService: {
-      isLocationInVendorServiceArea: jest.fn(),
+      getVendorDistancesKm: jest.fn().mockReturnValue(Promise.resolve(new Map<string, number>())),
       ...mocks.serviceAreaService,
     } as jest.Mocked<ServiceAreaService>,
     subscriptionDAO: {} as any,
@@ -310,7 +310,7 @@ describe('VendorSuggestionService.suggestVendor', () => {
         vendorDAO: {
           getAllClientVendors: jest.fn().mockReturnValue(Promise.resolve([vendor])),
         },
-        serviceAreaService: { isLocationInVendorServiceArea: mockIsInRange },
+        serviceAreaService: { getVendorDistancesKm: mockIsInRange },
       });
 
       await service.suggestVendor('CUID1', MaintenanceCategory.PLUMBING);
@@ -336,7 +336,7 @@ describe('VendorSuggestionService.suggestVendor', () => {
               Promise.resolve({ computedLocation: { coordinates: [-123.1, 49.25] } })
             ),
         },
-        serviceAreaService: { isLocationInVendorServiceArea: mockIsInRange },
+        serviceAreaService: { getVendorDistancesKm: mockIsInRange },
       });
 
       const result = await service.suggestVendor(
@@ -371,9 +371,9 @@ describe('VendorSuggestionService.suggestVendor', () => {
             ),
         },
         serviceAreaService: {
-          isLocationInVendorServiceArea: jest
+          getVendorDistancesKm: jest
             .fn()
-            .mockReturnValue(Promise.resolve({ isInRange: false })),
+            .mockReturnValue(Promise.resolve(new Map([[vendor._id.toString(), 30]]))),
         },
       });
 
@@ -407,9 +407,9 @@ describe('VendorSuggestionService.suggestVendor', () => {
             ),
         },
         serviceAreaService: {
-          isLocationInVendorServiceArea: jest
+          getVendorDistancesKm: jest
             .fn()
-            .mockReturnValue(Promise.resolve({ isInRange: true, distance: 5 })),
+            .mockReturnValue(Promise.resolve(new Map([[vendor._id.toString(), 5]]))),
         },
       });
 
@@ -448,9 +448,14 @@ describe('VendorSuggestionService.suggestVendor', () => {
             ),
         },
         serviceAreaService: {
-          isLocationInVendorServiceArea: jest
-            .fn()
-            .mockReturnValue(Promise.resolve({ isInRange: false })),
+          getVendorDistancesKm: jest.fn().mockReturnValue(
+            Promise.resolve(
+              new Map([
+                [vendor1._id.toString(), 30],
+                [vendor2._id.toString(), 40],
+              ])
+            )
+          ),
         },
       });
 
@@ -493,10 +498,14 @@ describe('VendorSuggestionService.suggestVendor', () => {
         [closerVendor._id.toString(), 4.0],
       ]);
 
-      const isLocationInVendorServiceArea = jest.fn().mockImplementation((vendorId: any) => {
-        const isCloser = vendorId === closerVendor._id.toString();
-        return Promise.resolve({ isInRange: true, distance: isCloser ? 2 : 20 });
-      });
+      const getVendorDistancesKm = jest.fn().mockReturnValue(
+        Promise.resolve(
+          new Map([
+            [fartherVendor._id.toString(), 20],
+            [closerVendor._id.toString(), 2],
+          ])
+        )
+      );
 
       const service = createService({
         vendorDAO: {
@@ -515,7 +524,7 @@ describe('VendorSuggestionService.suggestVendor', () => {
               Promise.resolve({ computedLocation: { coordinates: [-123.1, 49.2] } })
             ),
         },
-        serviceAreaService: { isLocationInVendorServiceArea },
+        serviceAreaService: { getVendorDistancesKm },
       });
 
       const result = await service.suggestVendor(

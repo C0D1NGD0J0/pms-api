@@ -1,6 +1,7 @@
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
+import { envVariables } from '@shared/config';
 import { EventTypes } from '@interfaces/events.interface';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { ExtractedMediaFile, ResourceContext } from '@interfaces/utils.interface';
@@ -55,6 +56,15 @@ const resource = {
   fieldName: 'images',
   actorId: 'user-1',
 };
+
+// Set here, not read from .env: CI runs without ENABLE_CLAMAV, local .env files often have it on
+const originalClamavEnabled = envVariables.CLAMAV.ENABLED;
+beforeEach(() => {
+  envVariables.CLAMAV.ENABLED = true;
+});
+afterAll(() => {
+  envVariables.CLAMAV.ENABLED = originalClamavEnabled;
+});
 
 describe('MediaUploadService.uploadFilesToS3', () => {
   it('uploads the files and removes the temp files', async () => {
@@ -133,13 +143,28 @@ describe('MediaUploadService.uploadRequestFiles', () => {
       actorId: 'user-1',
     });
 
-    // The test env runs with ENABLE_CLAMAV on
     expect(uploadQueue.addToScanQueue).toHaveBeenCalledWith({
       keys: [uploaded.key],
       resourceName: 'expense',
       resourceId: 'EXP1',
       uploadedBy: 'user-1',
     });
+  });
+
+  it('queues no virus scan when ClamAV is off', async () => {
+    envVariables.CLAMAV.ENABLED = false;
+    const { service, s3Service, uploadQueue } = makeService();
+    const file = makeTempFile('receipt.jpg', 'receipt.file');
+    s3Service.uploadFiles.mockResolvedValue([uploadResultFor(file)]);
+
+    await service.uploadRequestFiles({ scannedFiles: [file] } as any, {
+      resourceName: 'expense',
+      resourceId: 'EXP1',
+      fieldName: 'receipt',
+      actorId: 'user-1',
+    });
+
+    expect(uploadQueue.addToScanQueue).not.toHaveBeenCalled();
   });
 });
 

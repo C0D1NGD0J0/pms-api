@@ -11,6 +11,7 @@ import {
   UnauthorizedError,
   BadRequestError,
   ForbiddenError,
+  ConflictError,
 } from '@shared/customErrors';
 import {
   IPaystackChargeAuthorizationInput,
@@ -123,6 +124,20 @@ export class PaystackService {
     );
   }
 
+  /** One page of subaccounts. Paystack has no filter by description or metadata. */
+  async listSubaccounts(
+    page: number,
+    perPage = 100
+  ): Promise<{ items: IPaystackSubaccount[]; hasMore: boolean }> {
+    const query = new URLSearchParams({ page: String(page), perPage: String(perPage) });
+    const result = await this.requestWithMeta<IPaystackSubaccount[]>(
+      'GET',
+      `/subaccount?${query.toString()}`
+    );
+    const pageCount = result.meta?.pageCount ?? page;
+    return { items: result.data ?? [], hasMore: page < pageCount };
+  }
+
   async fetchSubaccount(subaccountCode: string): Promise<IPaystackSubaccount> {
     return this.request<IPaystackSubaccount>(
       'GET',
@@ -151,10 +166,30 @@ export class PaystackService {
     return this.request<IPaystackTransaction>('POST', '/transaction/charge_authorization', input);
   }
 
+  /** Stops a saved card's authorization code from being charged again. */
+  async deactivateAuthorization(authorizationCode: string): Promise<void> {
+    await this.request<unknown>('POST', '/customer/authorization/deactivate', {
+      authorization_code: authorizationCode,
+    });
+  }
+
   // ── Refunds ────────────────────────────────────────────────────────────────
 
+  /**
+   * With a `reference`, a retried refund is safe: Paystack answers a reused reference with 409,
+   * and the refund already made under it is returned instead of refunding the tenant twice.
+   */
   async createRefund(input: IPaystackCreateRefundInput): Promise<IPaystackRefund> {
-    return this.request<IPaystackRefund>('POST', '/refund', input);
+    try {
+      return await this.request<IPaystackRefund>('POST', '/refund', input);
+    } catch (error) {
+      if (!(error instanceof ConflictError) || !input.reference) throw error;
+      const query = new URLSearchParams({ reference: input.reference });
+      const [existing] = await this.request<IPaystackRefund[]>('GET', `/refund?${query}`);
+      if (!existing) throw error;
+      this.log.info({ reference: input.reference }, 'Refund already made under this reference');
+      return existing;
+    }
   }
 
   // ── Transfers (vendor payouts) ─────────────────────────────────────────────
@@ -288,6 +323,10 @@ export class PaystackService {
         throw new ServiceUnavailableError({
           message: t('payment.errors.serviceUnavailable'),
         });
+      }
+      // Something with this reference already exists (e.g. a retried refund); the caller decides
+      if (response.status === 409) {
+        throw new ConflictError({ message: t('payment.errors.requestRejected') });
       }
       // Our secret key was refused: a configuration problem, never the user's fault
       if (response.status === 401 || response.status === 403) {

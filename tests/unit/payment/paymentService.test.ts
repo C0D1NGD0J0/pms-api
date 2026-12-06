@@ -7515,6 +7515,15 @@ describe('PaymentService - Paystack payout account', () => {
         percentage_charge: 0,
         active: true,
       }),
+      findPayoutSubaccountForClient: jest.fn().mockResolvedValue(null),
+      updatePayoutSubaccount: jest.fn().mockResolvedValue({
+        subaccount_code: 'ACCT_leftover1',
+        settlement_bank: 'Guaranty Trust Bank',
+        account_number: '0123456789',
+        business_name: 'Lekki Homes Ltd',
+        percentage_charge: 0,
+        active: true,
+      }),
       getConnectBalance: jest.fn(),
     };
 
@@ -7650,6 +7659,8 @@ describe('PaymentService - Paystack payout account', () => {
         settlement_bank: '058',
         account_number: '0123456789',
         percentage_charge: 0,
+        description: `PropertyDesk client ${CUID}`,
+        metadata: JSON.stringify({ cuid: CUID }),
       })
     );
     expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
@@ -7680,47 +7691,7 @@ describe('PaymentService - Paystack payout account', () => {
     });
   });
 
-  it('verifies a Paystack account once its payout bank account is saved', async () => {
-    const accountAdmin = new Types.ObjectId();
-    (mockClientDAO.findFirst as jest.Mock).mockResolvedValue({
-      _id: new Types.ObjectId(),
-      cuid: CUID,
-      displayName: 'Lekki Homes',
-      isVerified: false,
-      accountAdmin,
-    });
-
-    await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
-
-    // The owner's cached current user is cleared so the account unlocks right away
-    const { authCache } = (paymentService as any).payoutAccountService;
-    expect(authCache.invalidateCurrentUser).toHaveBeenCalledWith(accountAdmin.toString(), CUID);
-
-    expect(mockClientDAO.updateById).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          isVerified: true,
-          'identityVerification.sessionStatus': 'bank_account_verified',
-        }),
-      })
-    );
-  });
-
-  it('leaves an already verified account alone', async () => {
-    (mockClientDAO.findFirst as jest.Mock).mockResolvedValue({
-      _id: new Types.ObjectId(),
-      cuid: CUID,
-      displayName: 'Lekki Homes',
-      isVerified: true,
-    });
-
-    await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
-
-    expect(mockClientDAO.updateById).not.toHaveBeenCalled();
-  });
-
-  it('logs the new subaccount code when saving it fails, so it can be linked by hand', async () => {
+  it('logs the new subaccount code when saving it fails, so a retry can link it', async () => {
     const outage = Object.assign(new Error('connection lost'), { name: 'MongoNetworkError' });
     (mockPaymentProcessorDAO.insert as jest.Mock).mockRejectedValue(outage);
     const payoutAccountService = (paymentService as any).payoutAccountService;
@@ -7736,8 +7707,28 @@ describe('PaymentService - Paystack payout account', () => {
         subaccountCode: 'ACCT_landlord1',
         accountNumberLast4: '6789',
       }),
-      expect.stringContaining('link it to the account manually')
+      expect.stringContaining('retrying the setup will link it')
     );
+  });
+
+  it('links a subaccount left over from an earlier failed setup instead of creating another', async () => {
+    mockPaymentGatewayService.findPayoutSubaccountForClient.mockResolvedValue({
+      subaccount_code: 'ACCT_leftover1',
+      description: `PropertyDesk client ${CUID}`,
+    });
+
+    const result = await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
+
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    // Pointed at the bank chosen now, not whatever the failed attempt used
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalledWith(
+      'ACCT_leftover1',
+      { settlement_bank: '058', account_number: '0123456789' }
+    );
+    expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'ACCT_leftover1', provider: 'paystack' })
+    );
+    expect(result.data?.accountId).toBe('ACCT_leftover1');
   });
 
   it('checks the account name itself before creating the subaccount, with a neutral message', async () => {

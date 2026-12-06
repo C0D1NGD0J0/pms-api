@@ -521,6 +521,29 @@ export class PaystackPaymentService {
     const data = event.data as Record<string, any>;
 
     switch (event.event) {
+      case 'refund.processing':
+      case 'refund.pending':
+        this.log.info(
+          { event: event.event, reference: refundTransactionReference(data) },
+          'Card refund in progress'
+        );
+        return;
+
+      // The refund was recorded when it was made; this confirms the money reached the tenant.
+      // Earlier failures are left alone: the event doesn't say which refund it is.
+      case 'refund.processed': {
+        // Keyed by the original payment: with several partial refunds this means "a refund
+        // reached the tenant" — Paystack's event doesn't say which one
+        const reference = refundTransactionReference(data);
+        if (!reference) return;
+        const payment = await this.paymentDAO.update(
+          { gatewayPaymentId: reference },
+          { $set: { 'refund.processedAt': dayjs().toDate() } }
+        );
+        this.log.info({ reference, recorded: !!payment }, 'Card refund processed');
+        return;
+      }
+
       case 'charge.success': {
         const reference = typeof data?.reference === 'string' ? data.reference : '';
         // Transactions this app didn't start (e.g. made in the Paystack dashboard) are ignored
@@ -529,10 +552,9 @@ export class PaystackPaymentService {
         this.log.info({ reference, outcome }, 'Card payment webhook handled');
         return;
       }
-
       case 'refund.failed': {
-        const reference = data?.transaction_reference ?? data?.transaction?.reference;
-        if (typeof reference !== 'string') return;
+        const reference = refundTransactionReference(data);
+        if (!reference) return;
         const payment = await this.paymentDAO.update(
           { gatewayPaymentId: reference },
           {
@@ -543,7 +565,7 @@ export class PaystackPaymentService {
           }
         );
         this.log.error({ reference }, 'Card refund failed — needs follow-up');
-        if (payment) this.notifyRefundFailed(payment, data?.amount);
+        if (payment) this.notifyRefundFailed(payment, parseKobo(data?.amount));
         return;
       }
 
@@ -708,6 +730,8 @@ export class PaystackPaymentService {
         chargeId: String(transaction.id),
         amountInCents: transaction.amount,
         note: 'Duplicate payment for a charge that was already settled',
+        // Webhook retries and the reconcile can reach this again for the same transaction
+        idempotencyKey: `duplicate-refund:${transaction.reference}`,
       }
     );
     // An outage is thrown instead, so the webhook is retried and the refund tried again
@@ -777,4 +801,16 @@ export class PaystackPaymentService {
       this.log.warn({ error, reference: transaction.reference }, 'Could not save the card');
     }
   }
+}
+
+/** Refund webhooks name the original payment only by its transaction reference. */
+function refundTransactionReference(data: Record<string, any>): string | undefined {
+  const reference = data?.transaction_reference ?? data?.transaction?.reference;
+  return typeof reference === 'string' ? reference : undefined;
+}
+
+/** Paystack sends some webhook amounts as numbers and some as strings. */
+function parseKobo(amount: unknown): number | undefined {
+  const value = typeof amount === 'string' ? Number(amount) : amount;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }

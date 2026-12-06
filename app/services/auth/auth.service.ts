@@ -1595,6 +1595,9 @@ export class AuthService {
         message: t('common.errors.operationFailedContact', { action: 'process payment' }),
       });
     }
+    if (processor.provider === 'paystack') {
+      return this.removePaystackSavedCard(cuid, currentuser, processor.accountId);
+    }
 
     const tenantProfile = await this.profileDAO.findFirst({
       user: new Types.ObjectId(currentuser.sub),
@@ -1629,6 +1632,40 @@ export class AuthService {
       'Tenant payment method removed'
     );
 
+    return { success: true, data: null };
+  }
+
+  /**
+   * Removes a Paystack tenant's saved card, which stops automatic payments until they pay by card
+   * again (that card is then saved). The card is removed here even if Paystack can't be reached:
+   * the app never charges a card it no longer has, and deactivating it at Paystack is cleanup.
+   */
+  private async removePaystackSavedCard(
+    cuid: string,
+    currentuser: ICurrentUser,
+    subaccountCode: string
+  ): Promise<{ success: boolean; data: null }> {
+    const tenantProfile = await this.profileDAO.findFirst(
+      { user: new Types.ObjectId(currentuser.sub) },
+      { select: '+tenantInfo.paystackCards' } as any
+    );
+    const card = readPaystackSavedCard(tenantProfile?.tenantInfo?.paystackCards, subaccountCode);
+    if (!card) {
+      throw new NotFoundError({ message: t('auth.errors.noPaymentMethodOnFile') });
+    }
+
+    await this.paymentGatewayService.deactivateSavedCard(card.authorizationCode).catch((error) => {
+      this.log.warn({ error, cuid }, 'Could not deactivate the card at Paystack; removed locally');
+    });
+    await this.profileDAO.update(
+      { user: new Types.ObjectId(currentuser.sub) },
+      { $unset: { [`tenantInfo.paystackCards.${subaccountCode}`]: '' } }
+    );
+    await this.userCache.invalidateUserDetail(cuid, currentuser.uid).catch((err) => {
+      this.log.warn({ err, cuid }, 'Cache invalidation failed after saved card removal');
+    });
+
+    this.log.info({ tenantId: currentuser.sub, cuid, last4: card.last4 }, 'Saved card removed');
     return { success: true, data: null };
   }
 

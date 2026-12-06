@@ -805,3 +805,71 @@ describe('AuthService — Paystack accounts', () => {
     });
   });
 });
+
+describe('AuthService.removePaymentMethod — Paystack saved card', () => {
+  const PAYSTACK_PROCESSOR = { accountId: 'ACCT_landlord1', provider: 'paystack' };
+  const savedCardProfile = () => ({
+    tenantInfo: {
+      paystackCards: new Map([
+        ['ACCT_landlord1', { authorizationCode: 'AUTH_8dfhjjdt', brand: 'visa', last4: '4081' }],
+      ]),
+    },
+  });
+
+  const makeRemoval = (
+    profile: Record<string, unknown> | null,
+    deactivateSavedCard = jest.fn().mockResolvedValue(undefined)
+  ) => {
+    const profileDAO = {
+      findFirst: jest.fn().mockResolvedValue(profile),
+      update: jest.fn().mockResolvedValue({}),
+    };
+    const service = makeService({
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
+      paymentGatewayService: { deactivateSavedCard },
+      profileDAO,
+    });
+    return { service, profileDAO, deactivateSavedCard };
+  };
+
+  it('deactivates the card at Paystack and removes it from the profile', async () => {
+    const { service, profileDAO, deactivateSavedCard } = makeRemoval(savedCardProfile());
+
+    await expect(service.removePaymentMethod(CUID, makeTenantUser())).resolves.toEqual({
+      success: true,
+      data: null,
+    });
+
+    expect(profileDAO.findFirst).toHaveBeenCalledWith(
+      { user: new Types.ObjectId(TENANT_SUB) },
+      { select: '+tenantInfo.paystackCards' }
+    );
+    expect(deactivateSavedCard).toHaveBeenCalledWith('AUTH_8dfhjjdt');
+    expect(profileDAO.update).toHaveBeenCalledWith(
+      { user: new Types.ObjectId(TENANT_SUB) },
+      { $unset: { 'tenantInfo.paystackCards.ACCT_landlord1': '' } }
+    );
+  });
+
+  it('still removes the card when Paystack cannot be reached', async () => {
+    const { service, profileDAO } = makeRemoval(
+      savedCardProfile(),
+      jest.fn().mockRejectedValue(new Error('Paystack down'))
+    );
+
+    await expect(service.removePaymentMethod(CUID, makeTenantUser())).resolves.toMatchObject({
+      success: true,
+    });
+    expect(profileDAO.update).toHaveBeenCalled();
+  });
+
+  it('reports no card on file when the tenant has none saved', async () => {
+    const { service, profileDAO, deactivateSavedCard } = makeRemoval({ tenantInfo: {} });
+
+    await expect(service.removePaymentMethod(CUID, makeTenantUser())).rejects.toThrow(
+      NotFoundError
+    );
+    expect(deactivateSavedCard).not.toHaveBeenCalled();
+    expect(profileDAO.update).not.toHaveBeenCalled();
+  });
+});

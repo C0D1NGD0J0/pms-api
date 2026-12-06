@@ -252,7 +252,7 @@ export class VendorCache extends BaseCache {
 
       // Pattern to match all filtered vendor lists for this client
       const pattern = `${this.KEY_PREFIXES.FILTERED_VENDORS}${cuid}:*`;
-      const keys = await this.client.keys(pattern);
+      const keys = await this.scanKeys(pattern);
 
       if (keys.length > 0) {
         await this.deleteItems(keys);
@@ -325,7 +325,7 @@ export class VendorCache extends BaseCache {
 
       let totalDeleted = 0;
       for (const pattern of patterns) {
-        const keys = await this.client.keys(pattern);
+        const keys = await this.scanKeys(pattern);
         if (keys.length > 0) {
           await this.deleteItems(keys);
           totalDeleted += keys.length;

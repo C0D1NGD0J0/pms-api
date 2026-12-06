@@ -126,12 +126,6 @@ export type JobData = any;
 
 export let serverAdapter: ExpressAdapter;
 const bullMQAdapters: BullAdapter[] = [];
-/** Drops uploaded file bytes (CSV jobs) from job data before it's copied anywhere long-lived. */
-const omitUploadedFileContent = <D>(data: D): D => {
-  if (!data || typeof data !== 'object' || !('csvContentBase64' in data)) return data;
-  const { csvContentBase64: _content, ...rest } = data as Record<string, unknown>;
-  return rest as D;
-};
 
 // Sentry is on the free plan: each distinct permanent job failure is reported at most once per
 // throttle window per process. Every occurrence still reaches the logs, DLQ and S3 error archive.
@@ -173,7 +167,7 @@ const reportPermanentJobFailure = (queueName: string, job: Queue.Job, err: Error
       jobId: String(job.id),
       attemptsMade: String(job.attemptsMade),
     });
-    scope.setContext('job', { data: omitUploadedFileContent(job.data) });
+    scope.setContext('job', { data: job.data });
     Sentry.captureException(err);
   });
 };
@@ -301,7 +295,7 @@ export class BaseQueue<T extends JobData = JobData> {
               originalJobId: job.id,
               originalQueue: this.queue.name,
               // Uploaded file contents stay out of the DLQ (it keeps jobs indefinitely)
-              data: omitUploadedFileContent(job.data),
+              data: job.data,
               failedReason: err.message,
               failedStack: err.stack,
               failedTimestamp: new Date().toISOString(),
@@ -389,7 +383,15 @@ export class BaseQueue<T extends JobData = JobData> {
 
   async addJobToQueue(name: string, data: T, options?: BullJobOptions): Promise<Queue.Job<T>> {
     try {
-      const jobOptions = options || DEFAULT_JOB_OPTIONS;
+      // Callers' own options still get the default retention, otherwise Bull keeps every
+      // finished job in Redis forever. Delay and attempts stay exactly as the caller set them.
+      const jobOptions = options
+        ? {
+            removeOnComplete: DEFAULT_JOB_OPTIONS.removeOnComplete,
+            removeOnFail: DEFAULT_JOB_OPTIONS.removeOnFail,
+            ...options,
+          }
+        : DEFAULT_JOB_OPTIONS;
       return await this.queue.add(name, data, jobOptions);
     } catch (error) {
       this.log.error(

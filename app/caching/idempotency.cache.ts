@@ -8,9 +8,12 @@ const WEBHOOK_PROCESSING_LOCK_TTL = 60 * 30; // 30 min — enough for one webhoo
 // Elsewhere: 24 h, so a resent test event can be processed again the next day.
 const WEBHOOK_PROCESSED_TTL =
   process.env.NODE_ENV === 'production' ? 60 * 60 * 24 * 3 : 60 * 60 * 24;
-// In production: 24 h keeps the window wide enough to catch all client retries.
+// In production: 1 h. The UI resets its key after a success, so a replay only happens when a
+// response was lost and the user resubmits — that happens within minutes, not a day later.
 // In development: 5 min so developers can re-test the same form action without manually clearing Redis.
-const ROUTE_TTL = process.env.NODE_ENV === 'production' ? 60 * 60 * 24 : 60 * 5;
+const ROUTE_TTL = process.env.NODE_ENV === 'production' ? 60 * 60 : 60 * 5;
+// Larger responses are replayed as just { success, message } so one big list can't bloat Redis
+const MAX_STORED_BODY_BYTES = 16 * 1024;
 const ROUTE_PROCESSING_LOCK_TTL = 30; // 30 seconds — enough for one request; expires if handler crashes
 
 export class IdempotencyCache extends BaseCache {
@@ -112,8 +115,15 @@ return redis.call('GET', KEYS[1])`,
     statusCode: number,
     body: unknown
   ): Promise<void> {
-    const key = this.routeKey(method, routePath, userId, cuid, idempotencyKey);
-    await this.setItem(key, this.serialize({ statusCode, body }), ROUTE_TTL);
+    await this.cacheRouteResponse(
+      method,
+      routePath,
+      userId,
+      cuid,
+      idempotencyKey,
+      statusCode,
+      body
+    );
   }
 
   /** Release a route claim so a retry can reclaim it (e.g. on handler error). */
@@ -162,9 +172,14 @@ return redis.call('GET', KEYS[1])`,
     statusCode: number,
     body: unknown
   ): Promise<void> {
+    let stored = this.serialize({ statusCode, body });
+    if (Buffer.byteLength(stored) > MAX_STORED_BODY_BYTES) {
+      const { success, message } = (body ?? {}) as { success?: boolean; message?: string };
+      stored = this.serialize({ statusCode, body: { success, message } });
+    }
     await this.setItem(
       this.routeKey(method, routePath, userId, cuid, idempotencyKey),
-      this.serialize({ statusCode, body }),
+      stored,
       ROUTE_TTL
     );
   }

@@ -42,8 +42,6 @@ export class PropertyQueue extends BaseQueue {
         // Every row is geocoded, so allow more than the 60s default; the user can just re-run it
         attempts: 1,
         timeout: 5 * 60 * 1000,
-        removeOnComplete: 100,
-        removeOnFail: 500,
         delay: 5000,
       }
     );
@@ -56,8 +54,6 @@ export class PropertyQueue extends BaseQueue {
       // first run — so one attempt with room to geocode and insert a large file.
       attempts: 1,
       timeout: 15 * 60 * 1000,
-      removeOnComplete: 100,
-      removeOnFail: 500,
       delay: 5000,
     });
     return jobId;

@@ -308,7 +308,7 @@ export class UserCache extends BaseCache {
 
       // Pattern to match all filtered user lists for this client
       const pattern = `${this.KEY_PREFIXES.FILTERED_USERS}${cuid}:*`;
-      const keys = await this.client.keys(pattern);
+      const keys = await this.scanKeys(pattern);
 
       if (keys.length > 0) {
         await this.deleteItems(keys);

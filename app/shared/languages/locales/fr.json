@@ -375,7 +375,8 @@
       "fileNotFound": "Fichier {{filename}} introuvable",
       "fileTypeNotSupported": "Type de fichier non pris en charge. Types autorisés: {{allowedTypes}}",
       "invalidFileTypeForField": "Pour le champ \"{{fieldname}}\", seuls ces types de fichiers sont autorisés: {{fileTypes}}",
-      "fileSizeExceeded": "{{filename}} dépasse la taille maximale autorisée de {{maxSize}}MB pour le champ \"{{fieldname}}\""
+      "fileSizeExceeded": "{{filename}} dépasse la taille maximale autorisée de {{maxSize}}MB pour le champ \"{{fieldname}}\"",
+      "scanUnavailable": "L'analyse des fichiers est temporairement indisponible. Veuillez réessayer dans quelques minutes."
     }
   },
   "csv": {
@@ -660,7 +661,9 @@
       "proofReceiptRequired": "Veuillez joindre votre reçu.",
       "amountMustMatchCharge": "Le montant doit correspondre au montant total dû. Les paiements partiels ne sont pas acceptés.",
       "noReviewNeeded": "Ce paiement n'attend pas d'examen.",
-      "onlyProofCanBeRejected": "Seule une preuve de paiement d'un locataire peut être refusée."
+      "onlyProofCanBeRejected": "Seule une preuve de paiement d'un locataire peut être refusée.",
+      "notFound": "Paiement introuvable",
+      "receiptNotPaid": "Un reçu est disponible uniquement une fois le paiement effectué"
     },
     "success": {
       "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes.",
@@ -1153,6 +1156,16 @@
         "default": "le locataire est introuvable"
       },
       "unknownError": "erreur inconnue"
+    },
+    "inspection": {
+      "reportReady": {
+        "title": "Rapport d'inspection prêt",
+        "message": "Le rapport d'inspection pour {{propertyName}} est prêt à être téléchargé."
+      },
+      "reportFailed": {
+        "title": "Échec du rapport d'inspection",
+        "message": "Nous n'avons pas pu créer le rapport d'inspection pour {{propertyName}}. Veuillez réessayer."
+      }
     }
   },
   "report": {

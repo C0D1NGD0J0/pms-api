@@ -37,11 +37,14 @@ describe('LeasePdfService - PDF generation failure', () => {
       .spyOn(service, 'generateLeasePDF')
       .mockReturnValue(Promise.resolve({ success: false, error: "Template type 'x' not found" }));
 
-    await (service as any).handlePdfGenerationRequest({
-      jobId: 'job-1',
-      cuid: testCuid,
-      resource: { resourceId: leaseId.toString(), resourceName: 'lease' },
-    });
+    // Rethrows so the pdf queue job is marked failed
+    await expect(
+      service.generatePdfForJob({
+        jobId: 'job-1',
+        cuid: testCuid,
+        resource: { resourceId: leaseId.toString(), resourceName: 'lease' },
+      } as any)
+    ).rejects.toThrow("Template type 'x' not found");
 
     expect(mocks.emitterService.emit).toHaveBeenCalledWith(
       EventTypes.PDF_GENERATION_FAILED,

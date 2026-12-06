@@ -54,7 +54,8 @@ describe('EventListenerSetup', () => {
     EventListenerSetup.registerServiceListeners(container as any, 'api');
 
     expect(listenerOwners.leasePdfService).toBeUndefined();
-    expect(listenerOwners.invoiceService).toBeUndefined();
+    // InvoiceService listens in the API too, but only to queue receipts for the worker
+    expect(listenerOwners.invoiceService).toBeDefined();
   });
 
   it('registers the file clean-up listeners in both processes', () => {

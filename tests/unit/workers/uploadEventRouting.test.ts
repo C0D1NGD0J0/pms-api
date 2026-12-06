@@ -28,25 +28,24 @@ const uploadFailed = (resourceName: string) => ({
 describe('UploadWorker — UPLOAD_FAILED payload', () => {
   it('includes resourceName so listeners can tell whose upload failed', async () => {
     const emitterService = makeEmitter();
+    emitterService.emit.mockImplementation((event: string) => {
+      if (event === EventTypes.UPLOAD_COMPLETED) throw new Error('DB down');
+    });
     const worker = new UploadWorker({
       s3Service: {} as any,
       emitterService: emitterService as any,
-      inspectionService: {
-        updateReportDocument: jest.fn().mockRejectedValue(new Error('DB down')),
-      } as any,
-      sseService: {} as any,
     });
 
     await expect(
       worker.uploadAsset({
         data: {
           resource: {
-            resourceName: 'inspection',
-            resourceId: 'INS1',
-            fieldName: 'reportDocument',
+            resourceName: 'lease',
+            resourceId: 'L1',
+            fieldName: 'leaseDocument',
             actorId: 'A1',
           },
-          results: [{ key: 'inspection/r.pdf', url: 'https://s3/r.pdf', filename: 'r.pdf' }],
+          results: [{ key: 'lease/l.pdf', url: 'https://s3/l.pdf', filename: 'l.pdf' }],
         },
         progress: jest.fn(),
       } as any)
@@ -54,7 +53,7 @@ describe('UploadWorker — UPLOAD_FAILED payload', () => {
 
     expect(emitterService.emit).toHaveBeenCalledWith(
       EventTypes.UPLOAD_FAILED,
-      expect.objectContaining({ resourceName: 'inspection', resourceId: 'INS1' })
+      expect.objectContaining({ resourceName: 'lease', resourceId: 'L1' })
     );
   });
 });
@@ -87,28 +86,9 @@ describe('LeasePdfService — event routing', () => {
     return { handlers: emitterService.handlers, markFailed, generate };
   };
 
-  it('ignores PDF requests for invoices, which InvoiceService renders', async () => {
-    const { handlers, generate } = makeService();
-
-    await handlers[EventTypes.PDF_GENERATION_REQUESTED]({
-      jobId: 1,
-      cuid: 'C1',
-      resource: { resourceName: 'payment-invoice', resourceId: 'PYT1' },
-    });
-
-    expect(generate).not.toHaveBeenCalled();
-  });
-
-  it('renders PDF requests for leases', async () => {
-    const { handlers, generate } = makeService();
-
-    await handlers[EventTypes.PDF_GENERATION_REQUESTED]({
-      jobId: 1,
-      cuid: 'C1',
-      resource: { resourceName: 'lease', resourceId: 'L1' },
-    });
-
-    expect(generate).toHaveBeenCalledWith('C1', 'L1', undefined);
+  it('no longer listens for PDF requests — the PDF worker calls it directly', () => {
+    const { handlers } = makeService();
+    expect(handlers[EventTypes.PDF_GENERATION_REQUESTED]).toBeUndefined();
   });
 
   it('marks lease documents failed only for lease upload failures', async () => {
@@ -212,6 +192,7 @@ describe('Generated PDFs — cache refresh and client-wide notification', () => 
       invoiceTemplateRenderer: {} as any,
       emitterService: emitterService as any,
       sseService: sseService as any,
+      s3Service: {} as any,
     }).registerEventListeners();
 
     await emitterService.handlers[EventTypes.UPLOAD_COMPLETED]({

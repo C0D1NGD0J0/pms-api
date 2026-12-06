@@ -152,12 +152,8 @@ describe('PaymentController Integration Tests', () => {
       paystackPaymentService: {} as any,
       paymentCronService: {} as any,
       rentPaymentService,
-      invoiceTemplateRenderer: {
-        render: jest.fn().mockReturnValue(Promise.resolve('<html></html>')),
-      } as any,
       subscriptionPlanConfig,
       paymentGatewayService: mockPaymentGatewayService,
-      pdfGeneratorService: {} as any,
       maintenanceRequestDAO: {} as any,
       paymentProcessorDAO,
       propertyUnitDAO: {} as any,

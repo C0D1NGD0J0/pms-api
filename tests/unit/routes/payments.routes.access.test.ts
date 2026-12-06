@@ -16,6 +16,7 @@ jest.mock('@shared/middlewares', () => {
     requirePayoutAccess: next,
     diskUpload: () => next,
     scanFile: next,
+    scanFileNow: next,
   };
 });
 

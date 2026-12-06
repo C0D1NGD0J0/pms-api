@@ -22,12 +22,6 @@ import {
   PaymentGatewayService,
 } from '@services/paymentGateway/paymentGateway.service';
 import {
-  PROOF_REVIEW_GRACE_HOURS,
-  CHARGEABLE_STATUSES,
-  MAX_CHARGE_ATTEMPTS,
-  createLogger,
-} from '@utils/index';
-import {
   PaymentProcessorDAO,
   SubscriptionDAO,
   PaymentDAO,
@@ -35,6 +29,13 @@ import {
   ClientDAO,
   LeaseDAO,
 } from '@dao/index';
+import {
+  PROOF_REVIEW_GRACE_HOURS,
+  CHARGEABLE_STATUSES,
+  MAX_CHARGE_ATTEMPTS,
+  iterateInPages,
+  createLogger,
+} from '@utils/index';
 import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
@@ -784,26 +785,45 @@ export class PaymentCronService implements ICronProvider {
     rentPayments: IPaymentDocument[],
     startOfLocalToday: Date
   ): Promise<number> {
+    const leaseIds = [
+      ...new Set(rentPayments.filter((p) => p.lease).map((p) => p.lease!.toString())),
+    ];
+    if (leaseIds.length === 0) return 0;
+
+    // Load every lease and existing late fee up front instead of two queries per payment.
+    // Leases stay hydrated: calculateFees() is a document method.
+    const leaseById = new Map<string, ILeaseDocument>();
+    for await (const lease of iterateInPages<ILeaseDocument>(this.leaseDAO, {
+      _id: { $in: leaseIds },
+      deletedAt: null,
+    })) {
+      leaseById.set(lease._id.toString(), lease);
+    }
+
+    const leaseIdsWithLateFee = new Set<string>();
+    for await (const lateFee of iterateInPages<IPaymentDocument>(
+      this.paymentDAO,
+      { lease: { $in: leaseIds }, paymentType: PaymentRecordType.LATE_FEE, deletedAt: null },
+      { projection: 'lease period' },
+      1000
+    )) {
+      leaseIdsWithLateFee.add(`${lateFee.lease}:${lateFee.period?.year}-${lateFee.period?.month}`);
+    }
+
     let queued = 0;
     for (const payment of rentPayments) {
       if (!payment.lease || !payment.dueDate || !payment.period) continue;
 
       try {
-        const lease = await this.leaseDAO.findFirst({ _id: payment.lease, deletedAt: null });
+        const lease = leaseById.get(payment.lease.toString());
         if (!lease) continue;
 
         const daysLate = FinancialCalculator.daysLate(payment.dueDate, startOfLocalToday);
         if (lease.calculateFees({ daysLate }).late.fee <= 0) continue;
 
         // createRentPayment allows one late fee per lease and period — don't queue a job it rejects
-        const existingLateFee = await this.paymentDAO.findFirst({
-          lease: lease._id,
-          paymentType: PaymentRecordType.LATE_FEE,
-          'period.month': payment.period.month,
-          'period.year': payment.period.year,
-          deletedAt: null,
-        });
-        if (existingLateFee) continue;
+        const periodKey = `${lease._id}:${payment.period.year}-${payment.period.month}`;
+        if (leaseIdsWithLateFee.has(periodKey)) continue;
 
         const paymentQueue = this.queueFactory.getQueue('paymentQueue') as PaymentQueue;
         await paymentQueue.addCreateRentInvoiceJob({
@@ -1216,33 +1236,40 @@ export class PaymentCronService implements ICronProvider {
     cuidFilter: { cuid?: { $in: string[] } },
     startOfLocalTomorrow: Date
   ): Promise<void> {
-    const paystackProcessors = await this.paymentProcessorDAO.list(
-      { provider: 'paystack', ownerType: { $ne: 'vendor' }, deletedAt: null } as any,
-      { limit: 10000 }
-    );
     const timezoneCuids = cuidFilter.cuid?.$in;
-    const cuids = paystackProcessors.items
-      .map((processor) => processor.cuid)
-      .filter((cuid) => !timezoneCuids || timezoneCuids.includes(cuid));
+    const cuids: string[] = [];
+    for await (const processor of iterateInPages(
+      this.paymentProcessorDAO,
+      { provider: 'paystack', ownerType: { $ne: 'vendor' }, deletedAt: null },
+      { projection: 'cuid' },
+      1000
+    )) {
+      if (!timezoneCuids || timezoneCuids.includes(processor.cuid)) cuids.push(processor.cuid);
+    }
     if (cuids.length === 0) return;
 
-    const autoDebitLeases = await this.leaseDAO.list(
+    const autoDebitLeaseIds: unknown[] = [];
+    for await (const lease of iterateInPages(
+      this.leaseDAO,
       {
         cuid: { $in: cuids },
         status: LeaseStatus.ACTIVE,
         'fees.acceptedPaymentMethod': 'auto-debit',
         deletedAt: null,
-      } as any,
-      { limit: 10000 }
-    );
-    if (autoDebitLeases.items.length === 0) return;
+      },
+      { projection: '_id' },
+      1000
+    )) {
+      autoDebitLeaseIds.push(lease._id);
+    }
+    if (autoDebitLeaseIds.length === 0) return;
 
     const filter = {
       paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
       status: { $in: CHARGEABLE_STATUSES },
       isManualEntry: false,
       cuid: { $in: cuids },
-      lease: { $in: autoDebitLeases.items.map((lease) => lease._id) },
+      lease: { $in: autoDebitLeaseIds },
       // null also matches a missing field: Paystack charges get no gateway id until paid
       gatewayPaymentId: null,
       gatewayChargeId: { $exists: false },
@@ -1619,7 +1646,7 @@ export class PaymentCronService implements ICronProvider {
    * the transfer until those funds settle — the PM's Connect balance is irrelevant here.
    */
   private async checkFundsAvailability(): Promise<void> {
-    const invoices = await this.invoiceDAO.findPendingFundsCheck(500);
+    const invoices = await this.invoiceDAO.findPendingFundsCheck();
 
     if (invoices.length === 0) {
       this.log.info('[Cron] No invoices pending funds availability check');
@@ -1687,7 +1714,7 @@ export class PaymentCronService implements ICronProvider {
       this.log.error({ error }, '[Cron] Paystack vendor transfer check failed');
     }
 
-    const invoices = await this.invoiceDAO.findReadyForAutoPayout(100);
+    const invoices = await this.invoiceDAO.findReadyForAutoPayout();
 
     if (invoices.length === 0) {
       this.log.info('[Cron] No invoices ready for auto vendor payout');
@@ -2059,19 +2086,18 @@ export class PaymentCronService implements ICronProvider {
     this.log.info('Starting payout account status sync');
 
     // Vendor Paystack recipients have no status to sync; client subaccounts do
-    const processors = await this.paymentProcessorDAO.list(
-      {
-        accountId: { $exists: true, $ne: null },
-        deletedAt: null,
-        $or: [{ provider: { $ne: 'paystack' } }, { ownerType: { $ne: 'vendor' } }],
-      } as any,
-      { limit: 10000 }
-    );
+    const processors = iterateInPages<IPaymentProcessorDocument>(this.paymentProcessorDAO, {
+      accountId: { $exists: true, $ne: null },
+      deletedAt: null,
+      $or: [{ provider: { $ne: 'paystack' } }, { ownerType: { $ne: 'vendor' } }],
+    });
 
     let synced = 0;
     let errors = 0;
+    let total = 0;
 
-    for (const proc of processors.items) {
+    for await (const proc of processors) {
+      total++;
       try {
         // "synced" counts accounts checked, whether or not anything changed (same as Stripe below)
         if (proc.provider === 'paystack') {
@@ -2110,10 +2136,7 @@ export class PaymentCronService implements ICronProvider {
       }
     }
 
-    this.log.info(
-      { synced, errors, total: processors.items.length },
-      'Payout account status sync complete'
-    );
+    this.log.info({ synced, errors, total }, 'Payout account status sync complete');
   }
 
   /**

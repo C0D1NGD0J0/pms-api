@@ -2,9 +2,9 @@ import dayjs from 'dayjs';
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
 import { t } from '@shared/languages';
-import { createLogger } from '@utils/index';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { FinancialCalculator } from '@utils/financial';
+import { iterateInPages, createLogger } from '@utils/index';
 import { EventEmitterService } from '@services/eventEmitter';
 import { PlanName } from '@interfaces/subscription.interface';
 import { SMSService } from '@services/smsService/sms.service';
@@ -949,16 +949,14 @@ export class MaintenancePaymentService {
    */
   async reconcilePaystackVendorPayouts(): Promise<void> {
     const cutoff = new Date(Date.now() - PAYSTACK_TRANSFER_RECHECK_MS);
-    const { items } = await this.invoiceDAO.list(
-      {
-        vendorPayoutStatus: 'processing',
-        vendorPayoutReference: { $exists: true },
-        vendorPayoutClaimedAt: { $lt: cutoff },
-      } as any,
-      { limit: 100 }
-    );
+    // Every stale transfer: in-flight ones stay in the filter, so a fixed page could block the rest
+    const invoices = iterateInPages<IInvoiceDocument>(this.invoiceDAO, {
+      vendorPayoutStatus: 'processing',
+      vendorPayoutReference: { $exists: true },
+      vendorPayoutClaimedAt: { $lt: cutoff },
+    });
 
-    for (const invoice of items) {
+    for await (const invoice of invoices) {
       try {
         const transfer = await this.findEarlierPaystackTransfer(invoice.vendorPayoutReference!);
         if (transfer?.status === 'success') {

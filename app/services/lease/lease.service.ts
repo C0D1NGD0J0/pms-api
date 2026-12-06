@@ -70,6 +70,7 @@ import {
   PROPERTY_STAFF_ROLES,
   LEASE_CONSTANTS,
   calcDaysElapsed,
+  iterateInPages,
   createLogger,
   MoneyUtils,
   JOB_NAME,
@@ -2891,7 +2892,8 @@ export class LeaseService {
           .endOf('day')
           .toDate();
 
-        const leases = await this.leaseDAO.list(
+        const leases = iterateInPages<ILeaseDocument>(
+          this.leaseDAO,
           {
             status: LeaseStatus.ACTIVE,
             'duration.endDate': {
@@ -2900,14 +2902,10 @@ export class LeaseService {
             },
             deletedAt: null,
           },
-          {
-            populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-          }
+          { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] }
         );
 
-        this.log.info(`Found ${leases.items.length} leases expiring in ~${threshold.days} days`);
-
-        for (const lease of leases.items) {
+        for await (const lease of leases) {
           try {
             // Check if expiry notice already sent for this threshold
             const alreadySent = await this.notificationService.hasLeaseExpiryNoticeBeenSent(
@@ -2957,7 +2955,8 @@ export class LeaseService {
         .toDate();
 
       // Find ACTIVE leases where endDate is between (today - GRACE_PERIOD_DAYS) and today
-      const leases = await this.leaseDAO.list(
+      const leases = iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': {
@@ -2966,14 +2965,10 @@ export class LeaseService {
           },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
+        { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] }
       );
 
-      this.log.info(`Found ${leases.items.length} leases in grace period`);
-
-      for (const lease of leases.items) {
+      for await (const lease of leases) {
         try {
           const alreadySent = await this.notificationService.hasLeaseExpiryNoticeBeenSent(
             lease._id,
@@ -3585,47 +3580,49 @@ export class LeaseService {
         .toDate();
 
       // Find active leases past the grace period (3+ days past end date)
-      const expiredLeases = await this.leaseDAO.list(
+      const leasePopulate = { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] };
+      // Collected up front: processing changes lease status, which would shift later pages
+      const expiredLeases: ILeaseDocument[] = [];
+      for await (const lease of iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': { $lt: gracePeriodDate },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
-      );
+        leasePopulate
+      )) {
+        expiredLeases.push(lease);
+      }
 
       // Smart grace period: also find leases within the grace window (0-3 days past)
       // that have an upcoming lease on the same unit — these skip the grace period
-      const recentlyPastLeases = await this.leaseDAO.list(
+      const recentlyPastLeases: ILeaseDocument[] = [];
+      for await (const lease of iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': { $lt: today, $gte: gracePeriodDate },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
-      );
+        leasePopulate
+      )) {
+        recentlyPastLeases.push(lease);
+      }
 
-      if (recentlyPastLeases.items.length > 0) {
-        const conflictIds = await this.findLeasesWithUpcomingConflicts(
-          recentlyPastLeases.items as ILeaseDocument[]
-        );
-        for (const lease of recentlyPastLeases.items) {
+      if (recentlyPastLeases.length > 0) {
+        const conflictIds = await this.findLeasesWithUpcomingConflicts(recentlyPastLeases);
+        for (const lease of recentlyPastLeases) {
           if (conflictIds.has(lease._id.toString())) {
             this.log.info(
               `Lease ${lease.luid} has upcoming lease on same unit — skipping grace period`
             );
-            (expiredLeases.items as any[]).push(lease);
+            expiredLeases.push(lease);
           }
         }
       }
 
-      this.log.info(
-        `Found ${expiredLeases.items.length} leases to process (including grace skips)`
-      );
+      this.log.info(`Found ${expiredLeases.length} leases to process (including grace skips)`);
 
       let completedCount = 0;
       let expiredCount = 0;
@@ -3633,7 +3630,7 @@ export class LeaseService {
 
       const systemBotId = await getSystemBotUserId();
 
-      for (const lease of expiredLeases.items) {
+      for (const lease of expiredLeases) {
         try {
           const daysPastExpiry = calcDaysElapsed(lease.duration.endDate, today);
 
@@ -3944,7 +3941,7 @@ export class LeaseService {
       }
 
       this.log.info('Expired lease marking completed', {
-        total: expiredLeases.items.length,
+        total: expiredLeases.length,
         completed: completedCount,
         expired: expiredCount,
         errors: errorCount,

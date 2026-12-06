@@ -1,6 +1,6 @@
 import Logger from 'bunyan';
 import { Model } from 'mongoose';
-import { createLogger } from '@utils/index';
+import { iterateInPages, createLogger } from '@utils/index';
 import { IReportScheduleDocument } from '@interfaces/report.interface';
 
 import { BaseDAO } from './baseDAO';
@@ -82,8 +82,16 @@ export class ReportScheduleDAO extends BaseDAO<IReportScheduleDocument> {
 
   async getDueSchedules(now: Date): Promise<IReportScheduleDocument[]> {
     try {
-      const result = await this.list({ isActive: true, nextRunAt: { $lte: now } } as any);
-      return result.items;
+      // Every due schedule, not just list()'s default page of 20; read-only so lean is safe
+      const schedules: IReportScheduleDocument[] = [];
+      const leanList = { list: (filter: any, opts?: any) => this.list(filter, opts, true) };
+      for await (const schedule of iterateInPages<IReportScheduleDocument>(leanList, {
+        isActive: true,
+        nextRunAt: { $lte: now },
+      })) {
+        schedules.push(schedule);
+      }
+      return schedules;
     } catch (error: any) {
       this.log.error({ error }, 'Error fetching due report schedules');
       throw this.throwErrorHandler(error);

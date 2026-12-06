@@ -241,9 +241,10 @@ describe('PaymentCronService — markOverduePayments', () => {
       });
 
     it('queues a separate late-fee payment once the threshold is reached', async () => {
-      const { service, paymentDAO, paymentQueue } = makeService();
+      const { service, paymentDAO, leaseDAO, paymentQueue } = makeService();
       const rent = lateAutoDebitRent(LATE_FEE_DAYS + 1);
       paymentDAO.findOverduePayments.mockResolvedValueOnce({ items: [rent] });
+      leaseDAO.list.mockResolvedValueOnce({ items: [{ ...makeLease(), _id: rent.lease }] });
 
       await service.markOverduePayments();
 
@@ -272,20 +273,25 @@ describe('PaymentCronService — markOverduePayments', () => {
     });
 
     it('does not queue a second late fee for the same period', async () => {
-      const { service, paymentDAO, paymentQueue } = makeService();
-      paymentDAO.findOverduePayments.mockResolvedValueOnce({
-        items: [lateAutoDebitRent(LATE_FEE_DAYS + 3)],
-      });
-      paymentDAO.findFirst.mockResolvedValueOnce({ pytuid: 'EXISTING-LATE-FEE' });
+      const { service, paymentDAO, leaseDAO, paymentQueue } = makeService();
+      const rent = lateAutoDebitRent(LATE_FEE_DAYS + 3);
+      paymentDAO.findOverduePayments.mockResolvedValueOnce({ items: [rent] });
+      leaseDAO.list.mockResolvedValueOnce({ items: [{ ...makeLease(), _id: rent.lease }] });
+      paymentDAO.list.mockImplementation((filter: any) =>
+        Promise.resolve({
+          items:
+            filter.paymentType === PaymentRecordType.LATE_FEE
+              ? [{ _id: new Types.ObjectId(), lease: rent.lease, period: { month: 9, year: 2026 } }]
+              : [],
+        })
+      );
 
       await service.markOverduePayments();
 
-      expect(paymentDAO.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          paymentType: PaymentRecordType.LATE_FEE,
-          'period.month': 9,
-          'period.year': 2026,
-        })
+      // Existing late fees are loaded in one query for all leases, not one per payment
+      expect(paymentDAO.list).toHaveBeenCalledWith(
+        expect.objectContaining({ paymentType: PaymentRecordType.LATE_FEE }),
+        expect.anything()
       );
       expect(paymentQueue.addCreateRentInvoiceJob).not.toHaveBeenCalled();
     });

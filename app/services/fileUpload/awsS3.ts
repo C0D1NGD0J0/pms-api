@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import Logger from 'bunyan';
+import { Readable } from 'stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import { envVariables } from '@shared/config';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
@@ -251,6 +252,15 @@ export class S3Service {
     );
 
     return items;
+  }
+
+  /** Streams an object from S3 without buffering it, e.g. into the virus scanner. */
+  async getObjectStream(s3Key: string): Promise<Readable> {
+    const response = await this.s3.send(
+      new GetObjectCommand({ Bucket: this.bucketName, Key: s3Key })
+    );
+    if (!response.Body) throw new Error(`Empty response body from S3: ${s3Key}`);
+    return response.Body as Readable;
   }
 
   async getFileBuffer(s3Key: string): Promise<Buffer> {

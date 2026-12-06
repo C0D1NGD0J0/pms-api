@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import Logger from 'bunyan';
+import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UploadQueue } from '@queues/upload.queue';
 import { createLogger, JOB_NAME } from '@utils/index';
@@ -188,10 +189,27 @@ export class MediaUploadService {
     const files = req.scannedFiles;
     if (!files || files.length === 0) return [];
 
-    return this.uploadFilesToS3(files, {
+    const results = await this.uploadFilesToS3(files, {
       ...resource,
       resourceType: this.determineMediaType(files[0].mimeType),
     });
+
+    // User uploads are virus-scanned in the background by the worker (scanFile no longer waits)
+    if (envVariables.CLAMAV.ENABLED) {
+      try {
+        const uploadQueue = this.queueFactory.getQueue('uploadQueue') as UploadQueue;
+        await uploadQueue.addToScanQueue({
+          keys: results.map((result) => result.key).filter((key): key is string => !!key),
+          resourceName: resource.resourceName,
+          resourceId: resource.resourceId,
+          uploadedBy: resource.actorId,
+        });
+      } catch (error) {
+        // Logged loudly but not fatal: the upload itself succeeded
+        this.logger.error({ error, resource }, 'Could not queue the virus scan for an upload');
+      }
+    }
+    return results;
   }
 
   /**

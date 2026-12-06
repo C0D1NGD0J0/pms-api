@@ -24,30 +24,42 @@ export class CronQueue extends BaseQueue {
   }
 
   /**
-   * Remove repeatable jobs whose names are not in the registered set.
-   * Uses Bull's API (removeRepeatableByKey) so both the schedule entry
-   * and its data key are removed atomically — safe to call on every restart.
+   * Remove every repeatable schedule whose full key isn't one we expect: jobs that were
+   * deleted or disabled, and jobs whose cron or timezone changed (the old schedule would
+   * otherwise keep firing next to the new one). Safe to call on every restart.
    *
-   * Called by CronService after all cron jobs have been registered.
+   * Keys are compared whole and parsed from the right. Bull's own parsing splits on ':', which
+   * breaks for our jobId ('cron:<name>') and for names like 'dsar:enforce-data-retention' —
+   * it would report the wrong name, cron and timezone for those.
    */
-  async removeUnregisteredRepeatJobs(registeredJobNames: string[]): Promise<void> {
+  async removeStaleRepeatJobs(expectedKeys: Set<string>): Promise<void> {
     try {
       const repeatableJobs = await this.queue.getRepeatableJobs();
       for (const job of repeatableJobs) {
-        // Bull populates job.name (the first arg to queue.add()) reliably.
-        // job.id is only set when repeat.jobId is used inside the repeat options,
-        // which we don't do — so job.id is always undefined for our jobs.
-        const jobName = job.name;
-        if (!jobName || !registeredJobNames.includes(jobName)) {
-          this.log.info(
-            { jobKey: job.key, jobName: job.name },
-            'CronQueue: removing unregistered repeat job'
-          );
+        if (expectedKeys.has(job.key)) continue;
+
+        this.log.info({ jobKey: job.key }, 'CronQueue: removing stale repeat job');
+        const parts = job.key.split(':');
+        const cron = parts.pop();
+        const tz = parts.pop() || undefined;
+        const endDate = parts.pop() || undefined;
+        // What's left is "<name>:cron:<name>" for jobs scheduled by CronService
+        const ours = parts.join(':').match(/^(.+):cron:\1$/);
+
+        if (ours && cron) {
+          // removeRepeatable also deletes the already-queued next run
+          await this.queue.removeRepeatable(ours[1], {
+            cron,
+            tz,
+            endDate: endDate ? Number(endDate) : undefined,
+            jobId: `cron:${ours[1]}`,
+          });
+        } else {
           await this.queue.removeRepeatableByKey(job.key);
         }
       }
     } catch (error) {
-      this.log.error({ error }, 'CronQueue: failed to remove unregistered repeat jobs');
+      this.log.error({ error }, 'CronQueue: failed to remove stale repeat jobs');
     }
   }
 }

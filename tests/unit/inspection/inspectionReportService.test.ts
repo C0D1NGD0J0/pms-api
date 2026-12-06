@@ -38,6 +38,7 @@ const makeService = (
       uploadBuffer: jest
         .fn()
         .mockResolvedValue({ url: 'https://s3/r.pdf', key: 'inspection/r.pdf' }),
+      deleteFile: jest.fn().mockResolvedValue(undefined),
     },
     queueFactory: { getQueue: jest.fn().mockReturnValue({ addToPdfQueue }) },
     pdfGeneratorService: { generatePdf: jest.fn().mockResolvedValue(pdfResult) },
@@ -112,6 +113,7 @@ describe('InspectionReportService.generatePdfForJob (worker side)', () => {
 
     await service.generatePdfForJob(job);
 
+    expect(mocks.s3Service.deleteFile).not.toHaveBeenCalled();
     expect(mocks.inspectionDAO.updateById).toHaveBeenCalledWith(inspection._id.toString(), {
       $set: expect.objectContaining({
         'reportDocument.status': 'active',
@@ -128,6 +130,33 @@ describe('InspectionReportService.generatePdfForJob (worker side)', () => {
       CUID,
       expect.anything(),
       expect.objectContaining({ recipient: REQUESTER })
+    );
+  });
+
+  it('deletes the replaced PDF from S3 after a regeneration', async () => {
+    const inspection = makeInspection({
+      reportDocument: { filename: 'r.pdf', status: 'active', key: 'inspection/old.pdf' },
+    });
+    const { service, mocks } = makeService(inspection);
+
+    await service.generatePdfForJob(job);
+
+    expect(mocks.s3Service.deleteFile).toHaveBeenCalledWith('inspection/old.pdf');
+  });
+
+  it('still reports success when the old PDF cannot be deleted', async () => {
+    const inspection = makeInspection({
+      reportDocument: { filename: 'r.pdf', status: 'active', key: 'inspection/old.pdf' },
+    });
+    const { service, mocks } = makeService(inspection);
+    mocks.s3Service.deleteFile.mockRejectedValue(new Error('s3 down'));
+
+    await expect(service.generatePdfForJob(job)).resolves.toBeUndefined();
+    expect(mocks.sseService.sendToUser).toHaveBeenCalledWith(
+      REQUESTER,
+      CUID,
+      expect.objectContaining({ action: 'report-ready' }),
+      'resource-event'
     );
   });
 

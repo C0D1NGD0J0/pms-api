@@ -59,6 +59,7 @@ beforeEach(() => {
   worker = new UploadWorker({
     s3Service: mockS3Service as any,
     emitterService: mockEmitterService as any,
+    clamScanner: {} as any,
   });
 });
 

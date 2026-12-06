@@ -238,6 +238,7 @@ export class InspectionReportService {
           'reportDocument.generatedAt': new Date(),
         },
       });
+      await this.deletePreviousReport(inspection.reportDocument?.key, key, iuid);
 
       await this.notifyRequester(requesterId, cuid, iuid, propertyName, 'ready');
     } catch (error) {
@@ -307,6 +308,23 @@ export class InspectionReportService {
     };
 
     return buildInspectionReportHtml(reportData);
+  }
+
+  /** Each render gets a new S3 key, so the replaced PDF is removed once the new one is saved. */
+  private async deletePreviousReport(
+    previousKey: string | undefined,
+    newKey: string | undefined,
+    iuid: string
+  ): Promise<void> {
+    if (!previousKey || previousKey === newKey) return;
+    try {
+      await this.s3Service.deleteFile(previousKey);
+    } catch (error) {
+      this.log.warn(
+        { error, iuid, previousKey },
+        'Could not delete the previous inspection report'
+      );
+    }
   }
 
   private async markReportFailed(inspectionId: string, error: unknown): Promise<void> {

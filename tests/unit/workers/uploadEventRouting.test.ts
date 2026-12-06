@@ -34,6 +34,7 @@ describe('UploadWorker — UPLOAD_FAILED payload', () => {
     const worker = new UploadWorker({
       s3Service: {} as any,
       emitterService: emitterService as any,
+      clamScanner: {} as any,
     });
 
     await expect(

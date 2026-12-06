@@ -173,7 +173,12 @@ return redis.call('GET', KEYS[1])`,
     body: unknown
   ): Promise<void> {
     let stored = this.serialize({ statusCode, body });
-    if (Buffer.byteLength(stored) > MAX_STORED_BODY_BYTES) {
+    const byteLength = Buffer.byteLength(stored);
+    if (byteLength > MAX_STORED_BODY_BYTES) {
+      this.log.warn(
+        { method, routePath, statusCode, byteLength },
+        'Idempotency: response too large to replay in full, storing { success, message } only'
+      );
       const { success, message } = (body ?? {}) as { success?: boolean; message?: string };
       stored = this.serialize({ statusCode, body: { success, message } });
     }

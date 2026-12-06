@@ -66,4 +66,15 @@ describe('CronQueue.removeStaleRepeatJobs (real Redis)', () => {
     expect(names).toEqual([keyFor('payment.kept-job', '0 2 * * *')]);
     expect(await queue.getDelayedCount()).toBe(1);
   });
+
+  it('removes nothing when no stored key matches the expected format', async () => {
+    await schedule('payment.kept-job', '0 2 * * *');
+    await schedule('payment.other-job', '0 3 * * *');
+
+    // Simulates Bull changing its key format: the expected keys no longer match anything
+    await removeStale(['payment.kept-job|cron|0 2 * * *']);
+
+    expect(await queue.getRepeatableJobs()).toHaveLength(2);
+    expect(log.error).toHaveBeenCalled();
+  });
 });

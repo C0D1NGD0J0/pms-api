@@ -35,6 +35,18 @@ export class CronQueue extends BaseQueue {
   async removeStaleRepeatJobs(expectedKeys: Set<string>): Promise<void> {
     try {
       const repeatableJobs = await this.queue.getRepeatableJobs();
+      // Runs right after every job was scheduled, so some expected keys must be present. If none
+      // are, Bull's key format has changed (e.g. after an upgrade) and every schedule would look
+      // stale — remove nothing rather than wipe all cron jobs.
+      const anyExpectedKeyFound = repeatableJobs.some((job) => expectedKeys.has(job.key));
+      if (expectedKeys.size > 0 && !anyExpectedKeyFound) {
+        this.log.error(
+          { expectedSample: [...expectedKeys][0], foundSample: repeatableJobs[0]?.key },
+          'CronQueue: no repeat key matches the expected format — skipped stale job cleanup'
+        );
+        return;
+      }
+
       for (const job of repeatableJobs) {
         if (expectedKeys.has(job.key)) continue;
 

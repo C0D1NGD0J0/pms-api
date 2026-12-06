@@ -10,7 +10,7 @@ import { UploadJobData, EventTypes } from '@interfaces/index';
 
 interface IConstructor {
   emitterService: EventEmitterService;
-  clamScanner?: ClamScannerService;
+  clamScanner: ClamScannerService;
   s3Service: S3Service;
 }
 
@@ -28,7 +28,7 @@ export class UploadWorker {
     this.log = createLogger('FileUploadWorker');
     this.awsS3Service = deps.s3Service;
     this.emitterService = deps.emitterService;
-    this.getClamScanner = () => deps.clamScanner!;
+    this.getClamScanner = () => deps.clamScanner;
   }
 
   uploadAsset = async (job: Job): Promise<void> => {

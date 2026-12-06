@@ -127,12 +127,12 @@ export type JobData = any;
 export let serverAdapter: ExpressAdapter;
 const bullMQAdapters: BullAdapter[] = [];
 
-// Sentry is on the free plan: each distinct permanent job failure is reported at most once per
+// Sentry is on the free plan: each distinct failure (fingerprint) is reported at most once per
 // throttle window per process. Every occurrence still reaches the logs, DLQ and S3 error archive.
 const MAX_THROTTLE_ENTRIES = 500;
 const jobFailureLastReportedAt = new Map<string, number>();
 
-const shouldReportJobFailure = (fingerprint: string): boolean => {
+export const shouldReportToSentry = (fingerprint: string): boolean => {
   const now = Date.now();
   const windowMs = envVariables.SERVER.SENTRY_JOB_FAILURE_THROTTLE_MS;
   const lastReportedAt = jobFailureLastReportedAt.get(fingerprint);
@@ -157,7 +157,7 @@ const shouldReportJobFailure = (fingerprint: string): boolean => {
 
 const reportPermanentJobFailure = (queueName: string, job: Queue.Job, err: Error): void => {
   const fingerprint = ['queue-job-failed', queueName, job.name, err.message];
-  if (!shouldReportJobFailure(fingerprint.join('|'))) return;
+  if (!shouldReportToSentry(fingerprint.join('|'))) return;
 
   Sentry.withScope((scope) => {
     scope.setFingerprint(fingerprint);

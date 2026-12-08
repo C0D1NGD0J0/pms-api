@@ -11,12 +11,15 @@
 import 'dotenv/config';
 import mongoose, { Types } from 'mongoose';
 import UserModel from '@models/user/user.model';
+import LeaseModel from '@models/lease/lease.model';
 import ClientModel from '@models/client/client.model';
 import VendorModel from '@models/vendor/vendor.model';
 import ProfileModel from '@models/profile/profile.model';
+import PaymentModel from '@models/payments/payments.model';
 import PropertyModel from '@models/property/property.model';
 import SubscriptionModel from '@models/subscription/subscription.model';
 import PropertyUnitModel from '@models/property-unit/propertyUnit.model';
+import MaintenanceRequestModel from '@models/maintenanceRequest/maintenanceRequest.model';
 
 const MONGO_URI = process.env.DEV_DB_URL || process.env.DATABASE_URL;
 const ADMIN_EMAIL = (process.env.E2E_USER_EMAIL || 'wayne@example.com').toLowerCase();
@@ -120,7 +123,29 @@ async function seed() {
   log(`  ✓ vendor ${E2E_IDS.vendorVuid}`);
 
   const tenant = await createUser(E2E_IDS.tenantUid, 'e2e.tenant@example.com', 'tenant');
-  await ProfileModel.create(profileBase(tenant._id, 'E2EPROFTENT1', 'Liam', 'Chen'));
+  const tenantProfile = await ProfileModel.create({
+    ...profileBase(tenant._id, 'E2EPROFTENT1', 'Liam', 'Chen'),
+    tenantInfo: {
+      employerInfo: [
+        {
+          cuid: E2E_IDS.cuid,
+          companyName: 'Northwind Ltd',
+          position: 'Analyst',
+          monthlyIncome: 650000,
+          contactPerson: 'Jane Doe',
+          companyAddress: '1 King St W, Toronto',
+          contactEmail: 'hr@northwind.example.com',
+        },
+      ],
+      pets: [{ type: 'cat', breed: 'Tabby', isServiceAnimal: false }],
+      emergencyContact: {
+        name: 'Mei Chen',
+        phone: '4165550199',
+        relationship: 'Sister',
+        email: 'mei@example.com',
+      },
+    },
+  });
   log('  ✓ tenant e2e.tenant@example.com');
 
   const property = await PropertyModel.create({
@@ -147,7 +172,7 @@ async function seed() {
     occupancyStatus: 'vacant',
     maxAllowedUnits: 2,
   });
-  await PropertyUnitModel.create({
+  const unit = await PropertyUnitModel.create({
     cuid: E2E_IDS.cuid,
     propertyId: property._id,
     unitNumber: '101',
@@ -160,6 +185,129 @@ async function seed() {
     managedBy: admin._id,
   });
   log(`  ✓ property ${property.pid} with unit 101`);
+
+  // Active bank-transfer lease: offline, so the tenant can send proof of payment.
+  // Activation is seeded as a manual signature to skip e-signing.
+  const leaseStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const signedOn = new Date(now.getFullYear(), now.getMonth() - 1, 20);
+  const lease = await LeaseModel.create({
+    cuid: E2E_IDS.cuid,
+    tenantId: tenant._id,
+    status: 'active',
+    approvalStatus: 'approved',
+    type: 'fixed_term',
+    templateType: 'residential-apartment',
+    signingMethod: 'manual',
+    signedDate: signedOn,
+    property: {
+      id: property._id,
+      unitId: unit._id,
+      address: property.address.fullAddress,
+      managedBy: admin._id,
+    },
+    duration: {
+      startDate: leaseStart,
+      endDate: new Date(now.getFullYear() + 1, now.getMonth() - 1, 0),
+      moveInDate: leaseStart,
+    },
+    fees: {
+      rentAmount: 210000,
+      securityDeposit: 105000,
+      rentDueDay: 1,
+      currency: 'CAD',
+      acceptedPaymentMethod: 'bank-transfer',
+      paymentInstructions: 'E-transfer to rent@example.com',
+    },
+    petPolicy: { allowed: false },
+    renewalOptions: { autoRenew: false },
+    leaseDocuments: [
+      {
+        documentType: 'signed_lease',
+        url: 'https://example.com/e2e/lease.pdf',
+        key: 'e2e/lease.pdf',
+        filename: 'lease.pdf',
+        uploadedBy: admin._id,
+      },
+    ],
+    signatures: [
+      {
+        userId: tenant._id,
+        role: 'tenant',
+        signatureMethod: 'manual',
+        signedAt: signedOn,
+        signerInfo: { name: 'Liam Chen', email: 'e2e.tenant@example.com' },
+      },
+    ],
+    createdBy: admin._id,
+    activatedAt: now,
+    activatedBy: admin._id,
+  });
+  await PropertyUnitModel.updateOne(
+    { _id: unit._id },
+    { $set: { status: 'occupied', currentLease: lease._id } }
+  );
+  await ProfileModel.updateOne(
+    { _id: tenantProfile._id },
+    {
+      $set: {
+        'tenantInfo.activeLeases': [
+          { cuid: E2E_IDS.cuid, leaseId: lease._id, confirmed: true, confirmedDate: now },
+        ],
+      },
+    }
+  );
+  log(`  ✓ active lease ${lease.luid}`);
+
+  // Payment.tenant is the tenant's Profile _id. Next month's rent is open (pending, so the
+  // tenant can send proof); last month's is paid so "Collected" is not zero.
+  const nextDue = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const lastDue = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const rentCharge = {
+    cuid: E2E_IDS.cuid,
+    paymentType: 'rent',
+    paymentMethod: 'bank_transfer',
+    tenant: tenantProfile._id,
+    lease: lease._id,
+    propertyId: property._id,
+    unitId: unit._id,
+    baseAmount: 210000,
+    processingFee: 0,
+    currency: 'CAD',
+    description: 'Rent',
+    paymentSource: 'cron',
+    lineItems: [{ description: 'Rent', amountInCents: 210000 }],
+  };
+  await PaymentModel.create({
+    ...rentCharge,
+    status: 'pending',
+    dueDate: nextDue,
+    period: { month: nextDue.getMonth() + 1, year: nextDue.getFullYear() },
+  });
+  await PaymentModel.create({
+    ...rentCharge,
+    status: 'paid',
+    paidAt: lastDue,
+    dueDate: lastDue,
+    period: { month: lastDue.getMonth() + 1, year: lastDue.getFullYear() },
+  });
+  log('  ✓ rent charges (1 pending, 1 paid)');
+
+  await MaintenanceRequestModel.create({
+    cuid: E2E_IDS.cuid,
+    propertyId: property._id,
+    propertyUnitId: unit._id,
+    tenantId: tenant._id,
+    createdBy: tenant._id,
+    managedBy: admin._id,
+    title: 'Kitchen sink leaking',
+    description: { text: 'Water pooling under the kitchen sink since Monday.' },
+    category: 'plumbing',
+    priority: 'medium',
+    status: 'open',
+    permissionToEnter: true,
+    availabilityInfo: { options: ['weekdays_only', 'morning'] },
+  });
+  log('  ✓ service request');
 }
 
 async function removeExistingSeed() {
@@ -173,6 +321,9 @@ async function removeExistingSeed() {
     SubscriptionModel.deleteMany({ cuid: E2E_IDS.cuid }),
     PropertyModel.deleteMany({ cuid: E2E_IDS.cuid }),
     PropertyUnitModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    LeaseModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    PaymentModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    MaintenanceRequestModel.deleteMany({ cuid: E2E_IDS.cuid }),
     VendorModel.deleteMany({ vuid: E2E_IDS.vendorVuid }),
   ]);
 }
@@ -226,16 +377,6 @@ async function createUser(
   });
 }
 
-function personalInfo(firstName: string, lastName: string) {
-  return {
-    firstName,
-    lastName,
-    displayName: `${firstName} ${lastName}`,
-    location: LOCATION,
-    phoneNumber: '',
-  };
-}
-
 function clientConnection(role: string, extra: Record<string, unknown> = {}) {
   return {
     cuid: E2E_IDS.cuid,
@@ -245,6 +386,16 @@ function clientConnection(role: string, extra: Record<string, unknown> = {}) {
     isConnected: true,
     requiresOnboarding: false,
     ...extra,
+  };
+}
+
+function personalInfo(firstName: string, lastName: string) {
+  return {
+    firstName,
+    lastName,
+    displayName: `${firstName} ${lastName}`,
+    location: LOCATION,
+    phoneNumber: '',
   };
 }
 

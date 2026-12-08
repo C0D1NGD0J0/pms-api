@@ -186,7 +186,7 @@ describe('requirePropertyPermission — staff property edits', () => {
 
   function makePropertyReq(
     department: string,
-    property: { managedBy: string; assignedStaff: string[] }
+    property: { managedBy: string; assignedStaff: string[] } | null
   ): Partial<AppRequest> {
     const req = makeReq(department);
     req.params = { cuid: CUID, pid: 'pid-1' };
@@ -199,6 +199,7 @@ describe('requirePropertyPermission — staff property edits', () => {
   const update = () => requirePropertyPermission(PermissionAction.UPDATE);
 
   it('lets management staff edit any property', async () => {
+    // Managed by someone else on purpose: only the :any grant can allow this
     allowed(
       await run(
         update(),
@@ -226,6 +227,16 @@ describe('requirePropertyPermission — staff property edits', () => {
         })
       )
     );
+  });
+
+  it('denies staff without :any when the property does not exist', async () => {
+    // No property means no assignees to match, so this is a 403 rather than a 404
+    denied(await run(update(), makePropertyReq('operations', null)));
+  });
+
+  it('lets management staff through to the handler when the property does not exist', async () => {
+    // :any skips the lookup; the handler then answers 404
+    allowed(await run(update(), makePropertyReq('management', null)));
   });
 
   it('keeps maintenance, accounting and security staff read-only', async () => {

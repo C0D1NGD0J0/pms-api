@@ -45,6 +45,8 @@ const ADMIN_PASSWORD = process.env.E2E_USER_PASSWORD || 'Password';
 const E2E_IDS = {
   cuid: 'MMQHHVX09JJT',
   adminUid: 'IRAOW2Z2E6WP',
+  // Long on purpose: copied from a real staff record, and pms-ui's helpers.ts and regression
+  // baseline hard-code this exact value. The uid field accepts any string.
   staffUid: '9c2ee2e401a07a163cc24a19361eb4cd382dcaf826cb90c7f233c6f2f5e1ab0e',
   vendorVuid: 'GNTM8EMXMA2Z',
   vendorUid: 'E2EVENDOR001',

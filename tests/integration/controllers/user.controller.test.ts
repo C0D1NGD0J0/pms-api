@@ -111,6 +111,7 @@ describe('UserController Integration Tests', () => {
     } as any;
 
     const userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO,
       userDAO,
       propertyDAO,
@@ -159,6 +160,7 @@ describe('UserController Integration Tests', () => {
     } as any;
 
     const profileService = new ProfileService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       profileDAO,
       clientDAO,
       userDAO,
@@ -189,6 +191,7 @@ describe('UserController Integration Tests', () => {
     } as any;
 
     const clientService = new ClientService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO,
       userDAO,
       profileDAO,

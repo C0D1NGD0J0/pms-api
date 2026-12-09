@@ -37,6 +37,11 @@ const setupServices = () => {
   const mockEmailQueue = { addToEmailQueue: jest.fn() };
   const mockQueueFactory = { getQueue: jest.fn().mockReturnValue(mockEmailQueue) };
   const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(null) };
+  const s3Service = {
+    signFileUrls: jest.fn(async (items: any[]) =>
+      items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+    ),
+  };
 
   const clientService = new ClientService({
     clientDAO,
@@ -62,6 +67,7 @@ const setupServices = () => {
     vendorDAO: {} as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     queueFactory: mockQueueFactory as any,
+    s3Service: s3Service as any,
   });
 
   return { clientService, clientDAO, userDAO, profileDAO, propertyDAO, paymentProcessorDAO };
@@ -815,6 +821,46 @@ describe('ClientService Integration Tests - Read Operations', () => {
       // Verify structured accountType
       expect(result.data.accountType).toBeDefined();
       expect(result.data.accountType.category).toMatch(/^(business|individual)$/);
+    });
+
+    it("returns a signed link for the account admin's avatar", async () => {
+      // The seeded client's admin is a placeholder id; point it at a real user with a profile
+      const adminId = seededData.users.admin1._id;
+      await Client.updateOne(
+        { cuid: seededData.clients.client1.cuid },
+        { $set: { accountAdmin: adminId } }
+      );
+      await Profile.updateOne(
+        { user: adminId },
+        {
+          $set: {
+            'personalInfo.avatar': {
+              url: 'https://bucket.s3.amazonaws.com/profile/admin.png',
+              filename: 'admin.png',
+              key: 'profile/admin.png',
+            },
+          },
+        }
+      );
+      const mockContext = {
+        currentuser: {
+          uid: seededData.users.admin1.uid,
+          sub: seededData.users.admin1._id.toString(),
+          client: { cuid: seededData.clients.client1.cuid, role: ROLES.ADMIN },
+        },
+        request: {
+          params: { cuid: seededData.clients.client1.cuid },
+          url: '/test',
+          method: 'GET',
+          path: '/client/details',
+          query: {},
+        },
+        requestId: 'req-123',
+      } as any;
+
+      const result = await clientService.getClientDetails(mockContext);
+
+      expect((result.data.accountAdmin as any).avatar.url).toBe('https://signed/profile/admin.png');
     });
 
     it('should include subscription details for super-admin', async () => {

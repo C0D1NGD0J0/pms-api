@@ -112,6 +112,7 @@ const setupServices = () => {
   } as any);
 
   const userService = new UserService({
+    s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     propertyUnitDAO,
     inspectionDAO: {} as any,
     clientDAO,
@@ -1958,6 +1959,37 @@ describe('LeaseService Integration Tests - Read Operations', () => {
 
       expect(result.data.documents).toHaveLength(1);
       expect(result.data.documents[0].url).toBe('https://signed/s3-key-test');
+    });
+
+    it('returns signed avatar links for the tenant and the lease creator', async () => {
+      const avatar = (key: string) => ({
+        url: `https://bucket.s3.amazonaws.com/${key}`,
+        filename: key,
+        key,
+      });
+      await Profile.updateOne(
+        { user: testTenant._id },
+        { $set: { 'personalInfo.avatar': avatar('profile/tenant.png') } }
+      );
+      await Profile.updateOne(
+        { user: testManager._id },
+        { $set: { 'personalInfo.avatar': avatar('profile/manager.png') } }
+      );
+      const mockContext = {
+        request: { params: { cuid: testClient.cuid } },
+        currentuser: {
+          uid: testManager.uid,
+          sub: testManager._id.toString(),
+          client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+        },
+      } as any;
+
+      const result = await leaseService.getLeaseById(mockContext, testLease.luid);
+
+      expect(result.data.lease.tenant.avatar.url).toBe('https://signed/profile/tenant.png');
+      expect(result.data.lease.createdBy.personalInfo.avatar.url).toBe(
+        'https://signed/profile/manager.png'
+      );
     });
 
     it('should throw error for non-existent lease', async () => {

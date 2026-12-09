@@ -21,7 +21,11 @@ const makeUser = () => ({
   cuids: [{ cuid: CUID, roles: ['staff'], isConnected: true, clientDisplayName: 'Test Co' }],
 });
 
-const makeService = (employeeInfo: Record<string, any>, supervisor: { uid: string } | null) => {
+const makeService = (
+  employeeInfo: Record<string, any>,
+  supervisor: { uid: string } | null,
+  personalInfo: Record<string, any> = {}
+) => {
   const userService = { findSupervisor: jest.fn().mockResolvedValue(supervisor) };
   const service = new DSARService({
     userDAO: { getUserByUId: jest.fn().mockResolvedValue(makeUser()) },
@@ -29,11 +33,15 @@ const makeService = (employeeInfo: Record<string, any>, supervisor: { uid: strin
     leaseDAO: { list: jest.fn().mockResolvedValue({ items: [] }) },
     propertyDAO: {},
     profileDAO: {
-      getProfileByUserId: jest.fn().mockResolvedValue({ personalInfo: {}, employeeInfo }),
+      getProfileByUserId: jest.fn().mockResolvedValue({ personalInfo, employeeInfo }),
     },
     userCache: {},
     authCache: {},
-    s3Service: {},
+    s3Service: {
+      signFileUrls: jest.fn(async (items: any[]) =>
+        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+      ),
+    },
     userService,
     emitterService: { emit: jest.fn(), on: jest.fn() },
     vendorService: {},
@@ -64,5 +72,18 @@ describe('DSARService — exportUserData employeeInfo', () => {
 
     expect(exported.employeeInfo).toEqual({ jobTitle: 'Leasing Agent' });
     expect(JSON.stringify(exported)).not.toContain(supervisorId.toString());
+  });
+});
+
+describe('DSARService — exportUserData avatar', () => {
+  it('exports a signed avatar link, not the private stored url', async () => {
+    const { service } = makeService({}, null, {
+      firstName: 'Ada',
+      avatar: { url: 'https://bucket.s3.amazonaws.com/profile/a.png', key: 'profile/a.png' },
+    });
+
+    const exported = await service.exportUserData(UID, CUID);
+
+    expect(exported.personalInfo.avatar).toBe('https://signed/profile/a.png');
   });
 });

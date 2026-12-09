@@ -346,6 +346,7 @@ describe('Subscription Entitlements', () => {
         authService: {} as any,
         webAuthnService: {} as any,
         userDAO: {} as any,
+        s3Service: {} as any,
       });
 
       const req = {
@@ -404,6 +405,7 @@ describe('Subscription Entitlements', () => {
         authService: {} as any,
         webAuthnService: {} as any,
         userDAO: {} as any,
+        s3Service: {} as any,
       });
 
       const req = { context: { currentuser: null } };

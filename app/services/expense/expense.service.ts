@@ -149,8 +149,16 @@ export class ExpenseService implements IExpenseService {
   private async signReceipts<T extends IExpenseResponse>(expenses: T[]): Promise<T[]> {
     const receipts = expenses
       .map((expense) => expense.receipt)
-      .filter((receipt): receipt is NonNullable<IExpenseResponse['receipt']> => !!receipt?.key);
-    await this.s3Service.signFileUrls(receipts);
+      .filter((receipt): receipt is NonNullable<IExpenseResponse['receipt']> => !!receipt?.url);
+    // Without a key the link can't be signed, and the stored url won't open on a private bucket
+    const unsignable = expenses.filter((expense) => expense.receipt?.url && !expense.receipt.key);
+    if (unsignable.length) {
+      this.log.warn(
+        { expuids: unsignable.map((expense) => expense.expuid) },
+        'Expense receipts without an S3 key cannot be signed'
+      );
+    }
+    await this.s3Service.signFileUrls(receipts.filter((receipt) => !!receipt.key));
     return expenses;
   }
 

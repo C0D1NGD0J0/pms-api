@@ -15,6 +15,9 @@ interface IConstructor {
   s3Service: S3Service;
 }
 
+/** The query path for a file's key: every all-positional `.$[]` is dropped (rooms.$[].media → rooms.media.key). */
+export const fileKeyQueryPath = (path: string): string => `${path.replace(/\.\$\[\]/g, '')}.key`;
+
 type FileUpdater = { updateMany(filter: object, update: object): Promise<unknown> };
 
 /**
@@ -153,7 +156,7 @@ export class UploadWorker {
 
     const dao = this.deps[references.dao] as FileUpdater;
     for (const path of references.arrays ?? []) {
-      const keyPath = `${path.replace('.$[]', '')}.key`;
+      const keyPath = fileKeyQueryPath(path);
       await dao.updateMany({ [keyPath]: key }, { $pull: { [path]: { key } } });
     }
     for (const path of references.singles ?? []) {

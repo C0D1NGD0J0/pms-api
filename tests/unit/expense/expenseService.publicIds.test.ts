@@ -468,4 +468,16 @@ describe('ExpenseService — receipt links', () => {
     expect(data.items[0].receipt?.url).toBe(`https://signed/${RECEIPT_KEY}`);
     expect(data.items[1].receipt).toBeUndefined();
   });
+
+  it('leaves an older receipt without an S3 key unsigned instead of failing', async () => {
+    const storedUrl = 'https://bucket.s3.amazonaws.com/expense/old.pdf';
+    const { service, s3Service } = makeSigningService({
+      findByExpuid: jest.fn().mockResolvedValue(populatedExpense({ receipt: { url: storedUrl } })),
+    });
+
+    const { data } = await service.getExpenseById(EXPUID, CUID);
+
+    expect(s3Service.signFileUrls).toHaveBeenCalledWith([]);
+    expect(data.receipt?.url).toBe(storedUrl);
+  });
 });

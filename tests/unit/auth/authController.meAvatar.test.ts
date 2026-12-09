@@ -50,4 +50,17 @@ describe('AuthController.getCurrentUser — avatar link', () => {
     expect(s3Service.signFileUrls).not.toHaveBeenCalled();
     expect(res.json.mock.calls[0][0].data.avatarUrl).toBe('');
   });
+
+  it('signs from the key alone when the stored url is empty', async () => {
+    const { controller, s3Service } = makeController();
+    const res = makeRes();
+
+    await controller.getCurrentUser(
+      meRequest({ avatarUrl: '', avatarKey: 'profile/a.png' }),
+      res as any
+    );
+
+    expect(s3Service.signFileUrls).toHaveBeenCalledTimes(1);
+    expect(res.json.mock.calls[0][0].data.avatarUrl).toBe('https://signed/profile/a.png');
+  });
 });

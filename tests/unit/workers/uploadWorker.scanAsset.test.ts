@@ -2,7 +2,7 @@ import { Readable } from 'stream';
 
 const mockClamScanner = { scanStream: jest.fn() };
 
-import { UploadWorker } from '@workers/upload.worker';
+import { fileKeyQueryPath, UploadWorker } from '@workers/upload.worker';
 
 const makeWorker = () => {
   const calls: string[] = [];
@@ -120,5 +120,15 @@ describe('UploadWorker.scanAsset', () => {
       'db down'
     );
     expect(s3Service.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('fileKeyQueryPath', () => {
+  it.each([
+    ['media', 'media.key'],
+    ['rooms.$[].media', 'rooms.media.key'],
+    ['rooms.$[].items.$[].photos', 'rooms.items.photos.key'],
+  ])('turns %s into %s', (path, expected) => {
+    expect(fileKeyQueryPath(path)).toBe(expected);
   });
 });

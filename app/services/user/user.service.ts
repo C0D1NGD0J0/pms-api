@@ -2012,7 +2012,7 @@ export class UserService implements ICronProvider {
           lastName: (rawTenantDetails as any).lastName || '',
           fullName: (rawTenantDetails as any).fullName || '',
           displayName: (rawTenantDetails as any).displayName || '',
-          avatar: (rawTenantDetails as any).avatar?.url || (rawTenantDetails as any).avatar || '',
+          avatar: (rawTenantDetails as any).avatar?.url || '',
           phoneNumber: (rawTenantDetails as any).phoneNumber || '',
           email: (rawTenantDetails as any).email || '',
           pendingEmail: (rawTenantDetails as any).pendingEmail || null,

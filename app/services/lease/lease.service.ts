@@ -779,9 +779,15 @@ export class LeaseService {
         { user: lease.createdBy },
         {
           select:
-            'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar.url',
+            'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar',
         }
       );
+      // The bucket is private: send short-lived signed avatar links
+      const avatars = [
+        createdBy?.personalInfo?.avatar,
+        (lease.tenantInfo as any)?.personalInfo?.avatar,
+      ].filter((avatar): avatar is { url: string; key: string } => !!avatar?.key);
+      await this.s3Service.signFileUrls(avatars);
 
       const response: any = {
         lease: {

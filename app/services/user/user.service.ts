@@ -5,6 +5,7 @@ import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UserCache } from '@caching/user.cache';
 import { EmailQueue, UserQueue } from '@queues/index';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { IVendor } from '@interfaces/vendor.interface';
 import { LeaseStatus } from '@interfaces/lease.interface';
 import { IAnnouncementTargeting } from '@dao/notificationDAO';
@@ -99,6 +100,7 @@ interface IConstructor {
   propertyDAO: PropertyDAO;
   profileDAO: ProfileDAO;
   paymentDAO: PaymentDAO;
+  s3Service: S3Service;
   clientDAO: ClientDAO;
   userCache: UserCache;
   leaseDAO: LeaseDAO;
@@ -123,8 +125,10 @@ export class UserService implements ICronProvider {
   private readonly emitterService: EventEmitterService;
   private readonly permissionService: PermissionService;
   private readonly queueFactory: QueueFactory;
+  private readonly s3Service: S3Service;
 
   constructor({
+    s3Service,
     userDAO,
     userCache,
     clientDAO,
@@ -142,6 +146,7 @@ export class UserService implements ICronProvider {
     permissionService,
     queueFactory,
   }: IConstructor) {
+    this.s3Service = s3Service;
     this.userDAO = userDAO;
     this.leaseDAO = leaseDAO;
     this.paymentDAO = paymentDAO;
@@ -222,6 +227,14 @@ export class UserService implements ICronProvider {
     return user;
   }
 
+  /** The bucket is private: swap stored avatar urls for short-lived signed links, in place. */
+  private async signAvatars(avatars: unknown[]): Promise<void> {
+    const withKeys = avatars.filter(
+      (avatar): avatar is { url: string; key: string } => !!(avatar as { key?: string })?.key
+    );
+    if (withKeys.length) await this.s3Service.signFileUrls(withKeys);
+  }
+
   private async checkUserDetailCache(
     clientId: string,
     uid: string
@@ -270,10 +283,13 @@ export class UserService implements ICronProvider {
 
       const _cachedResult = await this.checkUserDetailCache(cuid, uid);
       if (_cachedResult) {
+        await this.signAvatars([_cachedResult.data.profile?.avatar]);
         return _cachedResult;
       }
 
       const userDetail = await this.buildAndCacheUserDetail(user, cuid, uid);
+      // Signed after caching: the cache keeps the stored url, each response gets a fresh link
+      await this.signAvatars([userDetail.profile?.avatar]);
 
       return {
         success: true,
@@ -1683,6 +1699,7 @@ export class UserService implements ICronProvider {
         },
         'Available tenants retrieved'
       );
+      await this.signAvatars(availableTenants.map((tenant: any) => tenant.avatar));
 
       return {
         success: true,
@@ -1830,6 +1847,7 @@ export class UserService implements ICronProvider {
       };
 
       this.log.info({ cuid, count: enrichedTenants.length }, 'Tenants retrieved');
+      await this.signAvatars(enrichedTenants.map((tenant: any) => tenant.avatar));
 
       return {
         success: true,
@@ -1987,6 +2005,7 @@ export class UserService implements ICronProvider {
         }
       }
 
+      await this.signAvatars([(rawTenantDetails as any).avatar]);
       const transformedResponse: import('@interfaces/user.interface').IClientTenantDetails = {
         profile: {
           firstName: (rawTenantDetails as any).firstName || '',

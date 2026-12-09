@@ -790,8 +790,9 @@ LeaseSchema.virtual('tenantInfo', {
   foreignField: 'user',
   justOne: true,
   options: {
+    // The whole avatar (with its key) so responses can sign the link; the bucket is private
     select:
-      'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar.url',
+      'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar',
     populate: {
       path: 'user',
       select: 'uid email activecuid',

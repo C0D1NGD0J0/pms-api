@@ -287,6 +287,9 @@ export class DSARService {
 
     const userId = user._id.toString();
     const [profile] = await Promise.all([this.profileDAO.getProfileByUserId(userId)]);
+    // The bucket is private: the export carries a short-lived signed avatar link
+    const avatar = profile?.personalInfo?.avatar;
+    if (avatar?.key) await this.s3Service.signFileUrls([avatar as { url: string; key: string }]);
 
     const { items: leases } = await this.leaseDAO.list({
       cuid,

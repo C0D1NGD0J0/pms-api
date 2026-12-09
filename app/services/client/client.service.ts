@@ -6,6 +6,7 @@ import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { AuthCache } from '@caching/auth.cache';
 import { UserCache } from '@caching/user.cache';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { ClientValidations } from '@shared/validations';
@@ -74,6 +75,7 @@ interface IConstructor {
   propertyDAO: PropertyDAO;
   profileDAO: ProfileDAO;
   sseService: SSEService;
+  s3Service: S3Service;
   vendorDAO: VendorDAO;
   clientDAO: ClientDAO;
   authCache: AuthCache;
@@ -101,8 +103,10 @@ export class ClientService {
   private readonly featureFlagService: FeatureFlagService;
   private readonly permissionService: PermissionService;
   private readonly queueFactory: QueueFactory;
+  private readonly s3Service: S3Service;
 
   constructor({
+    s3Service,
     clientDAO,
     propertyDAO,
     propertyUnitDAO,
@@ -122,6 +126,7 @@ export class ClientService {
     paymentProcessorDAO,
     queueFactory,
   }: IConstructor) {
+    this.s3Service = s3Service;
     this.log = createLogger('ClientService');
     this.clientDAO = clientDAO;
     this.propertyDAO = propertyDAO;
@@ -425,6 +430,10 @@ export class ClientService {
     if (cuid !== currentuser.client.cuid) {
       throw new ForbiddenError({ message: t('common.errors.insufficientPermissions') });
     }
+
+    // The bucket is private: send a short-lived signed avatar link
+    const adminAvatar = (client.accountAdmin as any)?.profile?.personalInfo?.avatar;
+    if (adminAvatar?.key) await this.s3Service.signFileUrls([adminAvatar]);
 
     const responseData: any = {
       cuid: client.cuid,

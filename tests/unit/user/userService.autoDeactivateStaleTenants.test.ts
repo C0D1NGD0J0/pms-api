@@ -30,6 +30,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
     } as any;
 
     userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       userDAO: mockUserDAO,
       leaseDAO: {} as any,
       clientDAO: {} as any,

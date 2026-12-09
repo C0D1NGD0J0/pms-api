@@ -346,6 +346,11 @@ describe('ProfileService.saveUploadedAvatar — avatar saved in the profile requ
       mediaUploadService,
       authCache,
       userCache,
+      s3Service: {
+        signFileUrls: jest.fn(async (items: any[]) =>
+          items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+        ),
+      },
     });
     return { service, mediaUploadService, authCache, userCache };
   };
@@ -378,6 +383,8 @@ describe('ProfileService.saveUploadedAvatar — avatar saved in the profile requ
       { key: 'x/me.png' }
     );
     expect(profile).toBe(updatedProfile);
+    // Returned for the response only, so it carries a signed link like other reads
+    expect(profile?.personalInfo.avatar?.url).toBe('https://signed/x/me.png');
     expect(authCache.invalidateCurrentUser).toHaveBeenCalledWith(userId.toString(), CUID);
     expect(userCache.invalidateUserDetail).toHaveBeenCalledWith(CUID, 'UID1');
   });

@@ -46,6 +46,7 @@ describe('UserService - Deferred Deactivation', () => {
     } as any;
 
     _userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       userDAO: mockUserDAO,
       leaseDAO: mockLeaseDAO,
       clientDAO: {} as any,

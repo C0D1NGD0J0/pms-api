@@ -48,7 +48,6 @@ export enum EventTypes {
   PAYMENT_RETRIED_WITH_CARD = 'payment:retried:with:card',
   LEASE_ESIGNATURE_DECLINED = 'lease:esignature:declined',
   ACCOUNT_CLOSURE_INITIATED = 'account:closure:initiated',
-  PDF_GENERATION_REQUESTED = 'pdf:generation:requested',
   VACATE_REQUEST_SUBMITTED = 'vacate:request:submitted',
   MAINTENANCE_CHARGE_PAID = 'maintenance:charge:paid',
   PAYMENT_REQUEST_CREATED = 'payment:request:created',
@@ -140,7 +139,6 @@ export type EventPayloadMap = {
   [EventTypes.EMAIL_SENT]: EmailSentPayload;
   [EventTypes.PDF_GENERATED]: PdfGeneratedPayload;
   [EventTypes.PDF_GENERATION_FAILED]: PdfGenerationFailedPayload;
-  [EventTypes.PDF_GENERATION_REQUESTED]: PdfGenerationRequestedPayload;
   [EventTypes.PROPERTY_CREATED]: PropertyCreatedPayload;
   [EventTypes.UNIT_ARCHIVED]: UnitChangedPayload;
   [EventTypes.UNIT_BATCH_CREATED]: UnitBatchChangedPayload;

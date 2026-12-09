@@ -204,6 +204,18 @@ export interface IRequestContext {
   ip?: string;
 }
 
+export interface RateLimitOptions {
+  delayMs?: number | ((numRequests: number) => number); // delay in ms to add
+  keyGenerator?: (req: any) => string; // custom key generator for tracking (e.g., by token, user ID, or IP)
+  skip?: (req: any) => boolean; // function to skip rate limiting for certain requests
+  enableSpeedLimit?: boolean;
+  enableRateLimit?: boolean;
+  delayAfter?: number; // number of requests before adding delay
+  windowMs?: number; // time window in milliseconds
+  message?: string; // custom message on rate limit exceeded
+  max?: number; // max requests per window
+}
+
 export interface ResourceInfo {
   resourceName:
     | 'property'
@@ -221,21 +233,8 @@ export interface ResourceInfo {
     | 'property-unit'; //name of the resource
   resourceType: 'image' | 'video' | 'document' | 'unknown'; //type of the file
   resourceId: string; //id of the resource
-  roomIndex?: number; // room index for inspection room-targeted media
   fieldName: string; //name of the field
   actorId: string; //user who uploaded the file
-}
-
-export interface RateLimitOptions {
-  delayMs?: number | ((numRequests: number) => number); // delay in ms to add
-  keyGenerator?: (req: any) => string; // custom key generator for tracking (e.g., by token, user ID, or IP)
-  skip?: (req: any) => boolean; // function to skip rate limiting for certain requests
-  enableSpeedLimit?: boolean;
-  enableRateLimit?: boolean;
-  delayAfter?: number; // number of requests before adding delay
-  windowMs?: number; // time window in milliseconds
-  message?: string; // custom message on rate limit exceeded
-  max?: number; // max requests per window
 }
 
 export interface IAWSFileUploadResponse {

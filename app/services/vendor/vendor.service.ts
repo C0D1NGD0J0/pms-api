@@ -10,6 +10,7 @@ import { UserCache } from '@caching/user.cache';
 import { VendorCache } from '@caching/vendor.cache';
 import { CurrentUser } from '@utils/currentUserRole';
 import { GeoCoderService } from '@services/external';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { PermissionService } from '@services/permission';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { IFindOptions } from '@dao/interfaces/baseDAO.interface';
@@ -45,6 +46,7 @@ interface IConstructor {
   geoCoderService: GeoCoderService;
   vendorCache: VendorCache;
   profileDAO: ProfileDAO;
+  s3Service: S3Service;
   userCache: UserCache;
   vendorDAO: VendorDAO;
   clientDAO: ClientDAO;
@@ -65,8 +67,10 @@ export class VendorService {
   private payoutAccountService: PayoutAccountService;
   private paymentProcessorDAO: PaymentProcessorDAO;
   private maintenanceRequestDAO: MaintenanceRequestDAO;
+  private readonly s3Service: S3Service;
 
   constructor({
+    s3Service,
     vendorDAO,
     userDAO,
     clientDAO,
@@ -80,6 +84,7 @@ export class VendorService {
     paymentProcessorDAO,
     maintenanceRequestDAO,
   }: IConstructor) {
+    this.s3Service = s3Service;
     this.vendorDAO = vendorDAO;
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -751,6 +756,9 @@ export class VendorService {
       const fullName = `${firstName} ${lastName}`.trim();
       const userClientConnection = user.cuids?.find((c: any) => c.cuid === cuid);
       const _personalInfo = profile?.personalInfo || {};
+      // The bucket is private: send a short-lived signed avatar link
+      const vendorAvatar = (_personalInfo as any).avatar;
+      if (vendorAvatar?.key) await this.s3Service.signFileUrls([vendorAvatar]);
 
       // Extract roles from client connection
       const roles = userClientConnection?.roles || [];

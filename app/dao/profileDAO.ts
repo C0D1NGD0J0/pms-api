@@ -370,6 +370,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
               $concat: ['$personalInfo.firstName', ' ', '$personalInfo.lastName'],
             },
             avatarUrl: { $ifNull: ['$personalInfo.avatar.url', ''] },
+            avatarKey: { $ifNull: ['$personalInfo.avatar.key', ''] },
 
             preferences: {
               theme: { $ifNull: ['$settings.theme', 'light'] },

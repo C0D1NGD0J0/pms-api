@@ -86,6 +86,7 @@ describe('UserService - archiveUser with Multi-Tenant and Lease Validation', () 
     };
 
     userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       userDAO: mockUserDAO,
       leaseDAO: mockLeaseDAO,
       clientDAO: mockClientDAO,

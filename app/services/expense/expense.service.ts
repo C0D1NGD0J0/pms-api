@@ -5,6 +5,7 @@ import { createLogger } from '@utils/index';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { IPromiseReturnedData } from '@interfaces/utils.interface';
@@ -118,6 +119,7 @@ export class ExpenseService implements IExpenseService {
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly paymentDAO: PaymentDAO;
   private readonly emitterService: EventEmitterService;
+  private readonly s3Service: S3Service;
 
   constructor({
     expenseDAO,
@@ -125,19 +127,39 @@ export class ExpenseService implements IExpenseService {
     propertyUnitDAO,
     paymentDAO,
     emitterService,
+    s3Service,
   }: {
     expenseDAO: IExpenseDAO;
     propertyDAO: PropertyDAO;
     propertyUnitDAO: PropertyUnitDAO;
     paymentDAO: PaymentDAO;
     emitterService: EventEmitterService;
+    s3Service: S3Service;
   }) {
     this.expenseDAO = expenseDAO;
     this.propertyDAO = propertyDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.paymentDAO = paymentDAO;
     this.emitterService = emitterService;
+    this.s3Service = s3Service;
     this.log = createLogger('ExpenseService');
+  }
+
+  /** The bucket is private: swap each stored receipt url for a short-lived signed link. */
+  private async signReceipts<T extends IExpenseResponse>(expenses: T[]): Promise<T[]> {
+    const receipts = expenses
+      .map((expense) => expense.receipt)
+      .filter((receipt): receipt is NonNullable<IExpenseResponse['receipt']> => !!receipt?.url);
+    // Without a key the link can't be signed, and the stored url won't open on a private bucket
+    const unsignable = expenses.filter((expense) => expense.receipt?.url && !expense.receipt.key);
+    if (unsignable.length) {
+      this.log.warn(
+        { expuids: unsignable.map((expense) => expense.expuid) },
+        'Expense receipts without an S3 key cannot be signed'
+      );
+    }
+    await this.s3Service.signFileUrls(receipts.filter((receipt) => !!receipt.key));
+    return expenses;
   }
 
   private async resolveProperty(cuid: string, pid: string): Promise<IPropertyRef> {
@@ -194,7 +216,7 @@ export class ExpenseService implements IExpenseService {
       const hydrated = (await this.expenseDAO.findByExpuid(expense.expuid, cuid)) ?? expense;
       return {
         success: true,
-        data: toExpenseResponse(hydrated, { property, unit }),
+        data: (await this.signReceipts([toExpenseResponse(hydrated, { property, unit })]))[0],
         message: t('common.success.created', { resource: 'Expense' }),
       };
     } catch (error) {
@@ -221,7 +243,10 @@ export class ExpenseService implements IExpenseService {
       const result = await this.expenseDAO.findByClient(cuid, filters, { limit, skip });
       return {
         success: true,
-        data: { ...result, items: result.items.map((expense) => toExpenseResponse(expense)) },
+        data: {
+          ...result,
+          items: await this.signReceipts(result.items.map((expense) => toExpenseResponse(expense))),
+        },
         message: t('common.success.retrieved', { resource: 'Expenses' }),
       };
     } catch (error) {
@@ -237,7 +262,7 @@ export class ExpenseService implements IExpenseService {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Expense' }) });
       return {
         success: true,
-        data: toExpenseResponse(expense),
+        data: (await this.signReceipts([toExpenseResponse(expense)]))[0],
         message: t('common.success.retrieved', { resource: 'Expense' }),
       };
     } catch (error) {
@@ -288,7 +313,7 @@ export class ExpenseService implements IExpenseService {
       const hydrated = (await this.expenseDAO.findByExpuid(expuid, cuid)) ?? updated!;
       return {
         success: true,
-        data: toExpenseResponse(hydrated),
+        data: (await this.signReceipts([toExpenseResponse(hydrated)]))[0],
         message: t('common.success.updated', { resource: 'Expense' }),
       };
     } catch (error) {

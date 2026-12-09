@@ -95,6 +95,7 @@ describe('InvitationService Integration Tests', () => {
     } as any);
 
     profileService = new ProfileService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       paymentProcessorDAO: {} as any,
       subscriptionDAO: {} as any,
       vendorDAO: {} as any,

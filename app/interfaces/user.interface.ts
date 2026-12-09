@@ -121,6 +121,8 @@ export interface ICurrentUser {
   permissions: string[];
   gdpr?: IGDPRSettings;
   displayName: string;
+  /** S3 key of the avatar; /me signs it into avatarUrl and doesn't send it */
+  avatarKey?: string;
   avatarUrl: string;
   isActive: boolean;
   email: string;

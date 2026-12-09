@@ -73,6 +73,7 @@ const makeService = (
   }> = {}
 ) =>
   new VendorService({
+    s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     vendorDAO: (overrides.vendorDAO ?? {
       updateClientPayoutAccount: jest.fn(),
       findFirst: jest.fn(),

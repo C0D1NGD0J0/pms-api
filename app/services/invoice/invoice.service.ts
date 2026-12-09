@@ -319,6 +319,8 @@ export class InvoiceService {
         this.log.warn('Invoice generation: payment not found', { pytuid: resource.resourceId });
         return;
       }
+      // Already has a document (e.g. a receipt made meanwhile): don't render a second one
+      if (payment.invoiceDocument?.key) return;
 
       const populated = payment as unknown as IPaymentPopulated;
       const lease = populated.lease;

@@ -48,6 +48,7 @@ const makeService = () => {
     propertyUnitDAO: propertyUnitDAO as any,
     paymentDAO: {} as any,
     emitterService: { emit: jest.fn() } as any,
+    s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
   });
   return { service, expenseDAO, propertyDAO, propertyUnitDAO };
 };
@@ -327,6 +328,7 @@ describe('ExpenseService.getPnLSummary — properties by pid', () => {
       propertyUnitDAO: {} as any,
       paymentDAO: paymentDAO as any,
       emitterService: { emit: jest.fn() } as any,
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     });
 
     const { data } = await service.getPnLSummary(CUID, '2026-01-01', '2026-12-31');
@@ -362,6 +364,7 @@ describe('ExpenseService.getPnLSummary — properties by pid', () => {
       propertyUnitDAO: {} as any,
       paymentDAO: { getIncomeByPropertyAndCurrency: jest.fn().mockResolvedValue([]) } as any,
       emitterService: { emit: jest.fn() } as any,
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     });
 
     const { data } = await service.getPnLSummary(CUID, '2026-01-01', '2026-12-31');
@@ -414,5 +417,67 @@ describe('ExpenseValidations — public identifiers', () => {
     expect(ExpenseValidations.listExpensesQuery.safeParse({ pid: PID, puid: PUID }).success).toBe(
       true
     );
+  });
+});
+
+describe('ExpenseService — receipt links', () => {
+  const RECEIPT_KEY = 'expense/receipt.pdf';
+  const makeSigningService = (expenseDAO: Record<string, jest.Mock>) => {
+    const s3Service = {
+      signFileUrls: jest.fn(async (items: { url: string; key: string }[]) =>
+        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+      ),
+    };
+    const service = new ExpenseService({
+      expenseDAO: expenseDAO as any,
+      propertyDAO: {} as any,
+      propertyUnitDAO: {} as any,
+      paymentDAO: {} as any,
+      emitterService: { emit: jest.fn() } as any,
+      s3Service: s3Service as any,
+    });
+    return { service, s3Service };
+  };
+  const withReceipt = () =>
+    populatedExpense({
+      receipt: { url: `https://bucket.s3.amazonaws.com/${RECEIPT_KEY}`, key: RECEIPT_KEY },
+    });
+
+  it('returns a signed receipt link on the expense detail', async () => {
+    const { service } = makeSigningService({
+      findByExpuid: jest.fn().mockResolvedValue(withReceipt()),
+    });
+
+    const { data } = await service.getExpenseById(EXPUID, CUID);
+
+    expect(data.receipt?.url).toBe(`https://signed/${RECEIPT_KEY}`);
+  });
+
+  it('signs every receipt in a list in one call and skips expenses without one', async () => {
+    const { service, s3Service } = makeSigningService({
+      findByClient: jest.fn().mockResolvedValue({
+        items: [withReceipt(), populatedExpense({ expuid: 'EXP_NO_RECEIPT' })],
+        pagination: { total: 2 },
+      }),
+    });
+
+    const { data } = await service.listExpenses(CUID, {} as any);
+
+    expect(s3Service.signFileUrls).toHaveBeenCalledTimes(1);
+    expect(s3Service.signFileUrls.mock.calls[0][0]).toHaveLength(1);
+    expect(data.items[0].receipt?.url).toBe(`https://signed/${RECEIPT_KEY}`);
+    expect(data.items[1].receipt).toBeUndefined();
+  });
+
+  it('leaves an older receipt without an S3 key unsigned instead of failing', async () => {
+    const storedUrl = 'https://bucket.s3.amazonaws.com/expense/old.pdf';
+    const { service, s3Service } = makeSigningService({
+      findByExpuid: jest.fn().mockResolvedValue(populatedExpense({ receipt: { url: storedUrl } })),
+    });
+
+    const { data } = await service.getExpenseById(EXPUID, CUID);
+
+    expect(s3Service.signFileUrls).toHaveBeenCalledWith([]);
+    expect(data.receipt?.url).toBe(storedUrl);
   });
 });

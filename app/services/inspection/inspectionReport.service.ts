@@ -156,16 +156,16 @@ export class InspectionReportService {
       ? `inspection_report_${iuid}_${Date.now()}.pdf`
       : `inspection_report_${iuid}.pdf`;
 
+    // The old key is kept so the worker can delete that PDF once the new one is saved. The UI
+    // only offers a download while status is 'active', so a pending report never serves it.
     await this.inspectionDAO.updateById(inspection._id.toString(), {
       $set: {
-        reportDocument: {
-          url: '',
-          key: '',
-          filename,
-          status: 'pending',
-          generatedAt: new Date(),
-        },
+        'reportDocument.url': '',
+        'reportDocument.filename': filename,
+        'reportDocument.status': 'pending',
+        'reportDocument.generatedAt': new Date(),
       },
+      $unset: { 'reportDocument.error': 1 },
     });
 
     try {

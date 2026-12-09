@@ -52,8 +52,9 @@ export class UploadQueue extends BaseQueue {
   }
 
   /**
-   * Virus-scans uploaded files in S3. If the scanner is down the job retries for about an hour,
-   * so a file is never treated as clean without a scan.
+   * Virus-scans uploaded files in S3. If the scanner is down the job retries 5 more times with
+   * backoff (1, 2, 4, 8, 16 min — about 31 min in all), then lands in the DLQ with the other
+   * permanent failures, so a file is never treated as clean without a scan.
    */
   addToScanQueue(data: MediaScanJobData) {
     return this.addJobToQueue(JOB_NAME.MEDIA_SCAN_JOB, data, {

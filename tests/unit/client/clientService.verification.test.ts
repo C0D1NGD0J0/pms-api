@@ -33,6 +33,7 @@ describe('ClientService - Account Verification', () => {
     } as any;
 
     clientService = new ClientService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO: mockClientDAO,
       propertyDAO: {} as any,
       propertyUnitDAO: {} as any,
@@ -127,6 +128,7 @@ describe('ClientService - Account Verification', () => {
 
     const buildService = () =>
       new ClientService({
+        s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
         clientDAO: mockClientDAO,
         propertyDAO: {} as any,
         propertyUnitDAO: {} as any,

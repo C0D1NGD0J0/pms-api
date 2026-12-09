@@ -58,6 +58,7 @@ const makeService = (overrides: Record<string, any> = {}) => {
       propertyUnitDAO: { findFirst: jest.fn() } as any,
       paymentDAO: {} as any,
       emitterService,
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     }),
     expenseDAO,
     emitterService,

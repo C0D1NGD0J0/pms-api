@@ -321,6 +321,25 @@ describe('InvoiceService - receipt PDF job', () => {
     expect(pdfGeneratorService.generatePdf).not.toHaveBeenCalled();
   });
 
+  it('skips an invoice job when the payment already has a document', async () => {
+    const paymentDAO = {
+      findFirst: jest
+        .fn()
+        .mockReturnValue(
+          Promise.resolve(makePayment({ invoiceDocument: { key: 'payment-receipt/r.pdf' } }))
+        ),
+    } as any;
+    const pdfGeneratorService = { generatePdf: jest.fn() };
+    const { service } = makeService({ paymentDAO, pdfGeneratorService });
+
+    await service.generatePdfForJob({
+      ...receiptJob,
+      resource: { resourceId: PYTUID, resourceName: 'payment-invoice' },
+    } as any);
+
+    expect(pdfGeneratorService.generatePdf).not.toHaveBeenCalled();
+  });
+
   it('tells the tenant and fails the job when rendering fails', async () => {
     const paymentDAO = {
       findFirst: jest.fn().mockReturnValue(Promise.resolve(paidPayment())),

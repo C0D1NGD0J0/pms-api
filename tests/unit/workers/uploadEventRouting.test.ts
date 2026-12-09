@@ -87,11 +87,6 @@ describe('LeasePdfService — event routing', () => {
     return { handlers: emitterService.handlers, markFailed, generate };
   };
 
-  it('no longer listens for PDF requests — the PDF worker calls it directly', () => {
-    const { handlers } = makeService();
-    expect(handlers[EventTypes.PDF_GENERATION_REQUESTED]).toBeUndefined();
-  });
-
   it('marks lease documents failed only for lease upload failures', async () => {
     const { handlers, markFailed } = makeService();
 

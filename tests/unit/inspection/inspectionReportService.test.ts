@@ -84,6 +84,24 @@ describe('InspectionReportService.generateReport (API side)', () => {
     );
   });
 
+  it('keeps the stored key while pending, so the worker can delete the old PDF', async () => {
+    const { service, mocks } = makeService(
+      makeInspection({
+        reportDocument: { status: 'active', key: 'inspection/old.pdf', filename: 'r.pdf' },
+      })
+    );
+
+    await service.generateReport(CUID, IUID, true, true, 'manager', REQUESTER);
+
+    const [, update] = mocks.inspectionDAO.updateById.mock.calls[0];
+    expect(update.$set).toEqual(
+      expect.objectContaining({ 'reportDocument.status': 'pending', 'reportDocument.url': '' })
+    );
+    expect(update.$set).not.toHaveProperty('reportDocument.key');
+    expect(update.$set).not.toHaveProperty('reportDocument');
+    expect(update.$unset).toEqual({ 'reportDocument.error': 1 });
+  });
+
   it('only lets managers generate', async () => {
     const { service } = makeService(makeInspection());
     await expect(

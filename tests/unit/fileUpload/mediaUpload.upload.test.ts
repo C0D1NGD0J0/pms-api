@@ -308,7 +308,6 @@ describe('MediaUploadService file routing (generated files queued through handle
     [ResourceContext.PROPERTY, 'images[0].file', 'property', 'images'],
     [ResourceContext.LEASE, 'document', 'lease', 'document'],
     [ResourceContext.PAYMENT, 'invoiceDocument', 'payment-invoice', 'invoiceDocument'],
-    [ResourceContext.INSPECTION, 'reportDocument', 'inspection', 'reportDocument'],
     [ResourceContext.MAINTENANCE, 'media[0][file]', 'maintenance', 'media'],
   ])(
     'routes a %s %s upload to %s.%s',

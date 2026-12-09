@@ -294,7 +294,7 @@ export class BaseQueue<T extends JobData = JobData> {
             {
               originalJobId: job.id,
               originalQueue: this.queue.name,
-              // Uploaded file contents stay out of the DLQ (it keeps jobs indefinitely)
+              // Job data holds no file bytes (CSV jobs carry only an S3 key), so it's kept as-is
               data: job.data,
               failedReason: err.message,
               failedStack: err.stack,

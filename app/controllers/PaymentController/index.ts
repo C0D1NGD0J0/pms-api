@@ -537,17 +537,12 @@ export class PaymentController {
     }
     const { notes, decision } = req.body as { notes?: string; decision?: 'approve' | 'reject' };
 
+    // An approved tenant proof emits PAYMENT_SUCCEEDED, whose listener queues the receipt PDF.
+    // Don't queue another document here: both write invoiceDocument, and the last one would win.
     const result = await this.paymentService.reviewManualPayment(cuid, pytuid, reviewerId, {
       notes,
       decision,
     });
-
-    // An approved tenant proof was just recorded as a manual payment: build its receipt PDF
-    if (decision === 'approve' && result.data?.tenantProof) {
-      this.invoiceService.requestInvoice(pytuid, cuid).catch((err) => {
-        this.log.warn({ err, pytuid, cuid }, 'Background receipt generation failed to queue');
-      });
-    }
     return res.status(200).json(result);
   }
 

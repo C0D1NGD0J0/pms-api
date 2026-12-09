@@ -991,11 +991,18 @@ export const requirePropertyPermission = (action: PermissionAction | string) => 
       { pid, cuid, deletedAt: null },
       { projection: { managedBy: 1, assignedStaff: 1 } }
     );
-    return {
-      resourceId: pid,
-      ownerId: property?.managedBy?.toString(),
-      assignedUsers: (property?.assignedStaff ?? []).map((staffId) => staffId.toString()),
-    };
+    const managedBy = property?.managedBy?.toString();
+    const assignedUsers = (property?.assignedStaff ?? []).map((staffId) => staffId.toString());
+
+    // Staff grants are scoped by assignment (:assigned), and the staff member managing the
+    // property counts as assigned. An ownerId here would force a :mine/:any check instead.
+    if (currentuser.client.role === ROLES.STAFF) {
+      return {
+        resourceId: pid,
+        assignedUsers: managedBy ? [...assignedUsers, managedBy] : assignedUsers,
+      };
+    }
+    return { resourceId: pid, ownerId: managedBy, assignedUsers };
   });
 };
 

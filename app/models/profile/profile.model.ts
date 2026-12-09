@@ -43,7 +43,7 @@ const ProfileSchema = new Schema<IProfileDocument>(
       avatar: {
         url: {
           type: String,
-          default: 'http://lorempixel.com/450/450/?random=456',
+          default: '',
         },
         filename: String,
         key: String,

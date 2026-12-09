@@ -41,7 +41,11 @@ jest.mock('@shared/languages/language.service', () => ({
 }));
 
 import { PermissionService } from '@services/permission/permission.service';
-import { requirePermissionWithContext, requirePermission } from '@shared/middlewares';
+import {
+  requirePermissionWithContext,
+  requirePropertyPermission,
+  requirePermission,
+} from '@shared/middlewares';
 
 const CUID = 'client-abc-123';
 const STAFF_ID = 'staff-sub-1';
@@ -171,5 +175,78 @@ describe('staff scope fallback — requirePermissionWithContext', () => {
     );
     allowed(await run(middleware, makeReq()));
     denied(await run(middleware, makeReq('security')));
+  });
+});
+
+describe('requirePropertyPermission — staff property edits', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  // Every property has a manager; the middleware reads managedBy/assignedStaff from it
+  const OTHER_MANAGER = 'manager-sub-9';
+
+  function makePropertyReq(
+    department: string,
+    property: { managedBy: string; assignedStaff: string[] } | null
+  ): Partial<AppRequest> {
+    const req = makeReq(department);
+    req.params = { cuid: CUID, pid: 'pid-1' };
+    (req.container as any).cradle.propertyDAO = {
+      findFirst: jest.fn().mockResolvedValue(property),
+    };
+    return req;
+  }
+
+  const update = () => requirePropertyPermission(PermissionAction.UPDATE);
+
+  it('lets management staff edit any property', async () => {
+    // Managed by someone else on purpose: only the :any grant can allow this
+    allowed(
+      await run(
+        update(),
+        makePropertyReq('management', { managedBy: OTHER_MANAGER, assignedStaff: [] })
+      )
+    );
+  });
+
+  it('lets operations staff edit the properties they are assigned to or manage', async () => {
+    allowed(
+      await run(
+        update(),
+        makePropertyReq('operations', { managedBy: OTHER_MANAGER, assignedStaff: [STAFF_ID] })
+      )
+    );
+    allowed(
+      await run(update(), makePropertyReq('operations', { managedBy: STAFF_ID, assignedStaff: [] }))
+    );
+    denied(
+      await run(
+        update(),
+        makePropertyReq('operations', {
+          managedBy: OTHER_MANAGER,
+          assignedStaff: ['other-staff'],
+        })
+      )
+    );
+  });
+
+  it('denies staff without :any when the property does not exist', async () => {
+    // No property means no assignees to match, so this is a 403 rather than a 404
+    denied(await run(update(), makePropertyReq('operations', null)));
+  });
+
+  it('lets management staff through to the handler when the property does not exist', async () => {
+    // :any skips the lookup; the handler then answers 404
+    allowed(await run(update(), makePropertyReq('management', null)));
+  });
+
+  it('keeps maintenance, accounting and security staff read-only', async () => {
+    for (const department of ['maintenance', 'accounting', 'security']) {
+      denied(
+        await run(
+          update(),
+          makePropertyReq(department, { managedBy: STAFF_ID, assignedStaff: [STAFF_ID] })
+        )
+      );
+    }
   });
 });

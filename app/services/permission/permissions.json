@@ -71,13 +71,6 @@
       "user": ["read:mine", "update:mine", "delete:mine"],
       "client": ["read:mine"],
       "property": ["read:any", "list:any"],
-      "tenant": ["read:any", "list:any"],
-      "vendor": ["read:any", "list:any"],
-      "lease": ["read:any", "list:any"],
-      "maintenance": ["read:any", "list:any"],
-      "payment": ["read:any", "list:any"],
-      "report": ["read:any", "list:any"],
-      "expense": ["read:any", "list:any"],
       "departments": {
         "accounting": {
           "payment": ["read:any", "list:any", "create:any", "update:any"],
@@ -88,7 +81,9 @@
           "property": ["read:any", "list:any"],
           "user": ["read:any", "list:any", "read:mine", "update:mine", "delete:mine"],
           "client": ["read:mine"],
-          "facility": ["create:any", "read:any", "update:any", "delete:any", "list:any"]
+          "facility": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
+          "vendor": ["read:any", "list:any"],
+          "maintenance": ["read:any", "list:any"]
         },
         "maintenance": {
           "maintenance": ["read:assigned", "update:assigned", "list:assigned"],
@@ -96,7 +91,8 @@
           "user": ["read:mine", "update:mine", "delete:mine"],
           "inspection": ["read:any", "list:any"],
           "vendor": ["read:any", "list:any"],
-          "client": ["read:mine"]
+          "client": ["read:mine"],
+          "tenant": ["read:assigned", "list:assigned"]
         },
         "operations": {
           "property": ["read:any", "update:assigned", "list:any"],
@@ -106,10 +102,11 @@
           "payment": ["read:any", "list:any"],
           "user": ["read:any", "list:any", "read:mine", "update:mine", "delete:mine"],
           "vendor": ["read:any", "list:any"],
-          "inspection": ["read:any", "list:any"],
+          "inspection": ["create:any", "read:any", "update:any", "list:any"],
           "report": ["read:any"],
           "expense": ["read:any", "list:any"],
-          "client": ["read:mine"]
+          "client": ["read:mine"],
+          "facility": ["read:any", "list:any", "create:any"]
         },
         "management": {
           "property": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
@@ -136,10 +133,10 @@
           "property": ["read:any", "list:any"],
           "guest_pass": ["read:assigned", "list:assigned", "update:assigned"],
           "user": ["read:mine", "update:mine", "delete:mine"],
-          "client": ["read:mine"]
+          "client": ["read:mine"],
+          "tenant": ["read:assigned", "list:assigned"]
         }
-      },
-      "facility": ["read:any", "list:any"]
+      }
     },
     "tenant": {
       "property": ["read:mine"],

@@ -86,7 +86,7 @@ describe('vendor routes — GET /:cuid (vendor list) checks vendor:list', () => 
     expect(mockController.getFilteredVendors).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['operations', 'maintenance', 'management', undefined])(
+  it.each(['operations', 'maintenance', 'management', 'accounting'])(
     'allows staff in the %s department',
     async (department) => {
       const res = await listVendors(ROLES.STAFF, department);
@@ -95,8 +95,8 @@ describe('vendor routes — GET /:cuid (vendor list) checks vendor:list', () => 
     }
   );
 
-  // accounting held user:read:any (the old check) but has no vendor grant
-  it.each(['accounting', 'security'])('forbids staff in the %s department', async (department) => {
+  // Security has no vendor grant; staff without a department keep only the minimal base grants
+  it.each(['security', undefined])('forbids staff in the %s department', async (department) => {
     const res = await listVendors(ROLES.STAFF, department);
 
     expect(res.status).toBe(403);

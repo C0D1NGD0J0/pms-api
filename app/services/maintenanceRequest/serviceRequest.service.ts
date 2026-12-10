@@ -23,6 +23,7 @@ import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { assertRecordOwnership } from '@utils/authorization.utils';
 import { TenantPaymentStatus } from '@interfaces/invoice.interface';
 import ROLES, { ROLE_GROUPS } from '@shared/constants/roles.constants';
+import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { ExtractedMediaFile, UploadResult } from '@interfaces/utils.interface';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
@@ -302,8 +303,14 @@ export class MaintenanceRequestService {
     }
 
     if (ROLE_GROUPS.PROPERTY_STAFF_ROLES.includes(currentuser.client.role as any)) {
-      // Staff see the work they are doing (assigned technician), the work they dispatched,
-      // and the requests they filed
+      // Departments granted maintenance read:any in permissions.json (accounting, operations,
+      // management) see every request in the client — e.g. accounting opening a job they pay for
+      const maintenanceGrants =
+        getStaffGrantSet(currentuser.employeeInfo?.department)['maintenance'] ?? [];
+      if (maintenanceGrants.includes('read:any')) return {};
+
+      // Everyone else sees the work they are doing (assigned technician), the work they
+      // dispatched, and the requests they filed
       const staffId = new Types.ObjectId(currentuser.sub);
       return {
         $or: [

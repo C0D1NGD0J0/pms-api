@@ -69,6 +69,19 @@ export interface IFacilityLedgerEntry {
   cuid: string;
 }
 
+export interface IFacilityMeterReading {
+  // Photo of the meter, the tenant-visible proof for this charge
+  photo?: { key: string; url?: string };
+  // What AI read from the photo, kept next to the confirmed value as an audit trail
+  aiSuggestedReading?: number | null;
+  ratePerUnitInCents: number;
+  previousReading: number;
+  currentReading: number;
+  meterReset?: boolean;
+  unitLabel: string;
+  usage: number;
+}
+
 /** One facility a property bills for, e.g. "Diesel", "Security", "Borehole water". */
 export interface IFacilityItem {
   meter?: { unitLabel: string; ratePerUnitInCents: number };
@@ -79,15 +92,6 @@ export interface IFacilityItem {
   name: string;
   // Stable id so lease overrides and ledger rows keep pointing at the right item after edits
   key: string;
-}
-
-export interface IFacilityMeterReading {
-  ratePerUnitInCents: number;
-  previousReading: number;
-  currentReading: number;
-  meterReset?: boolean;
-  unitLabel: string;
-  usage: number;
 }
 
 /**
@@ -112,5 +116,12 @@ export interface ILeaseFacilitySettings {
   settledAt?: Date | null;
   enabled: boolean;
 }
+
+/** Warning codes on an AI meter suggestion; the frontend turns each into a message. */
+export type MeterScanWarning =
+  | 'unusually_high'
+  | 'lower_than_last'
+  | 'low_confidence'
+  | 'unreadable';
 
 export type FacilityBalanceStatus = 'healthy' | 'low' | 'owing';

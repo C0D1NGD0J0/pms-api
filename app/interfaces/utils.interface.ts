@@ -233,6 +233,7 @@ export interface ResourceInfo {
     | 'guest-pass'
     | 'inspection'
     | 'expense'
+    | 'facility'
     | 'payment'
     | 'property-unit'; //name of the resource
   resourceType: 'image' | 'video' | 'document' | 'unknown'; //type of the file

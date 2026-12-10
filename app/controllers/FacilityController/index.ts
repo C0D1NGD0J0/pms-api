@@ -1,14 +1,63 @@
+import fs from 'fs';
 import { Response } from 'express';
 import { t } from '@shared/languages';
 import { httpStatusCodes } from '@utils/constants';
+import { BadRequestError } from '@shared/customErrors';
 import { AppRequest } from '@interfaces/utils.interface';
+import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { FacilityService, IRequestingUser } from '@services/facility/facility.service';
 
 export class FacilityController {
   private readonly facilityService: FacilityService;
+  private readonly mediaUploadService: MediaUploadService;
 
-  constructor({ facilityService }: { facilityService: FacilityService }) {
+  constructor({
+    facilityService,
+    mediaUploadService,
+  }: {
+    facilityService: FacilityService;
+    mediaUploadService: MediaUploadService;
+  }) {
     this.facilityService = facilityService;
+    this.mediaUploadService = mediaUploadService;
+  }
+
+  async scanMeterReading(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const { luid, itemKey } = req.body;
+    const file = req.scannedFiles?.[0];
+    if (!file) {
+      throw new BadRequestError({ message: t('facility.errors.meterPhotoRequired') });
+    }
+
+    // Read the image first: the upload below removes the temporary file
+    const buffer = await fs.promises.readFile(file.path);
+    const [photo] = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'facility',
+      resourceId: luid,
+      fieldName: 'meterPhoto',
+      actorId: req.context.currentuser!.sub,
+    });
+
+    try {
+      const data = await this.facilityService.scanMeterReading(
+        cuid,
+        pid,
+        { luid, itemKey },
+        { buffer, mimeType: file.mimeType },
+        photo?.key ? { key: photo.key, url: photo.url } : null,
+        req.context.currentuser!.sub
+      );
+      return res.status(httpStatusCodes.OK).json({ success: true, data });
+    } catch (error) {
+      // The scan was refused (e.g. unit not on the wallet): don't leave the photo in storage
+      if (photo) {
+        await this.mediaUploadService
+          .removeUploadedFiles([photo], { deleteAssets: true })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   private requestingUser(req: AppRequest): IRequestingUser {

@@ -17,7 +17,9 @@ import {
   requireFeature,
   basicLimiter,
   idempotency,
+  scanFileNow,
   requireRole,
+  diskUpload,
 } from '@shared/middlewares';
 
 export const router: Router = express.Router();
@@ -124,6 +126,24 @@ router.post(
     body: FacilityValidations.meterReadings,
   }),
   asyncWrapper((req, res) => resolveController(req).recordMeterReadings(req, res))
+);
+
+// AI reads a meter photo and suggests the reading — nothing is charged until staff confirm it
+router.post(
+  '/:cuid/properties/:pid/meter-readings/scan',
+  basicLimiter({ max: 10, windowMs: 60 * 1000 }),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
+  requireNotSuspended,
+  requireVerifiedClient,
+  requireActiveSubscription,
+  diskUpload(['photo']),
+  scanFileNow,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.meterScan,
+  }),
+  asyncWrapper((req, res) => resolveController(req).scanMeterReading(req, res))
 );
 
 // ── Lease (staff + the lease's own tenant) ─────────────────────────────────

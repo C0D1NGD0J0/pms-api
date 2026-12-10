@@ -1,3 +1,4 @@
+import { ForbiddenError } from '@shared/customErrors';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { InvoiceAIService } from '@services/ai/invoiceAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -118,6 +119,26 @@ describe('InvoiceAIService', () => {
       expect(result.success).toBe(false);
       expect(result.data).toBeNull();
       expect(result.message).toBeDefined();
+    });
+
+    it('returns the budget message when the monthly AI budget is used up', async () => {
+      (mockFeatureFlagService.isEnabled as jest.Mock).mockReturnValue(true);
+      (mockAnthropicService.createVisionMessage as jest.Mock).mockReturnValue(
+        Promise.reject(new ForbiddenError({ message: 'AI budget reached' }))
+      );
+
+      const result = await service.extractInvoiceData(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'test-cuid'
+      );
+
+      expect(result).toEqual({ success: false, data: null, message: 'AI budget reached' });
+      expect(mockAnthropicService.createVisionMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ usage: { cuid: 'test-cuid', feature: 'invoiceScanning' } })
+      );
     });
 
     it('returns failure when confidence is below threshold', async () => {

@@ -85,7 +85,8 @@ export class AIService {
   async categorizeMaintenanceRequest(
     title: string,
     description: string,
-    planName: PlanName
+    planName: PlanName,
+    cuid: string
   ): Promise<IAICategorizationResult | null> {
     if (!this.featureFlagService.isEnabled(FeatureFlag.AI_MAINTENANCE_TRIAGE)) {
       return null;
@@ -106,7 +107,7 @@ export class AIService {
       const result = await this.anthropicService.createMessage(
         MAINTENANCE_TRIAGE_PROMPT,
         userContent,
-        { temperature: 0.2 }
+        { temperature: 0.2, usage: { cuid, feature: 'maintenanceTriage' } }
       );
 
       // Strip markdown code fences the model occasionally wraps around JSON
@@ -164,7 +165,8 @@ export class AIService {
   async selectBestVendor(
     title: string,
     description: string,
-    candidates: IVendorCandidate[]
+    candidates: IVendorCandidate[],
+    cuid: string
   ): Promise<IVendorSelectionResult> {
     const fallback: IVendorSelectionResult = {
       vendorId: candidates[0].vendorId,
@@ -187,7 +189,7 @@ export class AIService {
       const result = await this.anthropicService.createMessage(
         VENDOR_SELECTION_PROMPT,
         userContent,
-        { temperature: 0.2 }
+        { temperature: 0.2, usage: { cuid, feature: 'vendorSelection' } }
       );
 
       const rawJson = result.content

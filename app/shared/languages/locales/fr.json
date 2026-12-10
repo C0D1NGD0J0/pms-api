@@ -1197,7 +1197,8 @@
       "reasonRequired": "Un motif est requis pour ajuster le solde.",
       "noItems": "Ajoutez d'abord au moins un service à cette propriété.",
       "leaseStillActive": "Le solde des charges communes ne peut être réglé qu'après la fin du bail.",
-      "topUpInProgress": "Une recharge des charges communes de ce bail est en cours de paiement en ligne. Attendez la fin du paiement, puis réessayez."
+      "topUpInProgress": "Une recharge des charges communes de ce bail est en cours de paiement en ligne. Attendez la fin du paiement, puis réessayez.",
+      "duplicateItemKey": "Chaque service ne peut apparaître qu’une seule fois."
     },
     "notifications": {
       "lowBalanceTitle": "Solde des charges communes bas",

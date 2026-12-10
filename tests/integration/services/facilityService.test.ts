@@ -388,7 +388,7 @@ describe('FacilityService (integration)', () => {
           lowBalanceThresholdInCents: 0,
           items: [{ ...withoutKeys()[0], key: 'forged-key' }],
         })
-      ).rejects.toThrow(BadRequestError);
+      ).rejects.toThrow(/itemNotFound|not found/i);
       const stored = (await Property.findById(property._id).lean())!;
       expect(stored.facility!.items).toHaveLength(4);
     });
@@ -400,7 +400,7 @@ describe('FacilityService (integration)', () => {
           lowBalanceThresholdInCents: 0,
           items: [facilitySettings.items[0], { ...facilitySettings.items[1], key: ITEM.security }],
         })
-      ).rejects.toThrow(BadRequestError);
+      ).rejects.toThrow(/duplicateItemKey|only appear once/i);
     });
   });
 
@@ -1005,6 +1005,21 @@ describe('FacilityService (integration)', () => {
   // ── Adjustments ────────────────────────────────────────────────────────────
 
   describe('adjustBalance', () => {
+    it('should return the stored balance after the adjustment', async () => {
+      const tenant = await createTenantWithLease(property);
+      await fundWallet(tenant, 10000);
+
+      const result = await service.adjustBalance(
+        CUID,
+        tenant.lease.luid,
+        { amountInCents: -2500, reason: 'Duplicate diesel charge reversed' },
+        MANAGER_ID
+      );
+
+      expect(result.balanceInCents).toBe(await balanceOf(tenant.lease));
+      expect(result.balanceInCents).toBe(7500);
+    });
+
     it('should require a non-blank reason', async () => {
       const tenant = await createTenantWithLease(property);
 
@@ -1643,6 +1658,23 @@ describe('FacilityService (integration)', () => {
       expect(result).toEqual({ action: 'none', amountInCents: 0 });
       expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
       expect(await Payment.countDocuments()).toBe(0);
+    });
+
+    it('should still settle a later correction after a zero-balance settle', async () => {
+      const tenant = await createTenantWithLease(property, { status: LeaseStatus.TERMINATED });
+      await service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID);
+
+      await service.adjustBalance(
+        CUID,
+        tenant.lease.luid,
+        { amountInCents: 500, reason: 'Missed refund of a diesel overcharge' },
+        MANAGER_ID
+      );
+
+      await expect(service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID)).resolves.toEqual({
+        action: 'refunded',
+        amountInCents: 500,
+      });
     });
   });
 });

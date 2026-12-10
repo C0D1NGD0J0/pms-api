@@ -192,9 +192,11 @@ export class FacilityService {
     // lease overrides and meter history would attach to the wrong facility
     const existingKeys = new Set((property.facility?.items ?? []).map((item) => item.key));
     const submittedKeys = settings.items.map((item) => item.key).filter(Boolean) as string[];
-    const hasUnknownKey = submittedKeys.some((key) => !existingKeys.has(key));
-    if (hasUnknownKey || new Set(submittedKeys).size !== submittedKeys.length) {
+    if (submittedKeys.some((key) => !existingKeys.has(key))) {
       throw new BadRequestError({ message: t('facility.errors.itemNotFound') });
+    }
+    if (new Set(submittedKeys).size !== submittedKeys.length) {
+      throw new BadRequestError({ message: t('facility.errors.duplicateItemKey') });
     }
 
     const items: IFacilityItem[] = settings.items.map((item) => ({
@@ -212,19 +214,26 @@ export class FacilityService {
       items,
     };
 
-    await this.propertyDAO.update({ _id: property._id, cuid }, { $set: { facility } });
+    const updated = await this.propertyDAO.update(
+      { _id: property._id, cuid },
+      { $set: { facility } }
+    );
+    if (!updated?.facility) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
+    }
 
     await this.notifyTenantsOfSettingsChange(property).catch((error) =>
       this.log.error({ error, cuid, pid }, 'Failed to notify tenants of facility changes')
     );
 
-    return facility;
+    return updated.facility;
   }
 
   // ── Money in ──────────────────────────────────────────────────────────────
 
   private onPaymentSucceeded = async (payload: PaymentSucceededPayload): Promise<void> => {
-    if (payload.paymentType && payload.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    // Every PAYMENT_SUCCEEDED emitter sets paymentType, so other payments never cost a lookup
+    if (payload.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
     try {
       const payment = await this.paymentDAO.findFirst({
         pytuid: payload.pytuid,
@@ -499,13 +508,14 @@ export class FacilityService {
     }
 
     const leases = await this.getEnrolledLeases(cuid, property._id);
+    const lastReadings = await this.facilityLedgerDAO.getLastMeterReadings(
+      cuid,
+      leases.map((lease) => lease._id.toString()),
+      itemKey
+    );
     const rows = [];
     for (const lease of leases) {
-      const last = await this.facilityLedgerDAO.getLastMeterReading(
-        cuid,
-        lease._id.toString(),
-        itemKey
-      );
+      const last = lastReadings.get(lease._id.toString());
       rows.push({
         luid: lease.luid,
         unitNumber: lease.property.unitNumber ?? null,
@@ -546,15 +556,17 @@ export class FacilityService {
       leases.map((lease) => lease._id.toString())
     );
 
+    const lastReadings = await this.facilityLedgerDAO.getLastMeterReadings(
+      cuid,
+      leases.map((lease) => lease._id.toString()),
+      item.key
+    );
+
     const batchId = generateShortUID();
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const reading of input.readings) {
       const lease = leases.find((l) => l.luid === reading.luid)!;
-      const last = await this.facilityLedgerDAO.getLastMeterReading(
-        cuid,
-        lease._id.toString(),
-        item.key
-      );
+      const last = lastReadings.get(lease._id.toString());
       const previousReading = reading.meterReset ? 0 : (last?.meterReading?.currentReading ?? 0);
       if (reading.currentReading < previousReading) {
         throw new BadRequestError({
@@ -635,7 +647,8 @@ export class FacilityService {
       await this.publishWalletChange(lease, property);
     }
 
-    return { balanceInCents: previousBalance + input.amountInCents };
+    // Read back rather than add up, so a concurrent change is reflected in the answer
+    return { balanceInCents: await this.facilityLedgerDAO.getBalance(cuid, lease._id.toString()) };
   }
 
   /**
@@ -689,7 +702,14 @@ export class FacilityService {
 
     try {
       const balance = await this.facilityLedgerDAO.getBalance(cuid, lease._id.toString());
-      if (balance === 0) return { action: 'none', amountInCents: 0 };
+      if (balance === 0) {
+        // Nothing settled — release the claim so a later correction can still be settled
+        await this.leaseDAO.update(
+          { _id: lease._id, cuid },
+          { $unset: { 'fees.facility.settledAt': '' } }
+        );
+        return { action: 'none', amountInCents: 0 };
+      }
 
       const property = await this.getPropertyById(cuid, lease.property.id);
       const tenantProfileId = await this.getTenantProfileId(lease);

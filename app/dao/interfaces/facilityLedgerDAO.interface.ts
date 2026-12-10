@@ -9,16 +9,16 @@ export interface IFacilityLedgerDAO extends IBaseDAO<IFacilityLedgerEntryDocumen
     match: { leaseId?: string; propertyId?: string },
     range: { from?: Date; to?: Date }
   ): Promise<IFacilityCategoryTotal[]>;
+  getLastMeterReadings(
+    cuid: string,
+    leaseIds: string[],
+    itemKey: string
+  ): Promise<Map<string, IFacilityLedgerEntryDocument>>;
   listForLease(
     cuid: string,
     leaseId: string,
     opts?: IFindOptions
   ): ListResultWithPagination<IFacilityLedgerEntryDocument[]>;
-  getLastMeterReading(
-    cuid: string,
-    leaseId: string,
-    itemKey: string
-  ): Promise<IFacilityLedgerEntryDocument | null>;
   insertEntriesOnce(
     entries: Partial<IFacilityLedgerEntry>[]
   ): Promise<IFacilityLedgerEntryDocument[]>;

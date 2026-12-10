@@ -139,39 +139,46 @@ export class FacilityLedgerDAO
     }
   }
 
-  async getLastMeterReading(
+  /** Latest meter reading per lease for one metered item, in a single query. */
+  async getLastMeterReadings(
     cuid: string,
-    leaseId: string,
+    leaseIds: string[],
     itemKey: string
-  ): Promise<IFacilityLedgerEntryDocument | null> {
+  ): Promise<Map<string, IFacilityLedgerEntryDocument>> {
     try {
-      const result = await this.list(
+      if (leaseIds.length === 0) return new Map();
+
+      const rows = (await this.aggregate([
         {
-          cuid,
-          leaseId: new Types.ObjectId(leaseId),
-          itemKey,
-          'meterReading.currentReading': { $exists: true },
-          deletedAt: null,
+          $match: {
+            cuid,
+            leaseId: { $in: leaseIds.map((id) => new Types.ObjectId(id)) },
+            itemKey,
+            'meterReading.currentReading': { $exists: true },
+            deletedAt: null,
+          },
         },
-        { sort: { createdAt: -1 }, limit: 1 },
-        true
-      );
-      return result.items[0] ?? null;
+        { $sort: { createdAt: -1 } },
+        { $group: { _id: '$leaseId', latest: { $first: '$$ROOT' } } },
+      ])) as unknown as { _id: Types.ObjectId; latest: IFacilityLedgerEntryDocument }[];
+
+      return new Map(rows.map((row) => [row._id.toString(), row.latest]));
     } catch (error: any) {
-      this.log.error({ error, cuid, leaseId, itemKey }, 'Error fetching last meter reading');
+      this.log.error({ error, cuid, itemKey }, 'Error fetching last meter readings');
       throw this.throwErrorHandler(error);
     }
   }
 
   /**
-   * Soft-deletes every entry created in one batch (a charge round or a meter-reading round)
-   * so it can be replaced. periodStart is cleared so the unique index allows a re-charge.
+   * Soft-deletes every entry created in one batch (a manager's charge round or a meter-reading
+   * round) so it can be replaced. Only manager-entered rows carry a batchId — the cron's
+   * fixed-item charges don't, so they can never be deleted (and re-created) this way.
    */
   async softDeleteBatch(cuid: string, propertyId: string, batchId: string): Promise<number> {
     try {
       const result = await this.updateMany(
         { cuid, propertyId: new Types.ObjectId(propertyId), batchId, deletedAt: null },
-        { $set: { deletedAt: new Date() }, $unset: { periodStart: '' } }
+        { $set: { deletedAt: new Date() } }
       );
       return result.modifiedCount;
     } catch (error: any) {

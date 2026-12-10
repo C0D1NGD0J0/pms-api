@@ -68,7 +68,7 @@ FacilityLedgerEntrySchema.index(
 );
 
 // A fixed item is charged at most once per lease per billing period, even if the cron re-runs.
-// Soft-deleting an entry unsets periodStart so the period can be charged again.
+// Only the cron's fixed charges set periodStart; manager batches (which can be deleted) don't.
 FacilityLedgerEntrySchema.index(
   { leaseId: 1, itemKey: 1, periodStart: 1 },
   { unique: true, partialFilterExpression: { periodStart: { $exists: true } } }

@@ -1,5 +1,8 @@
 import { RedisService } from '@database/index';
 import { BaseCache } from '@caching/base.cache';
+import { SubscriptionDAO } from '@dao/subscriptionDAO';
+import { PlanName } from '@interfaces/subscription.interface';
+import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 
 interface CostRecord {
   breakdown: Record<string, number>;
@@ -9,34 +12,52 @@ interface CostRecord {
   cuid: string;
 }
 
-interface AIBudgetConfig {
-  alertThresholdPercent: number;
-  monthlyBudgetUSD: number;
-}
-
-const DEFAULT_BUDGET: AIBudgetConfig = {
-  alertThresholdPercent: 80,
-  monthlyBudgetUSD: 100,
-};
+// Warn in the logs once a client has used this share of its plan's monthly budget
+const ALERT_THRESHOLD_PERCENT = 80;
 
 const KEY_PREFIX = 'ai-cost';
 
+/**
+ * Tracks estimated Anthropic spend per client per calendar month in Redis
+ * (`ai-cost:{cuid}:{YYYY-MM}`). The budget comes from the client's plan
+ * (`limits.aiMonthlyBudgetUSD` in platform.config.json); linked accounts use
+ * the plan of the subscription they share.
+ */
 export class AICostService extends BaseCache {
-  constructor({ redisService }: { redisService: RedisService }) {
+  private readonly subscriptionDAO: SubscriptionDAO;
+
+  constructor({
+    redisService,
+    subscriptionDAO,
+  }: {
+    redisService: RedisService;
+    subscriptionDAO: SubscriptionDAO;
+  }) {
     super({ redisService });
+    this.subscriptionDAO = subscriptionDAO;
   }
 
   async canAnalyze(cuid: string): Promise<{ allowed: boolean; reason?: string }> {
-    const record = await this.getMonthlyRecord(cuid);
+    const [record, budgetUSD] = await Promise.all([
+      this.getMonthlyRecord(cuid),
+      this.getMonthlyBudgetUSD(cuid),
+    ]);
 
-    if (record.totalCostUSD >= DEFAULT_BUDGET.monthlyBudgetUSD) {
+    if (record.totalCostUSD >= budgetUSD) {
       return {
         allowed: false,
-        reason: `Monthly AI budget exhausted ($${record.totalCostUSD.toFixed(2)} / $${DEFAULT_BUDGET.monthlyBudgetUSD})`,
+        reason: `Monthly AI budget exhausted ($${record.totalCostUSD.toFixed(2)} / $${budgetUSD})`,
       };
     }
 
     return { allowed: true };
+  }
+
+  /** The client's plan budget; 0 (no AI) when the client has no subscription. */
+  async getMonthlyBudgetUSD(cuid: string): Promise<number> {
+    const subscription = await this.subscriptionDAO.findFirst({ cuid }, undefined, { planName: 1 });
+    if (!subscription?.planName) return 0;
+    return subscriptionPlanConfig.getAIMonthlyBudgetUSD(subscription.planName as PlanName);
   }
 
   async recordCost(
@@ -56,14 +77,15 @@ export class AICostService extends BaseCache {
       const ttl = this.getMonthEndTTL();
       await this.setItem(this.getKey(cuid), this.serialize(record), ttl);
 
-      const usagePercent = (record.totalCostUSD / DEFAULT_BUDGET.monthlyBudgetUSD) * 100;
+      const budgetUSD = await this.getMonthlyBudgetUSD(cuid);
+      const usagePercent = budgetUSD > 0 ? (record.totalCostUSD / budgetUSD) * 100 : 100;
 
       this.log.info(
         { cuid, feature, costUSD, inputTokens, outputTokens, monthlyTotal: record.totalCostUSD },
         'AI cost recorded'
       );
 
-      if (usagePercent >= DEFAULT_BUDGET.alertThresholdPercent) {
+      if (usagePercent >= ALERT_THRESHOLD_PERCENT) {
         this.log.warn(
           { cuid, feature, usagePercent: usagePercent.toFixed(1), totalCost: record.totalCostUSD },
           'AI budget threshold reached'
@@ -75,14 +97,14 @@ export class AICostService extends BaseCache {
   }
 
   async getUsage(cuid: string): Promise<{ budgetUSD: number; usagePercent: number } & CostRecord> {
-    const record = await this.getMonthlyRecord(cuid);
+    const [record, budgetUSD] = await Promise.all([
+      this.getMonthlyRecord(cuid),
+      this.getMonthlyBudgetUSD(cuid),
+    ]);
     return {
       ...record,
-      budgetUSD: DEFAULT_BUDGET.monthlyBudgetUSD,
-      usagePercent:
-        DEFAULT_BUDGET.monthlyBudgetUSD > 0
-          ? (record.totalCostUSD / DEFAULT_BUDGET.monthlyBudgetUSD) * 100
-          : 0,
+      budgetUSD,
+      usagePercent: budgetUSD > 0 ? (record.totalCostUSD / budgetUSD) * 100 : 0,
     };
   }
 

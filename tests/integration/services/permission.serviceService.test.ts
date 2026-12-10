@@ -182,9 +182,10 @@ describe('PermissionService Integration Tests', () => {
       const result = await permissionService.populateUserPermissions(staffNoDept);
 
       expect(result.permissions).toBeDefined();
-      // Should have base staff permissions (read access)
+      // Staff without a department keep only the minimal base: property read, own user/client.
+      // Tenant, lease, payment and other data access comes from the department.
       expect(result.permissions).toContain('property:read:any');
-      expect(result.permissions).toContain('tenant:read:any');
+      expect(result.permissions).not.toContain('tenant:read:any');
       // But NOT create/update permissions
       expect(result.permissions).not.toContain('payment:create:any');
       expect(result.permissions).not.toContain('property:create:any');
@@ -705,7 +706,8 @@ describe('PermissionService Integration Tests', () => {
 
       expect(perms).toBeDefined();
       expect(perms.property).toContain('read:any');
-      expect(perms.tenant).toContain('read:any');
+      // Tenant access comes from the department, not the staff base grants
+      expect(perms.tenant).toBeUndefined();
     });
 
     it('should return tenant permissions', () => {

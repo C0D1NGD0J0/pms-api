@@ -109,7 +109,8 @@
         "manualRecordQuota": 3,
         "maxReportsPerMonth": 0,
         "maxReportSections": 0,
-        "maxReportEmails": 0
+        "maxReportEmails": 0,
+        "aiMonthlyBudgetUSD": 0
       },
       "features": {
         "eSignature": false,
@@ -186,7 +187,8 @@
         "manualRecordQuota": 15,
         "maxReportsPerMonth": 0,
         "maxReportSections": 0,
-        "maxReportEmails": 0
+        "maxReportEmails": 0,
+        "aiMonthlyBudgetUSD": 25
       },
       "features": {
         "aiTriage": true,
@@ -263,7 +265,8 @@
         "manualRecordQuota": 30,
         "maxReportsPerMonth": 10,
         "maxReportSections": 9,
-        "maxReportEmails": 10
+        "maxReportEmails": 10,
+        "aiMonthlyBudgetUSD": 100
       },
       "features": {
         "eSignature": true,
@@ -342,7 +345,8 @@
         "manualRecordQuota": -1,
         "maxReportsPerMonth": -1,
         "maxReportSections": 9,
-        "maxReportEmails": 25
+        "maxReportEmails": 25,
+        "aiMonthlyBudgetUSD": 200
       },
       "features": {
         "eSignature": true,

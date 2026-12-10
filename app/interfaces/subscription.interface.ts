@@ -79,6 +79,7 @@ export interface ISubscriptionPlansConfig {
     maxReportsPerMonth?: number;
     maxReportSections?: number;
     maxReportEmails?: number;
+    aiMonthlyBudgetUSD?: number;
   };
   transactionFeePercent: number;
   disabledFeatures?: string[];

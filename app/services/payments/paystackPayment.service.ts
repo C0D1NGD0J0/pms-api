@@ -639,7 +639,10 @@ export class PaystackPaymentService {
     applicationFee: number
   ) {
     if (payment.paymentType === PaymentRecordType.MAINTENANCE) return {};
-    const takesPlatformFee = payment.paymentType !== PaymentRecordType.SECURITY_DEPOSIT;
+    // Deposits and facility wallet money are held for the tenant — no platform fee on either
+    const takesPlatformFee =
+      payment.paymentType !== PaymentRecordType.SECURITY_DEPOSIT &&
+      payment.paymentType !== PaymentRecordType.FACILITY_TOPUP;
     return {
       subaccount: processor.accountId,
       bearer: 'account' as const,

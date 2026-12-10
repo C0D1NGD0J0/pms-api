@@ -12,6 +12,7 @@ import { SMSService } from '@services/smsService/sms.service';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
+import { FacilityService } from '@services/facility/facility.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
 import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
@@ -24,6 +25,7 @@ import {
 import {
   PaymentProcessorDAO,
   SubscriptionDAO,
+  PropertyDAO,
   PaymentDAO,
   ProfileDAO,
   ClientDAO,
@@ -40,6 +42,7 @@ import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
   PaymentRecordType,
+  IPropertyDocument,
   IPaymentDocument,
   IPaymentPeriod,
   ILeaseDocument,
@@ -64,10 +67,13 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  // Facility wallet billing; optional so existing tests can build the service without it
+  facilityService?: FacilityService;
   subscriptionDAO: SubscriptionDAO;
   // Kept for DI compatibility — Stripe is only reached through paymentGatewayService.
   stripeService?: StripeService;
   queueFactory: QueueFactory;
+  propertyDAO?: PropertyDAO;
   smsService: SMSService;
   invoiceDAO: InvoiceDAO;
   profileDAO: ProfileDAO;
@@ -98,6 +104,12 @@ const BANK_DEBIT_METHOD_TYPES = new Set([
   'bacs_debit',
 ]);
 const DEFAULT_PAD_PRE_NOTIFICATION_DAYS = 10;
+// The move-out facility bill (created by a manager at settlement) is collected like an overdue
+// maintenance charge. Regular quarterly/annual top-ups are never auto-charged.
+const FINAL_FACILITY_BILL_FILTER = {
+  paymentType: PaymentRecordType.FACILITY_TOPUP,
+  paymentSource: 'pm_initiated',
+};
 // Weekly rent generation runs every 7 days, so auto-debit invoices are created this many days
 // beyond the PAD notice period to guarantee the notice can go out on time.
 const AUTO_DEBIT_EXTRA_LEAD_DAYS = 8;
@@ -130,6 +142,8 @@ export class PaymentCronService implements ICronProvider {
   private readonly paymentDAO: PaymentDAO;
   private readonly clientDAO: ClientDAO;
   private readonly leaseDAO: LeaseDAO;
+  private readonly facilityService?: FacilityService;
+  private readonly propertyDAO?: PropertyDAO;
 
   constructor({
     maintenancePaymentService,
@@ -146,8 +160,12 @@ export class PaymentCronService implements ICronProvider {
     paymentDAO,
     clientDAO,
     leaseDAO,
+    facilityService,
+    propertyDAO,
   }: IConstructor) {
     this.log = createLogger('PaymentCronService');
+    this.facilityService = facilityService;
+    this.propertyDAO = propertyDAO;
     this.maintenancePaymentService = maintenancePaymentService;
     this.paystackPaymentService = paystackPaymentService;
     this.paymentGatewayService = paymentGatewayService;
@@ -254,6 +272,16 @@ export class PaymentCronService implements ICronProvider {
         description:
           'Auto-pay vendors whose invoices have had settled funds for 5+ days without PM action',
         timeout: 300000,
+      },
+      {
+        name: 'payment.facility-billing',
+        schedule: '30 4 * * *', // 4:30 AM UTC (5:30 AM Lagos)
+        handler: this.processFacilityBilling.bind(this),
+        enabled: true,
+        service: 'PaymentCronService',
+        description:
+          "Facility wallet: create each period's top-up bill (separate from rent) and charge fixed facility items once per period",
+        timeout: 600000,
       },
       {
         name: 'payment.sync-connect-account-statuses',
@@ -641,6 +669,126 @@ export class PaymentCronService implements ICronProvider {
       leaseId: lease._id.toString(),
       period,
       currency: lease.fees?.currency,
+      paymentSource: 'cron',
+      acceptedPaymentMethod: lease.fees?.acceptedPaymentMethod,
+      lineItems,
+    });
+    return true;
+  }
+
+  /**
+   * Daily facility-wallet billing for every lease with the wallet switched on:
+   *   1. the current period's top-up bill — always its own payment, never added to rent
+   *   2. the period's fixed-item charges (security, cleaning…) — written once per period
+   * Both steps are safe to re-run: existing bills and charges are left alone.
+   */
+  private async processFacilityBilling(): Promise<void> {
+    if (!this.facilityService || !this.propertyDAO) return;
+
+    const today = dayjs().startOf('day');
+    const availableByCuid = new Map<string, boolean>();
+    const propertyCache = new Map<string, IPropertyDocument | null>();
+    const BATCH_SIZE = 500;
+    let page = 1;
+    let hasMore = true;
+    let billsCreated = 0;
+    let chargesCreated = 0;
+
+    while (hasMore) {
+      const { items: leases } = await this.leaseDAO.list(
+        { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
+        { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE }
+      );
+
+      for (const lease of leases) {
+        try {
+          if (!availableByCuid.has(lease.cuid)) {
+            availableByCuid.set(
+              lease.cuid,
+              await this.facilityService.isAvailableForClient(lease.cuid)
+            );
+          }
+          if (!availableByCuid.get(lease.cuid)) continue;
+
+          const propertyId = lease.property.id.toString();
+          if (!propertyCache.has(propertyId)) {
+            propertyCache.set(
+              propertyId,
+              await this.propertyDAO.findFirst({ _id: propertyId, cuid: lease.cuid })
+            );
+          }
+          const property = propertyCache.get(propertyId);
+          if (!property?.facility?.items?.length) continue;
+
+          const periodStart = this.facilityService.getPeriodStart(
+            lease,
+            property.facility.billingFrequency,
+            today.toDate()
+          );
+          if (!periodStart || !this.isWithinLeaseTerm(lease, dayjs(periodStart))) continue;
+
+          if (await this.createFacilityTopUpBill(lease, property, periodStart, today)) {
+            billsCreated++;
+          }
+          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
+            lease,
+            property,
+            periodStart
+          );
+        } catch (error) {
+          this.log.error({ error, leaseId: lease._id }, 'Facility billing: error processing lease');
+        }
+      }
+
+      hasMore = leases.length === BATCH_SIZE;
+      page++;
+    }
+
+    this.log.info({ billsCreated, chargesCreated }, 'Facility billing complete');
+  }
+
+  /** One PENDING facility_topup payment per lease per period; returns true when created. */
+  private async createFacilityTopUpBill(
+    lease: ILeaseDocument,
+    property: IPropertyDocument,
+    periodStart: Date,
+    today: dayjs.Dayjs
+  ): Promise<boolean> {
+    const period: IPaymentPeriod = {
+      month: periodStart.getMonth() + 1,
+      year: periodStart.getFullYear(),
+    };
+    const existing = await this.paymentDAO.findFirst({
+      cuid: lease.cuid,
+      lease: lease._id,
+      paymentType: PaymentRecordType.FACILITY_TOPUP,
+      'period.month': period.month,
+      'period.year': period.year,
+      deletedAt: null,
+    });
+    if (existing) return false;
+
+    const items = this.facilityService!.getEffectiveItems(property, lease);
+    const lineItems = items
+      .filter((item) => item.amountInCents > 0)
+      .map((item) => ({ description: item.name, amountInCents: item.amountInCents }));
+    const baseAmount = lineItems.reduce((sum, item) => sum + item.amountInCents, 0);
+    if (baseAmount <= 0) return false;
+
+    // A wallet switched on mid-period is billed today rather than with a past due date
+    const dueDate = dayjs(periodStart).isBefore(today) ? today.toDate() : periodStart;
+
+    await this.createManualTrackingPayment({
+      cuid: lease.cuid,
+      tenantId: lease.tenantId.toString(),
+      dueDate,
+      baseAmount,
+      paymentType: PaymentRecordType.FACILITY_TOPUP,
+      paymentMethod: this.mapLeasePaymentMethod(lease.fees?.acceptedPaymentMethod),
+      leaseId: lease._id.toString(),
+      period,
+      currency: lease.fees?.currency,
+      description: t('facility.descriptions.topUp'),
       paymentSource: 'cron',
       acceptedPaymentMethod: lease.fees?.acceptedPaymentMethod,
       lineItems,
@@ -1074,6 +1222,7 @@ export class PaymentCronService implements ICronProvider {
           gatewayPaymentId: { $exists: true, $ne: null },
         },
         { paymentType: { $in: [PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE] } },
+        FINAL_FACILITY_BILL_FILTER,
       ],
       ...cuidFilter,
     };
@@ -1115,15 +1264,19 @@ export class PaymentCronService implements ICronProvider {
   }
 
   /**
-   * Daily cron (10 AM client time): auto-charges tenant for non-rent charges past their grace
-   * period. Bank (ACSS) debits wait for the PAD notice period.
+   * Daily cron (10 AM client time): auto-charges tenant for non-rent charges (maintenance, late
+   * fees, the move-out facility bill) past their grace period. Bank (ACSS) debits wait for the
+   * PAD notice period.
    */
   private async autoChargeOverdueMaintenancePayments(timezone?: string): Promise<void> {
     const tz = timezone ?? 'UTC';
     const cuidFilter = await this.buildCuidFilter(timezone);
     const filter = {
       status: { $in: CHARGEABLE_STATUSES },
-      paymentType: { $in: [PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE] },
+      $or: [
+        { paymentType: { $in: [PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE] } },
+        FINAL_FACILITY_BILL_FILTER,
+      ],
       isManualEntry: false,
       vendorId: { $exists: false },
       gatewayChargeId: { $exists: false },
@@ -1585,9 +1738,11 @@ export class PaymentCronService implements ICronProvider {
     const mandateId = tenantProfile.tenantInfo?.paymentMandates?.get(paymentProcessor.accountId);
 
     const subscription = await this.subscriptionDAO.findFirst({ cuid, deletedAt: null });
-    const transactionFeePercent = subscription
-      ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
-      : 0;
+    // Facility wallet money is the tenant's prepaid funds — the platform takes no fee on it
+    const transactionFeePercent =
+      subscription && payment.paymentType !== PaymentRecordType.FACILITY_TOPUP
+        ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
+        : 0;
     const feeBreakdown = this.subscriptionPlanConfig.calculateRentFees(
       payment.baseAmount,
       transactionFeePercent

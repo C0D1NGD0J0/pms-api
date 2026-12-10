@@ -57,7 +57,14 @@ const isNotFutureDate = (date: Date) => date.getTime() <= Date.now() + 24 * 60 *
 
 export const recordManualPayment = z
   .object({
-    paymentType: z.enum(['rent', 'maintenance', 'late_fee', 'security_deposit', 'deposit_refund']),
+    paymentType: z.enum([
+      'rent',
+      'maintenance',
+      'late_fee',
+      'security_deposit',
+      'deposit_refund',
+      'facility_topup',
+    ]),
     // Online payments only come from the payment gateway — never from a manual entry
     paymentMethod: z.enum(['cash', 'check', 'bank_transfer', 'other']),
     // A manual entry records money already received, so it can only be saved as paid

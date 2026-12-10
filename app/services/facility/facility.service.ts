@@ -2,6 +2,7 @@ import dayjs from 'dayjs';
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
 import { t } from '@shared/languages';
+import { UserDAO } from '@dao/userDAO';
 import { LeaseDAO } from '@dao/leaseDAO';
 import { ExpenseDAO } from '@dao/expenseDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
@@ -17,6 +18,7 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { generateShortUID, createLogger } from '@utils/index';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
+import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
@@ -75,6 +77,8 @@ interface IConstructor {
   paymentDAO: PaymentDAO;
   sseService: SSEService;
   leaseDAO: LeaseDAO;
+  // Resolves staff roles so alerts only reach people who can open the wallet; optional for tests
+  userDAO?: UserDAO;
 }
 
 // Settling the wallet only makes sense once the tenant has moved out
@@ -109,10 +113,12 @@ export class FacilityService {
   private readonly featureFlagService: FeatureFlagService;
   private readonly notificationService: NotificationService;
   private readonly expenseDAO?: ExpenseDAO;
+  private readonly userDAO?: UserDAO;
 
   constructor({
     notificationService,
     expenseDAO,
+    userDAO,
     featureFlagService,
     facilityLedgerDAO,
     emitterService,
@@ -126,6 +132,7 @@ export class FacilityService {
     this.log = createLogger('FacilityService');
     this.notificationService = notificationService;
     this.expenseDAO = expenseDAO;
+    this.userDAO = userDAO;
     this.featureFlagService = featureFlagService;
     this.facilityLedgerDAO = facilityLedgerDAO;
     this.emitterService = emitterService;
@@ -1037,11 +1044,11 @@ export class FacilityService {
       await this.sseService.broadcastToClient(lease.cuid, event, 'resource-event', undefined, [
         ...ROLE_GROUPS.MANAGEMENT_ROLES,
       ]);
-      const directRecipients = new Set<string>([lease.tenantId.toString()]);
-      for (const staffId of property?.assignedStaff ?? []) {
-        directRecipients.add(staffId.toString());
-      }
-      for (const userId of directRecipients) {
+      const directRecipients = [
+        lease.tenantId.toString(),
+        ...(await this.staffWhoCanViewWallet(lease.cuid, property?.assignedStaff ?? [])),
+      ];
+      for (const userId of new Set(directRecipients)) {
         await this.sseService.sendToUser(userId, lease.cuid, event, 'resource-event');
       }
     } catch (error) {
@@ -1074,9 +1081,13 @@ export class FacilityService {
       { unit, balance }
     );
 
-    const recipients = new Set<string>([lease.tenantId.toString()]);
-    for (const staffId of property.assignedStaff ?? []) recipients.add(staffId.toString());
-    if (property.managedBy) recipients.add(property.managedBy.toString());
+    const recipients = new Set<string>([
+      lease.tenantId.toString(),
+      ...(await this.staffWhoCanViewWallet(lease.cuid, [
+        ...(property.assignedStaff ?? []),
+        ...(property.managedBy ? [property.managedBy] : []),
+      ])),
+    ]);
 
     for (const recipient of recipients) {
       const isTenant = recipient === lease.tenantId.toString();
@@ -1097,6 +1108,51 @@ export class FacilityService {
     }
   }
 
+  /**
+   * Of the given users, those who can open the facility wallet in this client: managers and
+   * above, plus staff whose department grants facility read. Others (e.g. maintenance or
+   * security staff assigned to the property) get no wallet alerts they couldn't act on.
+   */
+  private async staffWhoCanViewWallet(
+    cuid: string,
+    userIds: (Types.ObjectId | string)[]
+  ): Promise<string[]> {
+    const uniqueIds = [...new Set(userIds.map((id) => id.toString()))];
+    if (uniqueIds.length === 0 || !this.userDAO) return uniqueIds;
+
+    const { items: users } = await this.userDAO.list(
+      { _id: { $in: uniqueIds }, cuids: { $elemMatch: { cuid, isConnected: true } } },
+      { limit: 1000, projection: { cuids: 1 } },
+      true
+    );
+    const { items: profiles } = await this.profileDAO.list(
+      { user: { $in: uniqueIds } },
+      { limit: 1000, projection: { user: 1, 'employeeInfo.department': 1 } },
+      true
+    );
+    const departmentByUser = new Map(
+      (profiles as any[]).map((profile) => [
+        profile.user.toString(),
+        profile.employeeInfo?.department as string | undefined,
+      ])
+    );
+
+    return (users as any[])
+      .filter((user) => {
+        const roles: string[] = user.cuids.find((c: any) => c.cuid === cuid)?.roles ?? [];
+        if (
+          roles.some((role) => (ROLE_GROUPS.MANAGEMENT_ROLES as readonly string[]).includes(role))
+        ) {
+          return true;
+        }
+        if (!roles.includes(ROLES.STAFF)) return false;
+        const grants =
+          getStaffGrantSet(departmentByUser.get(user._id.toString()))['facility'] ?? [];
+        return grants.some((grant) => grant.startsWith('read:'));
+      })
+      .map((user) => user._id.toString());
+  }
+
   private unitLabel(lease: ILeaseDocument, property?: IPropertyDocument | null): string {
     const propertyName = property?.name ?? '';
     return lease.property.unitNumber
@@ -1110,9 +1166,12 @@ export class FacilityService {
     property: IPropertyDocument | null,
     content: { title: string; message: string }
   ): Promise<void> {
-    const recipients = new Set<string>();
-    if (property?.managedBy) recipients.add(property.managedBy.toString());
-    for (const staffId of property?.assignedStaff ?? []) recipients.add(staffId.toString());
+    const recipients = new Set<string>(
+      await this.staffWhoCanViewWallet(lease.cuid, [
+        ...(property?.assignedStaff ?? []),
+        ...(property?.managedBy ? [property.managedBy] : []),
+      ])
+    );
     recipients.delete(lease.tenantId.toString());
 
     const shared = {

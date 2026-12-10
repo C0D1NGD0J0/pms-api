@@ -33,6 +33,7 @@ import {
   Payment,
   Profile,
   Lease,
+  User,
 } from '@models/index';
 import {
   FacilityLedgerDAO,
@@ -43,6 +44,7 @@ import {
   ProfileDAO,
   PaymentDAO,
   LeaseDAO,
+  UserDAO,
 } from '@dao/index';
 
 import {
@@ -1099,6 +1101,71 @@ describe('FacilityService (integration)', () => {
         balanceInCents: -10000,
         facilityAlert: 'owing',
       });
+    });
+
+    it('should only alert and refresh staff who can open the wallet', async () => {
+      const staffUser = async (roles: any[], department?: string) => {
+        const user = await User.create({
+          uid: `uid-${faker.string.alphanumeric(12)}`,
+          email: faker.internet.email().toLowerCase(),
+          password: '$2b$10$hashedPasswordForTesting',
+          isActive: true,
+          cuids: [{ cuid: CUID, roles, isConnected: true, clientDisplayName: 'Facility Test Co' }],
+          activecuid: CUID,
+        });
+        const profile = await createTestProfile(user._id, CLIENT_ID);
+        if (department) {
+          await Profile.updateOne({ _id: profile._id }, { $set: { employeeInfo: { department } } });
+        }
+        return user._id.toString();
+      };
+      const managerId = await staffUser([ROLES.MANAGER]);
+      const accountingId = await staffUser([ROLES.STAFF], 'accounting');
+      const operationsId = await staffUser([ROLES.STAFF], 'operations');
+      const maintenanceId = await staffUser([ROLES.STAFF], 'maintenance');
+      const securityId = await staffUser([ROLES.STAFF], 'security');
+      await Property.updateOne(
+        { _id: property._id },
+        {
+          $set: {
+            managedBy: new Types.ObjectId(managerId),
+            assignedStaff: [accountingId, operationsId, maintenanceId, securityId].map(
+              (id) => new Types.ObjectId(id)
+            ),
+          },
+        }
+      );
+      property = (await Property.findById(property._id))!;
+      service = new FacilityService({
+        notificationService,
+        featureFlagService,
+        facilityLedgerDAO,
+        emitterService,
+        subscriptionDAO,
+        propertyDAO,
+        profileDAO,
+        paymentDAO,
+        expenseDAO,
+        sseService,
+        leaseDAO,
+        userDAO: new UserDAO({ userModel: User }),
+      } as any);
+      const tenant = await createTenantWithLease(property);
+
+      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }]);
+
+      const alerted = notificationService.createNotification.mock.calls.map(
+        (call: any[]) => call[2].recipient
+      );
+      const refreshed = sseService.sendToUser.mock.calls.map((call: any[]) => call[0]);
+      for (const recipients of [alerted, refreshed]) {
+        expect(recipients).toEqual(
+          expect.arrayContaining([tenant.userId.toString(), accountingId, operationsId])
+        );
+        expect(recipients).not.toContain(maintenanceId);
+        expect(recipients).not.toContain(securityId);
+      }
+      expect(alerted).toContain(managerId);
     });
 
     it('should also alert the property manager', async () => {

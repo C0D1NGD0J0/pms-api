@@ -1,5 +1,6 @@
 export { MaintenanceRequestDAO } from './maintenanceRequestDAO';
 export { PaymentProcessorDAO } from './paymentProcessorDAO';
+export { FacilityLedgerDAO } from './facilityLedgerDAO';
 export { ReportScheduleDAO } from './reportScheduleDAO';
 export { PropertyUnitDAO } from './propertyUnitDAO';
 export { SubscriptionDAO } from './subscriptionDAO';

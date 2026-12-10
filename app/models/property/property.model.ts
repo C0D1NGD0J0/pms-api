@@ -3,8 +3,28 @@ import { FinancialCalculator } from '@utils/financial';
 import { MAX_ASSIGNED_STAFF, generateShortUID, createLogger } from '@utils/index';
 import { VerificationStatusEnum, IPropertyDocument } from '@interfaces/property.interface';
 import { isManagementAuthorizedFor, isVerifiedForLeasingFor } from '@utils/propertyLeasing';
+import {
+  FacilityBillingFrequency,
+  FacilityCategory,
+  FacilityItemKind,
+} from '@interfaces/facility.interface';
 
 const logger = createLogger('PropertyModel');
+
+const FacilityItemSchema = new Schema(
+  {
+    key: { type: String, required: true, default: () => generateShortUID() },
+    name: { type: String, required: true, trim: true, maxlength: 60 },
+    category: { type: String, enum: Object.values(FacilityCategory), required: true },
+    kind: { type: String, enum: Object.values(FacilityItemKind), required: true },
+    amountInCents: { type: Number, min: 0, required: true },
+    meter: {
+      unitLabel: { type: String, trim: true, maxlength: 20 },
+      ratePerUnitInCents: { type: Number, min: 0 },
+    },
+  },
+  { _id: false }
+);
 
 const SpecificationsSchema = new Schema(
   {
@@ -207,6 +227,15 @@ const PropertySchema = new Schema<IPropertyDocument>(
         default: 0,
         type: Number,
       },
+    },
+    facility: {
+      billingFrequency: {
+        type: String,
+        enum: Object.values(FacilityBillingFrequency),
+        default: FacilityBillingFrequency.QUARTERLY,
+      },
+      lowBalanceThresholdInCents: { type: Number, min: 0, default: 0 },
+      items: { type: [FacilityItemSchema], default: [] },
     },
     specifications: SpecificationsSchema,
     utilities: UtilitiesSchema,

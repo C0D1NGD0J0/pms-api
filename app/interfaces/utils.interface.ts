@@ -73,6 +73,7 @@ export enum PermissionResource {
   GUEST_PASS = 'guest_pass', // must match the resource key in permissions.json
   INVITATION = 'invitation',
   PROPERTY = 'property',
+  FACILITY = 'facility',
   EXPENSE = 'expense',
   BILLING = 'billing',
   PAYMENT = 'payment',

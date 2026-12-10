@@ -32,6 +32,7 @@ export const SSE_RESOURCES = [
   'report',
   'guestPass',
   'invitation',
+  'facility',
 ] as const;
 /**
  * Delivery is fire-and-forget over Redis pub/sub: a resolved promise means the

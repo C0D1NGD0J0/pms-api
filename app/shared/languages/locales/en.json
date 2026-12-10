@@ -794,7 +794,8 @@
       "tryAgainLater": "Something went wrong. Please try again later.",
       "invalidUserRole": "Invalid user role specified.",
       "featureNotAvailable": "This feature is not available on your current plan.",
-      "forbidden": "You don't have permission to do this"
+      "forbidden": "You don't have permission to do this",
+      "aiBudgetExceeded": "This account has reached its monthly limit for AI features. You can still enter the details manually."
     },
     "success": {
       "retrieved": "{{resource}} retrieved successfully.",

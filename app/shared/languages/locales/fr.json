@@ -791,7 +791,8 @@
       "tryAgainLater": "Un problème est survenu. Veuillez réessayer plus tard.",
       "invalidUserRole": "Rôle utilisateur invalide spécifié.",
       "featureNotAvailable": "Cette fonctionnalité n'est pas disponible sur votre forfait actuel.",
-      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action",
+      "aiBudgetExceeded": "Ce compte a atteint sa limite mensuelle pour les fonctionnalités d'IA. Vous pouvez toujours saisir les informations manuellement."
     },
     "success": {
       "retrieved": "{{resource}} récupéré(e) avec succès.",

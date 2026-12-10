@@ -64,7 +64,8 @@
         "list:any",
         "read:any",
         "stats:any"
-      ]
+      ],
+      "facility": ["create:any", "read:any", "update:any", "delete:any", "list:any", "manage:any"]
     },
     "staff": {
       "user": ["read:mine", "update:mine", "delete:mine"],
@@ -86,7 +87,8 @@
           "tenant": ["read:any", "list:any"],
           "property": ["read:any", "list:any"],
           "user": ["read:any", "list:any", "read:mine", "update:mine", "delete:mine"],
-          "client": ["read:mine"]
+          "client": ["read:mine"],
+          "facility": ["create:any", "read:any", "update:any", "delete:any", "list:any"]
         },
         "maintenance": {
           "maintenance": ["read:assigned", "update:assigned", "list:assigned"],
@@ -127,7 +129,8 @@
           "inspection": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
           "report": ["read:any", "create:any", "list:any"],
           "expense": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
-          "client": ["read:mine", "settings:mine"]
+          "client": ["read:mine", "settings:mine"],
+          "facility": ["create:any", "read:any", "update:any", "delete:any", "list:any"]
         },
         "security": {
           "property": ["read:any", "list:any"],
@@ -135,7 +138,8 @@
           "user": ["read:mine", "update:mine", "delete:mine"],
           "client": ["read:mine"]
         }
-      }
+      },
+      "facility": ["read:any", "list:any"]
     },
     "tenant": {
       "property": ["read:mine"],
@@ -146,7 +150,8 @@
       "payment": ["read:mine", "create:mine", "list:mine"],
       "guest_pass": ["create:mine", "read:mine", "delete:mine", "list:mine"],
       "inspection": ["read:mine", "update:mine", "list:mine"],
-      "report": ["read:mine"]
+      "report": ["read:mine"],
+      "facility": ["read:mine", "list:mine"]
     },
     "vendor": {
       "property": ["read:assigned"],
@@ -247,6 +252,11 @@
       "actions": ["create", "read", "update", "delete", "list", "manage"],
       "scopes": ["any", "mine"],
       "description": "Property inspection operations"
+    },
+    "facility": {
+      "actions": ["create", "read", "update", "delete", "list", "manage"],
+      "scopes": ["any", "mine"],
+      "description": "Facility wallet (service charges, meter readings, top-ups)"
     }
   },
   "scopes": {

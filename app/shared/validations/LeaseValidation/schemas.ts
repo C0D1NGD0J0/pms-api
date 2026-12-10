@@ -102,6 +102,21 @@ export const LeaseFeesSchema = z.object({
     .max(100, 'Late fee percentage cannot exceed 100')
     .optional(),
   acceptedPaymentMethod: optionalBlank(PaymentMethodEnum),
+  // Facility wallet: the property owns the facility list; a lease opts in and may override amounts
+  facility: z
+    .object({
+      enabled: z.boolean(),
+      overrides: z
+        .array(
+          z.object({
+            itemKey: shortUidString,
+            amountInCents: z.number().int().min(0, 'Amount cannot be negative'),
+          })
+        )
+        .max(30)
+        .optional(),
+    })
+    .optional(),
 });
 
 export const LeaseDurationSchema = z.object({

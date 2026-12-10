@@ -207,6 +207,7 @@ class EnvVariables {
       INVOICE_WEBHOOK_ENABLED: process.env.FEATURE_INVOICE_WEBHOOK_ENABLED === 'true',
       // Paystack for Nigerian accounts — opt-in until the integration is live
       PAYSTACK_ENABLED: process.env.FEATURE_PAYSTACK_ENABLED === 'true',
+      FACILITY_WALLET_ENABLED: process.env.FEATURE_FACILITY_WALLET_ENABLED !== 'false',
     };
     this.WEBAUTHN = {
       ENABLED: process.env.WEBAUTHN_ENABLED === 'true',

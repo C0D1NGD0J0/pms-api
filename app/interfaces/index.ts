@@ -10,6 +10,7 @@ export * from './unit-patterns.types';
 export * from './guestPass.interface';
 export * from './payments.interface';
 export * from './property.interface';
+export * from './facility.interface';
 export * from './profile.interface';
 export * from './service.interface';
 export * from './expense.interface';

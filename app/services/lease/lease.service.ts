@@ -1503,7 +1503,7 @@ export class LeaseService {
   }
 
   /**
-   * Cancels rent and late-fee charges due after the termination date and voids their open
+   * Cancels rent, late-fee and facility top-up charges due after the termination date and voids their open
    * Stripe invoices so the tenant can no longer pay them. PROCESSING charges (bank debit
    * already submitted) are left to settle or fail via webhook. A charge whose invoice cannot
    * be voided stays open — cancelling it locally would hide a still-payable invoice.
@@ -1517,7 +1517,13 @@ export class LeaseService {
       {
         cuid,
         lease: leaseId,
-        paymentType: { $in: [PaymentRecordType.RENT, PaymentRecordType.LATE_FEE] },
+        paymentType: {
+          $in: [
+            PaymentRecordType.RENT,
+            PaymentRecordType.LATE_FEE,
+            PaymentRecordType.FACILITY_TOPUP,
+          ],
+        },
         status: {
           $in: [
             PaymentRecordStatus.PENDING,

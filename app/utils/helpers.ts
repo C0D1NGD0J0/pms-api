@@ -19,8 +19,12 @@ import {
   FileType,
 } from '@interfaces/utils.interface';
 
-import { JWT_KEY_NAMES } from './constants';
 import { ErrorLogArchive } from './errorLogArchive';
+import {
+  AI_UNKNOWN_MODEL_PRICING_PER_MTOK,
+  AI_MODEL_PRICING_PER_MTOK,
+  JWT_KEY_NAMES,
+} from './constants';
 
 let errorLogArchive: ErrorLogArchive | null = null;
 
@@ -952,4 +956,15 @@ export const readPaystackSavedCard = (
 ): IPaystackSavedCard | undefined => {
   if (!cards) return undefined;
   return cards instanceof Map ? cards.get(subaccountCode) : cards[subaccountCode];
+};
+
+/** Estimated USD cost of one AI call, e.g. model 'claude-haiku-4-5-20251001' → 'claude-haiku-4-5' prices. */
+export const estimateAICostUSD = (
+  model: string,
+  inputTokens: number,
+  outputTokens: number
+): number => {
+  const modelWithoutDate = model.replace(/-\d{8}$/, '');
+  const pricing = AI_MODEL_PRICING_PER_MTOK[modelWithoutDate] ?? AI_UNKNOWN_MODEL_PRICING_PER_MTOK;
+  return (inputTokens / 1_000_000) * pricing.input + (outputTokens / 1_000_000) * pricing.output;
 };

@@ -13,6 +13,7 @@ import { subscriptionPlanConfig } from '@services/subscription';
 import { LanguageService } from '@shared/languages/language.service';
 import { ITenantFeatureSettings } from '@interfaces/client.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
+import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { PermissionService } from '@services/permission/permission.service';
 import { extractMulterFiles, generateShortUID, JWT_KEY_NAMES, createLogger } from '@utils/index';
 import {
@@ -1009,6 +1010,35 @@ export const requirePropertyPermission = (action: PermissionAction | string) => 
 /**
  * User-specific middleware - validates user management permissions
  */
+/**
+ * Tenant directory routes (tenant list and tenant detail). Staff whose department holds tenant
+ * read/list only on :assigned (maintenance, security) get in with tenantDirectoryScope set, and
+ * the service then limits results to tenants on their assigned properties. Everyone else goes
+ * through the usual USER permission check, unchanged.
+ */
+export const requireTenantDirectoryPermission = (
+  action: PermissionAction.LIST | PermissionAction.READ
+) => {
+  const userPermissionCheck = requirePermission(PermissionResource.USER, action);
+  return (req: Request, res: Response, next: NextFunction) => {
+    const currentuser = (req as AppRequest).context?.currentuser;
+    if (currentuser?.client?.role === ROLES.STAFF) {
+      const grants = getStaffGrantSet(currentuser.employeeInfo?.department);
+      const hasFullUserAccess = (grants.user ?? []).includes(`${action}:any`);
+      const hasAssignedTenantAccess = (grants.tenant ?? []).includes(`${action}:assigned`);
+      if (!hasFullUserAccess && hasAssignedTenantAccess) {
+        const clientId = req.params.cuid;
+        if (clientId && currentuser.client.cuid !== clientId) {
+          return next(new ForbiddenError({ message: t('auth.errors.clientAccessDenied') }));
+        }
+        (req as AppRequest).context.tenantDirectoryScope = 'assigned';
+        return next();
+      }
+    }
+    return userPermissionCheck(req, res, next);
+  };
+};
+
 export const requireUserPermission = (action: PermissionAction | string) => {
   return requirePermissionWithContext(PermissionResource.USER, action, (req: Request) => ({
     resourceId: req.params.userId || req.params.uid,

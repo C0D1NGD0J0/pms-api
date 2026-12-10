@@ -483,3 +483,22 @@ export const DOCUMENT_EVENT_ACTIONS = {
   REPORT_READY: 'report-ready',
   REPORT_FAILED: 'report-failed',
 } as const;
+
+/**
+ * Anthropic list prices in USD per million tokens, keyed by model ID without the date suffix.
+ * Source: platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-10).
+ * Haiku 5.5 uses its price for prompts up to 100K tokens; our prompts stay well below that.
+ */
+export const AI_MODEL_PRICING_PER_MTOK: Record<string, { input: number; output: number }> = {
+  'claude-haiku-4-5': { input: 1, output: 5 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5 },
+  'claude-sonnet-4-6': { input: 3, output: 15 },
+  'claude-sonnet-5': { input: 2, output: 10 },
+  'claude-sonnet-5-5': { input: 2, output: 10 },
+  'claude-opus-4-5': { input: 5, output: 25 },
+  'claude-opus-5': { input: 5, output: 25 },
+  'claude-opus-5-5': { input: 4, output: 20 },
+};
+
+/** Used for a model missing from the table above, so the budget errs on the high side. */
+export const AI_UNKNOWN_MODEL_PRICING_PER_MTOK = { input: 5, output: 25 };

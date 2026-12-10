@@ -167,11 +167,8 @@ describe('SearchService.globalSearch', () => {
 
     const staffResult = await realService.globalSearch(cuid, makeContext(ROLES.STAFF), 'maple');
     expect(mocks.userService.getFilteredUsers).not.toHaveBeenCalled();
-    expect(staffResult.data.results.map((r) => r.type)).toEqual([
-      'property',
-      'lease',
-      'serviceRequest',
-    ]);
+    // Staff without a department keep only the minimal base grants (properties)
+    expect(staffResult.data.results.map((r) => r.type)).toEqual(['property']);
 
     jest.clearAllMocks();
     const tenantResult = await realService.globalSearch(cuid, makeContext(ROLES.TENANT), 'maple');

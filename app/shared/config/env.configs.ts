@@ -187,26 +187,26 @@ class EnvVariables {
       PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY || '',
       SUBJECT: process.env.VAPID_SUBJECT || 'mailto:support@propertydesk.live',
     };
+    // Every feature switch is opt-in: off unless its FEATURE_* variable is exactly "true".
+    // Production must set the ones it uses (see .env.example).
     this.FEATURES = {
-      AI_ENABLED: process.env.FEATURE_AI_ENABLED !== 'false',
-      AI_COMMUNICATION_DRAFT_ENABLED:
-        process.env.FEATURE_AI_COMMUNICATION_DRAFT_ENABLED !== 'false',
-      AI_MAINTENANCE_TRIAGE_ENABLED: process.env.FEATURE_AI_MAINTENANCE_TRIAGE_ENABLED !== 'false',
-      // Vision AI sends raw binary (PDF/image) content to Anthropic — opt-in only.
-      // Set FEATURE_AI_INVOICE_SCANNING_ENABLED=true to enable after reviewing data-handling obligations.
+      AI_ENABLED: process.env.FEATURE_AI_ENABLED === 'true',
+      AI_COMMUNICATION_DRAFT_ENABLED: process.env.FEATURE_AI_COMMUNICATION_DRAFT_ENABLED === 'true',
+      AI_MAINTENANCE_TRIAGE_ENABLED: process.env.FEATURE_AI_MAINTENANCE_TRIAGE_ENABLED === 'true',
+      // Vision AI sends raw binary (PDF/image) content to Anthropic; review data-handling first
       AI_INVOICE_SCANNING_ENABLED: process.env.FEATURE_AI_INVOICE_SCANNING_ENABLED === 'true',
-      // Inspection photo analysis via Claude vision — opt-in only (sends images to Anthropic).
+      // Inspection photo analysis via Claude vision (sends images to Anthropic)
       AI_INSPECTION_ANALYSIS_ENABLED: process.env.FEATURE_AI_INSPECTION_ANALYSIS_ENABLED === 'true',
-      // Text-based AI report analysis — opt-out (no sensitive data sent, just aggregated numbers).
-      AI_REPORT_ANALYSIS_ENABLED: process.env.FEATURE_AI_REPORT_ANALYSIS_ENABLED !== 'false',
-      ESIGNATURE_ENABLED: process.env.FEATURE_ESIGNATURE_ENABLED !== 'false',
-      SMS_ENABLED: process.env.FEATURE_SMS_ENABLED !== 'false',
-      MCP_ENABLED: process.env.FEATURE_MCP_ENABLED !== 'false',
-      PUSH_NOTIFICATIONS_ENABLED: process.env.FEATURE_PUSH_NOTIFICATIONS_ENABLED !== 'false',
-      INSPECTION_ENABLED: process.env.FEATURE_INSPECTION_ENABLED !== 'false',
+      AI_REPORT_ANALYSIS_ENABLED: process.env.FEATURE_AI_REPORT_ANALYSIS_ENABLED === 'true',
+      ESIGNATURE_ENABLED: process.env.FEATURE_ESIGNATURE_ENABLED === 'true',
+      SMS_ENABLED: process.env.FEATURE_SMS_ENABLED === 'true',
+      MCP_ENABLED: process.env.FEATURE_MCP_ENABLED === 'true',
+      PUSH_NOTIFICATIONS_ENABLED: process.env.FEATURE_PUSH_NOTIFICATIONS_ENABLED === 'true',
+      INSPECTION_ENABLED: process.env.FEATURE_INSPECTION_ENABLED === 'true',
       INVOICE_WEBHOOK_ENABLED: process.env.FEATURE_INVOICE_WEBHOOK_ENABLED === 'true',
-      // Paystack for Nigerian accounts — opt-in until the integration is live
+      // Paystack for Nigerian accounts, until the integration is live
       PAYSTACK_ENABLED: process.env.FEATURE_PAYSTACK_ENABLED === 'true',
+      FACILITY_WALLET_ENABLED: process.env.FEATURE_FACILITY_WALLET_ENABLED === 'true',
     };
     this.WEBAUTHN = {
       ENABLED: process.env.WEBAUTHN_ENABLED === 'true',

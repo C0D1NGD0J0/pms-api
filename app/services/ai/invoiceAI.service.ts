@@ -1,5 +1,6 @@
 import Logger from 'bunyan';
 import { createLogger } from '@utils/index';
+import { ForbiddenError } from '@shared/customErrors';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ISuccessReturnData } from '@interfaces/utils.interface';
@@ -174,7 +175,7 @@ export class InvoiceAIService {
       const result = await this.anthropicService.createVisionMessage(
         INVOICE_EXTRACTION_PROMPT,
         contentBlocks,
-        { temperature: 0.1, maxTokens: 1024 }
+        { temperature: 0.1, maxTokens: 1024, usage: { cuid, feature: 'invoiceScanning' } }
       );
 
       this.log.info(
@@ -210,6 +211,9 @@ export class InvoiceAIService {
 
       return { success: true, data: validated };
     } catch (error) {
+      if (error instanceof ForbiddenError) {
+        return { success: false, data: null, message: error.message };
+      }
       this.log.error({ error }, 'AI invoice extraction failed');
       return {
         success: false,

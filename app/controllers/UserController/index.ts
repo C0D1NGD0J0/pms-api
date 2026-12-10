@@ -5,6 +5,7 @@ import { httpStatusCodes } from '@utils/constants';
 import { AppRequest } from '@interfaces/utils.interface';
 import { UserService, SMSService } from '@services/index';
 import { IUserRoleType } from '@shared/constants/roles.constants';
+import { ITenantFilterOptions } from '@interfaces/user.interface';
 import { ProfileService } from '@services/profile/profile.service';
 import { QueueFactory } from '@services/queue/queueFactory.service';
 import { IUserFilterOptions } from '@dao/interfaces/userDAO.interface';
@@ -132,6 +133,14 @@ export class UserController {
       sort: pagination.order as 'asc' | 'desc' | undefined,
       skip: (page - 1) * limit,
     };
+
+    if (req.context.tenantDirectoryScope === 'assigned') {
+      (filterOptions as ITenantFilterOptions).userIds =
+        await this.userService.getTenantIdsOnAssignedProperties(
+          cuid as string,
+          req.context.currentuser!.sub
+        );
+    }
 
     const result = await this.userService.getTenantsByClient(
       cuid as string,

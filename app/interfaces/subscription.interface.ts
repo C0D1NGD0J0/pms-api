@@ -55,6 +55,7 @@ export interface ISubscriptionPlansConfig {
     aiReportAnalysis?: boolean;
     expenseTracking: boolean;
     whiteLabelling?: boolean;
+    facilityWallet?: boolean;
   };
   pricing: {
     monthly: {
@@ -78,6 +79,7 @@ export interface ISubscriptionPlansConfig {
     maxReportsPerMonth?: number;
     maxReportSections?: number;
     maxReportEmails?: number;
+    aiMonthlyBudgetUSD?: number;
   };
   transactionFeePercent: number;
   disabledFeatures?: string[];
@@ -174,6 +176,7 @@ export interface ISubscription {
     aiReportAnalysis?: boolean;
     expenseTracking?: boolean;
     whiteLabelling?: boolean;
+    facilityWallet?: boolean;
   };
   smsUsage?: {
     countThisPeriod: number;
@@ -229,6 +232,7 @@ export interface ISubscriptionEntitlements {
     aiInspectionAnalysis: boolean;
     expenseTracking: boolean;
     whiteLabelling?: boolean;
+    facilityWallet?: boolean;
   };
   paymentFlow?: {
     requiresPayment: boolean;

@@ -74,6 +74,7 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
       aiReportAnalysis: { type: Boolean, default: false },
       expenseTracking: { type: Boolean, default: false },
       whiteLabelling: { type: Boolean, default: false },
+      facilityWallet: { type: Boolean, default: false },
     },
     billing: {
       customerId: {

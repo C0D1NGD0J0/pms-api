@@ -184,6 +184,7 @@ export class App implements IAppSetup {
     app.use(`${this.BASE_PATH}/vendors`, routes.vendorRoutes);
     app.use(`${this.BASE_PATH}/metrics`, routes.metricsRoutes);
     app.use(`${this.BASE_PATH}/expenses`, routes.expenseRoutes);
+    app.use(`${this.BASE_PATH}/facility`, routes.facilityRoutes);
     app.use(`${this.BASE_PATH}/payments`, routes.paymentRoutes);
     app.use(`${this.BASE_PATH}/invites`, routes.invitationRoutes);
     app.use(`${this.BASE_PATH}/properties`, routes.propertyRoutes);

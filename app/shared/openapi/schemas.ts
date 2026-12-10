@@ -333,6 +333,7 @@ const paymentTypes = [
   'deposit_refund',
   'maintenance',
   'late_fee',
+  'facility_topup',
 ] as const;
 
 export const PaymentSummarySchema = z

@@ -200,6 +200,7 @@ const PAYMENT_TYPE_LABELS: Record<string, string> = {
   security_deposit: 'Security deposit',
   deposit_refund: 'Deposit refund',
   maintenance: 'Maintenance',
+  facility_topup: 'Facility top-up',
   late_fee: 'Late fee',
   rent: 'Rent',
 };

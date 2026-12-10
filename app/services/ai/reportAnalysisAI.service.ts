@@ -39,7 +39,8 @@ export class ReportAnalysisAIService {
 
   async analyzeReport(
     planName: PlanName,
-    reportData: Record<string, any>
+    reportData: Record<string, any>,
+    cuid: string
   ): Promise<ReportAnalysisResult> {
     if (!this.featureFlagService.isEnabled(FeatureFlag.AI_REPORT_ANALYSIS)) {
       return { ok: false, reason: 'feature_disabled' };
@@ -56,7 +57,7 @@ export class ReportAnalysisAIService {
       const result = await this.anthropicService.createMessage(
         REPORT_ANALYSIS_SYSTEM_PROMPT,
         userContent,
-        { temperature: 0.3, maxTokens: 1024 }
+        { temperature: 0.3, maxTokens: 1024, usage: { cuid, feature: 'reportAnalysis' } }
       );
 
       const summary = result.content.trim();

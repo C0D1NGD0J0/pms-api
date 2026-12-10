@@ -282,6 +282,8 @@ export class PaymentDAO extends BaseDAO<IPaymentDocument> implements IPaymentDAO
           cuid,
           tenant: tenantId,
           deletedAt: null,
+          // Rent metrics only — facility wallet top-ups have their own balance view
+          paymentType: { $ne: PaymentRecordType.FACILITY_TOPUP },
         },
         {
           sort: { dueDate: -1 },
@@ -390,7 +392,13 @@ export class PaymentDAO extends BaseDAO<IPaymentDocument> implements IPaymentDAO
     // Exclude vendor expense records — same reason as findByCuid().
     // These are internal cost-side accounting entries (vendorId set), not
     // tenant-facing payments. Including them skews dashboard stats.
-    const match: Record<string, any> = { cuid, deletedAt: null, vendorId: { $exists: false } };
+    // Facility top-ups are the tenant's prepaid wallet money, not revenue — the wallet has its own stats.
+    const match: Record<string, any> = {
+      cuid,
+      deletedAt: null,
+      vendorId: { $exists: false },
+      paymentType: { $ne: PaymentRecordType.FACILITY_TOPUP },
+    };
     if (opts?.profileId) {
       match.tenant = opts.profileId;
     }
@@ -576,7 +584,12 @@ export class PaymentDAO extends BaseDAO<IPaymentDocument> implements IPaymentDAO
           cuid,
           status: PaymentRecordStatus.PAID,
           paymentType: {
-            $nin: [PaymentRecordType.SECURITY_DEPOSIT, PaymentRecordType.DEPOSIT_REFUND],
+            $nin: [
+              PaymentRecordType.SECURITY_DEPOSIT,
+              PaymentRecordType.DEPOSIT_REFUND,
+              // Facility wallet money is held for the tenant's services, not kept as income
+              PaymentRecordType.FACILITY_TOPUP,
+            ],
           },
           managerReviewRequired: { $ne: true },
           paidAt: dateMatch,

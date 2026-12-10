@@ -2,6 +2,7 @@ import { Document, Types } from 'mongoose';
 
 import { AddressDetails } from './property.interface';
 import { IPaymentListItem } from './payments.interface';
+import { ILeaseFacilitySettings } from './facility.interface';
 
 export enum LeaseStatus {
   READY_FOR_SIGNATURE = 'ready_for_signature',
@@ -281,6 +282,8 @@ export interface IRenewalMetadata {
 export interface ILeaseFees {
   acceptedPaymentMethod?: PaymentMethodType;
   paymentFrequency?: RentPaymentFrequency; // missing = monthly
+  // Prepaid facility wallet (diesel, security, water…). Billed separately from rent.
+  facility?: ILeaseFacilitySettings;
   // Shown to the tenant for offline payments (e.g. the landlord's bank details for a wire)
   paymentInstructions?: string;
   lateFeePercentage?: number;

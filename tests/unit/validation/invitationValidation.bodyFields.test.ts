@@ -46,11 +46,11 @@ describe('InvitationValidations — fields the invite form sends', () => {
       const parsed = await schema.parseAsync({
         ...baseInvitation,
         isAdmin: true,
-        employeeInfo: { jobTitle: 'Agent', salary: 1_000_000 },
+        employeeInfo: { department: 'operations', jobTitle: 'Agent', salary: 1_000_000 },
       });
 
       expect(parsed).not.toHaveProperty('isAdmin');
-      expect(parsed.employeeInfo).toEqual({ jobTitle: 'Agent' });
+      expect(parsed.employeeInfo).toEqual({ department: 'operations', jobTitle: 'Agent' });
     });
 
     it('rejects an invalid start date', async () => {
@@ -136,5 +136,48 @@ describe('InvitationValidations.cuidAndIuid', () => {
     });
 
     expect(parsed).toEqual({ cuid: 'CLIENT123456', iuid: 'inv-ABCDEFGHIJ' });
+  });
+});
+
+describe('InvitationValidations — staff must have a department', () => {
+  const base = {
+    inviteeEmail: 'staff@example.com',
+    personalInfo: { firstName: 'Ada', lastName: 'Obi' },
+    role: 'staff',
+  };
+
+  it.each([
+    ['sendInvitation', InvitationValidations.sendInvitation],
+    ['updateInvitation', InvitationValidations.updateInvitation],
+  ])('%s rejects a staff invite without a department', async (_name, schema) => {
+    const result = await schema.safeParseAsync(base);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0].path).toEqual(['employeeInfo', 'department']);
+  });
+
+  it('accepts the department sent top-level or under metadata, and rejects unknown ones', async () => {
+    const schema = InvitationValidations.sendInvitation;
+    expect(
+      (await schema.safeParseAsync({ ...base, employeeInfo: { department: 'security' } })).success
+    ).toBe(true);
+    expect(
+      (
+        await schema.safeParseAsync({
+          ...base,
+          metadata: { employeeInfo: { department: 'accounting' } },
+        })
+      ).success
+    ).toBe(true);
+    expect(
+      (await schema.safeParseAsync({ ...base, employeeInfo: { department: 'plumbing' } })).success
+    ).toBe(false);
+  });
+
+  it('does not ask tenants or vendors for a department', async () => {
+    const result = await InvitationValidations.sendInvitation.safeParseAsync({
+      ...base,
+      role: 'tenant',
+    });
+    expect(result.success).toBe(true);
   });
 });

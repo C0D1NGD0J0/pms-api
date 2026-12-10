@@ -155,6 +155,7 @@ describe('InvitationService Integration Tests', () => {
         const invitationData = {
           inviteeEmail: `newuser-${Date.now()}@example.com`,
           role: IUserRole.STAFF,
+          employeeInfo: { department: 'operations' },
           personalInfo: { firstName: 'John', lastName: 'Doe' },
           status: 'pending' as const,
         };
@@ -225,6 +226,7 @@ describe('InvitationService Integration Tests', () => {
         const invitationData = {
           inviteeEmail: email,
           role: IUserRole.STAFF,
+          employeeInfo: { department: 'operations' },
           personalInfo: { firstName: 'Duplicate', lastName: 'User' },
           status: 'pending' as const,
         };
@@ -251,6 +253,7 @@ describe('InvitationService Integration Tests', () => {
         const invitationData = {
           inviteeEmail: email,
           role: IUserRole.STAFF,
+          employeeInfo: { department: 'operations' },
           personalInfo: { firstName: 'Multi', lastName: 'Client' },
           status: 'pending' as const,
         };

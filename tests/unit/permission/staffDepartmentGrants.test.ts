@@ -75,23 +75,27 @@ describe('staff department grants replace base staff grants', () => {
     expect(hasGrant('guest_pass', 'read:any', EmployeeDepartment.ACCOUNTING)).toBe(false);
   });
 
-  it('keeps base staff grants for staff without a department', () => {
-    expect(hasGrant('lease', 'read:any')).toBe(true);
+  it('gives staff without a department only the minimal base grants', () => {
     expect(effectiveGrants(undefined)).toEqual(permissionService.getRolePermissions(ROLES.STAFF));
+    expect(hasGrant('property', 'read:any')).toBe(true);
+    // No department must never see more than a department would
+    for (const resource of ['lease', 'payment', 'expense', 'report', 'tenant', 'facility']) {
+      expect(hasGrant(resource, 'read:any')).toBe(false);
+    }
   });
 
-  it("keeps base staff grants for an unknown department (e.g. the UI's 'other')", () => {
-    expect(hasGrant('lease', 'read:any', EmployeeDepartment.OTHER)).toBe(true);
+  it("gives the 'other' department the same minimal base grants", () => {
     expect(effectiveGrants(EmployeeDepartment.OTHER)).toEqual(
       permissionService.getRolePermissions(ROLES.STAFF)
     );
+    expect(hasGrant('lease', 'read:any', EmployeeDepartment.OTHER)).toBe(false);
   });
 
   it('gives the new department grants', () => {
     expect(hasGrant('property', 'read:any', EmployeeDepartment.ACCOUNTING)).toBe(true);
     expect(hasGrant('property', 'list:any', EmployeeDepartment.ACCOUNTING)).toBe(true);
     expect(hasGrant('property', 'list:assigned', EmployeeDepartment.MAINTENANCE)).toBe(true);
-    for (const dept of ['operations', 'maintenance', 'management']) {
+    for (const dept of ['operations', 'maintenance', 'management', 'accounting']) {
       expect(hasGrant('vendor', 'read:any', dept)).toBe(true);
       expect(hasGrant('vendor', 'list:any', dept)).toBe(true);
     }
@@ -148,5 +152,38 @@ describe('checkUserPermission — staff scope fallback (any → assigned → min
   it('keeps :any checks for departments that hold :any', async () => {
     expect(await canDo('accounting', 'payment', 'create')).toBe(true);
     expect(await canDo('management', 'maintenance', 'stats')).toBe(true);
+  });
+  it('lets operations staff create and edit inspections (no delete)', async () => {
+    for (const action of ['read', 'list', 'create', 'update']) {
+      expect(await canDo('operations', 'inspection', action)).toBe(true);
+    }
+    expect(await canDo('operations', 'inspection', 'delete')).toBe(false);
+  });
+
+  describe('facility wallet', () => {
+    it('lets operations staff view and enter charges/readings, but not edit, delete or adjust', async () => {
+      for (const action of ['read', 'list', 'create']) {
+        expect(await canDo('operations', 'facility', action)).toBe(true);
+      }
+      for (const action of ['update', 'delete', 'manage']) {
+        expect(await canDo('operations', 'facility', action)).toBe(false);
+      }
+    });
+
+    it('gives accounting and management full charge control but leaves adjust/settle to managers', async () => {
+      for (const department of ['accounting', 'management']) {
+        for (const action of ['read', 'list', 'create', 'update', 'delete']) {
+          expect(await canDo(department, 'facility', action)).toBe(true);
+        }
+        expect(await canDo(department, 'facility', 'manage')).toBe(false);
+      }
+    });
+
+    it('keeps maintenance and security staff out of the facility wallet', async () => {
+      for (const department of ['maintenance', 'security']) {
+        expect(await canDo(department, 'facility', 'read')).toBe(false);
+        expect(await canDo(department, 'facility', 'create')).toBe(false);
+      }
+    });
   });
 });

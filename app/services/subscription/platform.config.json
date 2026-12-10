@@ -109,7 +109,8 @@
         "manualRecordQuota": 3,
         "maxReportsPerMonth": 0,
         "maxReportSections": 0,
-        "maxReportEmails": 0
+        "maxReportEmails": 0,
+        "aiMonthlyBudgetUSD": 0
       },
       "features": {
         "eSignature": false,
@@ -125,7 +126,8 @@
         "aiInspectionAnalysis": false,
         "aiReportAnalysis": false,
         "expenseTracking": false,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": false
       },
       "featureList": ["Tenant management", "Rent collection"],
       "disabledFeatures": [
@@ -185,7 +187,8 @@
         "manualRecordQuota": 15,
         "maxReportsPerMonth": 0,
         "maxReportSections": 0,
-        "maxReportEmails": 0
+        "maxReportEmails": 0,
+        "aiMonthlyBudgetUSD": 25
       },
       "features": {
         "aiTriage": true,
@@ -201,7 +204,8 @@
         "aiInspectionAnalysis": false,
         "aiReportAnalysis": false,
         "expenseTracking": false,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": false
       },
       "featureList": [
         "AI features*",
@@ -210,7 +214,7 @@
         "Property Inspections",
         "SMS notifications"
       ],
-      "disabledFeatures": ["Reporting & Analytics", "Expense tracking"]
+      "disabledFeatures": ["Reporting & Analytics", "Expense tracking", "Facility wallet"]
     },
     "portfolio": {
       "planName": "portfolio",
@@ -261,7 +265,8 @@
         "manualRecordQuota": 30,
         "maxReportsPerMonth": 10,
         "maxReportSections": 9,
-        "maxReportEmails": 10
+        "maxReportEmails": 10,
+        "aiMonthlyBudgetUSD": 100
       },
       "features": {
         "eSignature": true,
@@ -278,14 +283,16 @@
         "aiInspectionAnalysis": true,
         "aiReportAnalysis": true,
         "expenseTracking": true,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": true
       },
       "featureList": [
         "Everything in Growth",
         "AI-powered portfolio reports",
         "AI invoice & inspection analysis",
         "Advanced reporting & analytics",
-        "Expense tracking & P&L"
+        "Expense tracking & P&L",
+        "Facility wallet & service charges"
       ],
       "disabledFeatures": ["Custom Lease Templates", "Priority Support", "White-Label Branding"]
     },
@@ -338,7 +345,8 @@
         "manualRecordQuota": -1,
         "maxReportsPerMonth": -1,
         "maxReportSections": 9,
-        "maxReportEmails": 25
+        "maxReportEmails": 25,
+        "aiMonthlyBudgetUSD": 200
       },
       "features": {
         "eSignature": true,
@@ -355,7 +363,8 @@
         "aiInspectionAnalysis": true,
         "aiReportAnalysis": true,
         "expenseTracking": true,
-        "whiteLabelling": true
+        "whiteLabelling": true,
+        "facilityWallet": true
       },
       "featureList": [
         "Everything in Portfolio",

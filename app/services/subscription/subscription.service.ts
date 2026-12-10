@@ -16,8 +16,10 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { SubscriptionCache, AuthCache } from '@caching/index';
 import { calcDaysRemaining, createLogger } from '@utils/index';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
+import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { PaymentGatewayService } from '@services/paymentGateway';
 import { InternalServerError, BadRequestError } from '@shared/customErrors';
+import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import {
   ISubscriptionEntitlements,
   ISubscriptionPlanResponse,
@@ -45,6 +47,7 @@ interface IConstructor {
   subscriptionWebhookService: SubscriptionWebhookService;
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
+  featureFlagService?: FeatureFlagService;
   subscriptionCache: SubscriptionCache;
   emitterService: EventEmitterService;
   subscriptionDAO: SubscriptionDAO;
@@ -71,6 +74,7 @@ export class SubscriptionService {
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly featureFlagService?: FeatureFlagService;
   private readonly subscriptionWebhookService: SubscriptionWebhookService;
 
   constructor({
@@ -86,6 +90,7 @@ export class SubscriptionService {
     propertyUnitDAO,
     paymentProcessorDAO,
     paymentGatewayService,
+    featureFlagService,
     subscriptionWebhookService,
   }: IConstructor) {
     this.userDAO = userDAO;
@@ -100,6 +105,7 @@ export class SubscriptionService {
     this.propertyUnitDAO = propertyUnitDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
+    this.featureFlagService = featureFlagService;
     this.subscriptionWebhookService = subscriptionWebhookService;
     this.log = createLogger('SubscriptionService');
   }
@@ -646,7 +652,7 @@ export class SubscriptionService {
       // Check cache first — entitlements rarely change (only on plan/payment events)
       const cached = await this.subscriptionCache.getEntitlements(cuid);
       if (cached.success && cached.data) {
-        return { success: true, data: cached.data };
+        return { success: true, data: this.applyPlatformFeatureFlags(cached.data) };
       }
 
       const subscription = await this.subscriptionDAO.findFirst({
@@ -726,11 +732,23 @@ export class SubscriptionService {
       // Cache for subsequent requests — invalidated by webhook handlers
       await this.subscriptionCache.cacheEntitlements(cuid, entitlements);
 
-      return { data: entitlements, success: true };
+      return { data: this.applyPlatformFeatureFlags(entitlements), success: true };
     } catch (error) {
       this.log.error({ error }, 'Error getting subscription access control');
       return { data: null, success: false, error: error.message };
     }
+  }
+
+  /**
+   * A plan feature is only usable when its platform feature flag is also on, so a feature
+   * switched off via env is hidden in the UI as well as blocked at the route.
+   * Applied after the cache so flipping a flag takes effect without clearing caches.
+   */
+  private applyPlatformFeatureFlags(data: ISubscriptionEntitlements): ISubscriptionEntitlements {
+    if (this.featureFlagService?.isEnabled(FeatureFlag.FACILITY_WALLET) === false) {
+      return { ...data, entitlements: { ...data.entitlements, facilityWallet: false } };
+    }
+    return data;
   }
 
   private async syncUsageCounters(

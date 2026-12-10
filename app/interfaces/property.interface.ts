@@ -3,6 +3,7 @@ import { Document, Types } from 'mongoose';
 import { IClientInfo } from './client.interface';
 import { IUserRole } from '../shared/constants/roles.constants';
 import { IPaginationQuery, CURRENCIES } from './utils.interface';
+import { IPropertyFacilitySettings } from './facility.interface';
 import { IPropertyCompliance } from '../services/jurisdiction/jurisdiction.types';
 
 export enum PropertyApprovalStatusEnum {
@@ -46,6 +47,8 @@ export interface IProperty {
   specifications: PropertySpecifications;
   authorization?: IPropertyAuthorization;
   interiorAmenities?: InteriorAmenities;
+  // Prepaid facility wallet settings shared by every lease in this property
+  facility?: IPropertyFacilitySettings;
   computedLocation?: ComputedLocation;
   financialDetails?: FinancialDetails;
   operationalStatus: PropertyStatus;

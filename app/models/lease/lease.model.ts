@@ -228,6 +228,18 @@ const LeaseSchema = new Schema<ILeaseDocument>(
           'Annual rent is required for leases paid yearly',
         ],
       },
+      facility: {
+        enabled: { type: Boolean, default: false },
+        // Set once the wallet is settled at move-out; guards against settling twice
+        settledAt: { type: Date, default: null },
+        overrides: [
+          {
+            itemKey: { type: String, required: true },
+            amountInCents: { type: Number, min: 0, required: true },
+            _id: false,
+          },
+        ],
+      },
     },
     coTenants: [
       {

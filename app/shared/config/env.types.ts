@@ -6,6 +6,7 @@ export interface FeaturesConfig {
   AI_REPORT_ANALYSIS_ENABLED: boolean;
   PUSH_NOTIFICATIONS_ENABLED: boolean;
   INVOICE_WEBHOOK_ENABLED: boolean;
+  FACILITY_WALLET_ENABLED: boolean;
   INSPECTION_ENABLED: boolean;
   ESIGNATURE_ENABLED: boolean;
   PAYSTACK_ENABLED: boolean;

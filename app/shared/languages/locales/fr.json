@@ -791,7 +791,8 @@
       "tryAgainLater": "Un problème est survenu. Veuillez réessayer plus tard.",
       "invalidUserRole": "Rôle utilisateur invalide spécifié.",
       "featureNotAvailable": "Cette fonctionnalité n'est pas disponible sur votre forfait actuel.",
-      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action",
+      "aiBudgetExceeded": "Ce compte a atteint sa limite mensuelle pour les fonctionnalités d'IA. Vous pouvez toujours saisir les informations manuellement."
     },
     "success": {
       "retrieved": "{{resource}} récupéré(e) avec succès.",
@@ -1135,6 +1136,7 @@
     },
     "fragments": {
       "paymentTypes": {
+        "facility_topup": "Recharge des charges communes",
         "rent": "Loyer",
         "maintenance": "Maintenance",
         "late_fee": "Frais de retard",
@@ -1180,6 +1182,50 @@
       "all_marked_as_read": "Toutes les notifications ont été marquées comme lues",
       "archived": "Notification archivée",
       "all_read_archived": "Toutes les notifications lues ont été archivées"
+    }
+  },
+  "facility": {
+    "errors": {
+      "notAvailable": "Le portefeuille des charges communes n'est pas disponible avec votre forfait actuel.",
+      "leaseNotEnrolled": "Ce bail n'est pas configuré pour le portefeuille des charges communes.",
+      "leaseNotInProperty": "Un ou plusieurs baux n'appartiennent pas à cette propriété.",
+      "itemNotFound": "Service introuvable.",
+      "itemNotMetered": "Ce service n'est pas facturé selon les relevés de compteur.",
+      "readingTooLow": "Le nouveau relevé du logement {{unit}} est inférieur au précédent. Cochez « compteur remplacé » si le compteur a été changé.",
+      "batchNotFound": "Charges introuvables.",
+      "noCharges": "Ajoutez au moins une charge.",
+      "reasonRequired": "Un motif est requis pour ajuster le solde.",
+      "noItems": "Ajoutez d'abord au moins un service à cette propriété.",
+      "leaseStillActive": "Le solde des charges communes ne peut être réglé qu'après la fin du bail.",
+      "topUpInProgress": "Une recharge des charges communes de ce bail est en cours de paiement en ligne. Attendez la fin du paiement, puis réessayez.",
+      "duplicateItemKey": "Chaque service ne peut apparaître qu’une seule fois."
+    },
+    "notifications": {
+      "lowBalanceTitle": "Solde des charges communes bas",
+      "lowBalanceMessage": "Le solde des charges communes pour {{unit}} est de {{balance}}. Veuillez recharger pour éviter une interruption de service.",
+      "owingTitle": "Solde des charges communes débiteur",
+      "owingMessage": "Le solde des charges communes pour {{unit}} est débiteur de {{balance}}. Veuillez recharger dès que possible.",
+      "settingsUpdatedTitle": "Charges communes mises à jour",
+      "settingsUpdatedMessage": "Les charges communes de {{property}} ont été mises à jour et s'appliquent à partir de la prochaine période de facturation.",
+      "finalBillTitle": "Solde final des charges communes à payer",
+      "finalBillMessage": "Votre compte de charges communes est débiteur de {{amount}} après votre départ. Veuillez payer avant le {{date}} ; sinon, le montant sera prélevé sur votre moyen de paiement enregistré.",
+      "payBackTitle": "Solde des charges communes à rembourser",
+      "payBackMessage": "{{unit}} est parti avec {{amount}} restant dans son portefeuille de charges communes. Veuillez rembourser ce montant au locataire, hors plateforme ou via un remboursement sur la plateforme.",
+      "topUpRefundedTitle": "Recharge des charges communes remboursée",
+      "topUpRefundedMessage": "Une recharge des charges communes de {{amount}} pour {{unit}} a été remboursée, mais le portefeuille l'inclut toujours. Vérifiez le portefeuille et ajoutez un ajustement, ou récupérez le montant auprès du locataire."
+    },
+    "descriptions": {
+      "topUp": "Recharge des charges communes",
+      "adjustment": "Ajustement du solde",
+      "moveOutRefund": "Remboursement du solde des charges communes au départ",
+      "finalBill": "Solde final des charges communes au départ"
+    },
+    "success": {
+      "charged": "Charges ajoutées à {{count}} logement(s).",
+      "readingsRecorded": "Relevés de compteur enregistrés pour {{count}} logement(s).",
+      "adjusted": "Solde ajusté.",
+      "settingsUpdated": "Paramètres des charges communes mis à jour.",
+      "batchDeleted": "Charges supprimées."
     }
   }
 }

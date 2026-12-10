@@ -2075,6 +2075,32 @@ export class UserService implements ICronProvider {
    * @param context - Request context
    * @returns Promise resolving to tenant user information
    */
+  /**
+   * Tenant user ids with an active lease on a property the staff member is assigned to or
+   * manages — the tenants a maintenance or security staff member may look up.
+   */
+  async getTenantIdsOnAssignedProperties(cuid: string, staffUserId: string): Promise<string[]> {
+    const staffId = new Types.ObjectId(staffUserId);
+    const { items: properties } = await this.propertyDAO.list(
+      { cuid, deletedAt: null, $or: [{ assignedStaff: staffId }, { managedBy: staffId }] },
+      { limit: 1000, projection: { _id: 1 } },
+      true
+    );
+    if (properties.length === 0) return [];
+
+    const { items: leases } = await this.leaseDAO.list(
+      {
+        cuid,
+        'property.id': { $in: properties.map((property) => property._id) },
+        status: LeaseStatus.ACTIVE,
+        deletedAt: null,
+      },
+      { limit: 1000, projection: { tenantId: 1 } },
+      true
+    );
+    return [...new Set(leases.map((lease) => lease.tenantId.toString()))];
+  }
+
   async getTenantUserInfo(
     cuid: string,
     uid: string,
@@ -2089,6 +2115,15 @@ export class UserService implements ICronProvider {
 
       const currentUser = context.currentuser!;
       const result = await this.getClientUserInfo(cuid, uid, currentUser);
+
+      // Maintenance/security staff may only open tenants on properties they are assigned to
+      if (context.tenantDirectoryScope === 'assigned') {
+        const allowedIds = await this.getTenantIdsOnAssignedProperties(cuid, currentUser.sub);
+        const tenantUser = await this.userDAO.getUserByUId(uid);
+        if (!tenantUser || !allowedIds.includes(tenantUser._id.toString())) {
+          throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Tenant' }) });
+        }
+      }
 
       // If the user is not a tenant, throw an error
       if (result.data.profile?.userType !== 'tenant') {

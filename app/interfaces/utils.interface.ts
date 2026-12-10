@@ -197,6 +197,9 @@ export interface IRequestContext {
     duration?: number;
   };
   entitlements?: ISubscriptionEntitlements;
+  // Set by requireTenantDirectoryPermission: this staff member may only see tenants on
+  // properties they are assigned to (maintenance and security departments)
+  tenantDirectoryScope?: 'assigned';
   currentuser: ICurrentUser;
   service: { env: string };
   source: RequestSource;

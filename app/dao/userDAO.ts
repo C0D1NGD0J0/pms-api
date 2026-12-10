@@ -927,6 +927,9 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
         'cuids.roles': 'tenant',
         deletedAt: null,
       };
+      if (filters?.userIds) {
+        tenantMatch._id = { $in: filters.userIds.map((id) => new Types.ObjectId(id)) };
+      }
 
       const pipeline: PipelineStage[] = [{ $match: tenantMatch }, ...UserDAO.PROFILE_LOOKUP_STAGES];
 

@@ -816,3 +816,28 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
     await expect(service.reconcileProcessingCharge(payment as any)).resolves.toBe('needs_review');
   });
 });
+
+describe('PaystackPaymentService - no platform fee on facility wallet money', () => {
+  it('sends the whole facility top-up to the landlord subaccount with no platform charge', () => {
+    const { service } = makeService();
+    const split = (service as any).splitFor(
+      { paymentType: PaymentRecordType.FACILITY_TOPUP },
+      processor,
+      5_000
+    );
+
+    expect(split).toEqual({ subaccount: processor.accountId, bearer: 'account' });
+    expect(split.transaction_charge).toBeUndefined();
+  });
+
+  it('still takes the platform fee on rent', () => {
+    const { service } = makeService();
+    const split = (service as any).splitFor(
+      { paymentType: PaymentRecordType.RENT },
+      processor,
+      5_000
+    );
+
+    expect(split.transaction_charge).toBe(5_000);
+  });
+});

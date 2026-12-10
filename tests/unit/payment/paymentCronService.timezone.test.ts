@@ -147,9 +147,11 @@ describe('PaymentCronService — client-timezone jobs', () => {
       expect(clientDAO.getCuidsByTimezone).toHaveBeenCalledWith('UTC');
       const listFilter = paymentDAO.list.mock.calls[0][0];
       expect(listFilter.cuid).toEqual({ $in: [CUID_UTC] });
-      expect(listFilter.paymentType).toEqual({
-        $in: [PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE],
-      });
+      expect(listFilter.$or).toEqual([
+        { paymentType: { $in: [PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE] } },
+        // The move-out facility bill is collected by the same job
+        { paymentType: PaymentRecordType.FACILITY_TOPUP, paymentSource: 'pm_initiated' },
+      ]);
     });
 
     it('runs a half-hour-offset timezone once a day', async () => {

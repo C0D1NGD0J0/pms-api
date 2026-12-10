@@ -176,10 +176,10 @@ describe('InvitationCsvProcessor', () => {
 
     it('flags a repeated email with the row it first appeared on', async () => {
       const csvPath = writeCsv([
-        'inviteeEmail,firstName,lastName,role',
-        'dup@example.com,Jane,Doe,staff',
-        'other@example.com,John,Roe,tenant',
-        'DUP@example.com,Janet,Doe,tenant',
+        'inviteeEmail,firstName,lastName,role,employeeInfo_department',
+        'dup@example.com,Jane,Doe,staff,operations',
+        'other@example.com,John,Roe,tenant,',
+        'DUP@example.com,Janet,Doe,tenant,',
       ]);
 
       const result = await processor.validateCsv(csvPath, { cuid, userId });
@@ -215,6 +215,22 @@ describe('InvitationCsvProcessor', () => {
       const result = await processor.validateCsv(csvPath, { cuid, userId });
 
       expect(result.errors?.[0].errors[0].field).toBe('employeeInfo_department');
+    });
+
+    it('requires a department for staff rows', async () => {
+      const csvPath = writeCsv([
+        'inviteeEmail,firstName,lastName,role,employeeInfo_department',
+        'nodept@example.com,No,Dept,staff,',
+        'tenant@example.com,Ten,Ant,tenant,',
+      ]);
+
+      const result = await processor.validateCsv(csvPath, { cuid, userId });
+
+      expect(result.validInvitations).toHaveLength(1);
+      expect(result.errors?.[0]).toMatchObject({
+        rowNumber: 1,
+        errors: [{ field: 'employeeInfo_department' }],
+      });
     });
 
     it('treats short rows (missing trailing cells) as blank, not invalid', async () => {

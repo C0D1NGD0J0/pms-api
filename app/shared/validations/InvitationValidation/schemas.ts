@@ -14,10 +14,37 @@ const dateTimeInput = (message: string) =>
     .datetime(message)
     .transform((str) => new Date(str));
 
+/**
+ * Staff permissions come from their department, so a staff invite must name one.
+ * The form sends employeeInfo top-level; API clients may send it under metadata.
+ */
+function requireStaffDepartment(
+  data: {
+    role?: string;
+    employeeInfo?: { department?: string };
+    metadata?: { employeeInfo?: { department?: string } };
+  },
+  ctx: z.RefinementCtx
+): void {
+  if (data.role !== 'staff') return;
+  const department = data.employeeInfo?.department ?? data.metadata?.employeeInfo?.department;
+  if (!department) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['employeeInfo', 'department'],
+      message: 'Please choose a department for staff members',
+    });
+  }
+}
+
 const employeeInfoSchema = z
   .object({
     permissions: z.array(z.string()).optional(),
-    department: z.string().max(100, 'Department must be less than 100 characters').optional(),
+    // Blank (e.g. a non-staff invite from the form) is treated as not provided
+    department: z.preprocess(
+      (value) => (value === '' || value === null ? undefined : value),
+      z.enum(EmployeeDepartment, { error: 'Please choose a valid department' }).optional()
+    ),
     employeeId: z.string().max(50, 'Employee ID must be less than 50 characters').optional(),
     // The supervisor's user uid — the service checks they are an employee of this client
     reportsTo: shortUidString.optional(),
@@ -277,9 +304,10 @@ export const validateTokenAndCuidSchema = z.object({
   token: z.string().min(4).max(64, 'Invalid token format'),
 });
 
-export const sendInvitationSchema = invitationDataSchema;
+// Kept separate from invitationDataSchema so the base object can still be .pick()'d
+export const sendInvitationSchema = invitationDataSchema.superRefine(requireStaffDepartment);
 
-export const updateInvitationSchema = invitationDataSchema;
+export const updateInvitationSchema = invitationDataSchema.superRefine(requireStaffDepartment);
 
 const policiesSchema = z.object({
   tos: z.object({
@@ -736,6 +764,16 @@ export const invitationCsvSchema = z
       .optional(),
 
     cuid: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    // Staff permissions come from their department, so every staff row must name one
+    if (data.role === 'staff' && !data.employeeInfo_department) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['employeeInfo_department'],
+        message: 'Department is required for staff members',
+      });
+    }
   })
   .transform((data) => {
     // Build employeeInfo if any employee fields are provided

@@ -338,6 +338,7 @@ describe('InvitationController Integration Tests', () => {
           firstName: 'John',
           lastName: 'Doe',
         },
+        employeeInfo: { department: 'operations' },
         status: 'pending',
       };
 

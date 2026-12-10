@@ -5,6 +5,7 @@ export interface FeaturesConfig {
   AI_INVOICE_SCANNING_ENABLED: boolean;
   AI_REPORT_ANALYSIS_ENABLED: boolean;
   PUSH_NOTIFICATIONS_ENABLED: boolean;
+  AI_METER_READING_ENABLED: boolean;
   INVOICE_WEBHOOK_ENABLED: boolean;
   FACILITY_WALLET_ENABLED: boolean;
   INSPECTION_ENABLED: boolean;

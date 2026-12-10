@@ -207,6 +207,8 @@ class EnvVariables {
       // Paystack for Nigerian accounts, until the integration is live
       PAYSTACK_ENABLED: process.env.FEATURE_PAYSTACK_ENABLED === 'true',
       FACILITY_WALLET_ENABLED: process.env.FEATURE_FACILITY_WALLET_ENABLED === 'true',
+      // Meter photo reading via Claude vision (sends images to Anthropic)
+      AI_METER_READING_ENABLED: process.env.FEATURE_AI_METER_READING_ENABLED === 'true',
     };
     this.WEBAUTHN = {
       ENABLED: process.env.WEBAUTHN_ENABLED === 'true',

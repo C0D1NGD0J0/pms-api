@@ -1204,7 +1204,9 @@
       "noItems": "Add at least one facility to this property first.",
       "leaseStillActive": "The facility balance can only be settled after the lease has ended.",
       "topUpInProgress": "A facility top-up for this lease is being paid online. Wait for it to finish, then settle again.",
-      "duplicateItemKey": "Each facility can only appear once."
+      "duplicateItemKey": "Each facility can only appear once.",
+      "invalidMeterPhoto": "This meter photo does not belong to this unit. Scan the meter again.",
+      "meterPhotoRequired": "Please attach a photo of the meter."
     },
     "notifications": {
       "lowBalanceTitle": "Facility balance is low",

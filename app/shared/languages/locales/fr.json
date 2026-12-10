@@ -1198,7 +1198,9 @@
       "noItems": "Ajoutez d'abord au moins un service à cette propriété.",
       "leaseStillActive": "Le solde des charges communes ne peut être réglé qu'après la fin du bail.",
       "topUpInProgress": "Une recharge des charges communes de ce bail est en cours de paiement en ligne. Attendez la fin du paiement, puis réessayez.",
-      "duplicateItemKey": "Chaque service ne peut apparaître qu’une seule fois."
+      "duplicateItemKey": "Chaque service ne peut apparaître qu’une seule fois.",
+      "invalidMeterPhoto": "Cette photo de compteur ne correspond pas à ce logement. Scannez à nouveau le compteur.",
+      "meterPhotoRequired": "Veuillez joindre une photo du compteur."
     },
     "notifications": {
       "lowBalanceTitle": "Solde des charges communes bas",

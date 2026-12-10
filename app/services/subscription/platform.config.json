@@ -125,7 +125,8 @@
         "aiInspectionAnalysis": false,
         "aiReportAnalysis": false,
         "expenseTracking": false,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": false
       },
       "featureList": ["Tenant management", "Rent collection"],
       "disabledFeatures": [
@@ -201,7 +202,8 @@
         "aiInspectionAnalysis": false,
         "aiReportAnalysis": false,
         "expenseTracking": false,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": false
       },
       "featureList": [
         "AI features*",
@@ -210,7 +212,7 @@
         "Property Inspections",
         "SMS notifications"
       ],
-      "disabledFeatures": ["Reporting & Analytics", "Expense tracking"]
+      "disabledFeatures": ["Reporting & Analytics", "Expense tracking", "Facility wallet"]
     },
     "portfolio": {
       "planName": "portfolio",
@@ -278,14 +280,16 @@
         "aiInspectionAnalysis": true,
         "aiReportAnalysis": true,
         "expenseTracking": true,
-        "whiteLabelling": false
+        "whiteLabelling": false,
+        "facilityWallet": true
       },
       "featureList": [
         "Everything in Growth",
         "AI-powered portfolio reports",
         "AI invoice & inspection analysis",
         "Advanced reporting & analytics",
-        "Expense tracking & P&L"
+        "Expense tracking & P&L",
+        "Facility wallet & service charges"
       ],
       "disabledFeatures": ["Custom Lease Templates", "Priority Support", "White-Label Branding"]
     },
@@ -355,7 +359,8 @@
         "aiInspectionAnalysis": true,
         "aiReportAnalysis": true,
         "expenseTracking": true,
-        "whiteLabelling": true
+        "whiteLabelling": true,
+        "facilityWallet": true
       },
       "featureList": [
         "Everything in Portfolio",

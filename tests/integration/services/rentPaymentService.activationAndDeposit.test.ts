@@ -114,14 +114,15 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       incrementUsageCounter: jest.fn().mockResolvedValue(undefined),
     };
 
-    // Real createManualTrackingPayment, without the rest of the cron service's dependencies.
-    const paymentCronService = {
-      createManualTrackingPayment: (data: any) =>
-        PaymentCronService.prototype.createManualTrackingPayment.call(
-          { profileDAO, paymentDAO, emitterService },
-          data
-        ),
-    };
+    // Real cron service methods, with only the dependencies the rent flows touch.
+    const paymentCronService = Object.assign(Object.create(PaymentCronService.prototype), {
+      subscriptionPlanConfig,
+      subscriptionDAO,
+      emitterService,
+      profileDAO,
+      paymentDAO,
+      leaseDAO,
+    });
 
     service = new RentPaymentService({
       subscriptionPlanConfig,
@@ -492,6 +493,105 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
         expect(feesCharge.applicationFeeAmountInCents).toBe(petSplitFee);
         expect(data.baseAmount).toBe(rent + petFee);
         expect(data.tenantFee).toBe(rentFee + petSplitFee);
+      });
+
+      describe('payment requests created by the manager', () => {
+        const createManualRequest = (
+          lease: { luid: string },
+          overrides: Record<string, unknown> = {}
+        ) =>
+          service.createRentPayment(cuid, {
+            paymentType: PaymentRecordType.RENT,
+            leaseId: lease.luid,
+            tenantId: tenantUserId.toString(),
+            dueDate: dayjs().subtract(1, 'month').startOf('month').toDate(),
+            period: {
+              month: dayjs().subtract(1, 'month').month() + 1,
+              year: dayjs().subtract(1, 'month').year(),
+            },
+            ...overrides,
+          } as any);
+
+        beforeEach(async () => {
+          await Profile.updateOne(
+            { _id: tenantProfileId },
+            {
+              $set: {
+                'tenantInfo.paymentGatewayCustomers.platform': 'cus_1',
+                [`tenantInfo.paymentMethods.${ACCOUNT_ID}`]: 'pm_bank_1',
+                [`tenantInfo.paymentMandates.${ACCOUNT_ID}`]: 'mandate_1',
+              },
+            }
+          );
+        });
+
+        it('adds the fee line to a manual request when the tenant pays the fee', async () => {
+          const lease = await createActiveLease({
+            ...pastStart,
+            'fees.processingFeePayer': 'tenant',
+          });
+          const fee = subscriptionPlanConfig.calculateAchApplicationFee(RENT);
+
+          const { data } = await createManualRequest(lease);
+
+          expect(paymentGatewayService.createCharge).not.toHaveBeenCalled();
+          expect(data.baseAmount).toBe(RENT);
+          expect(data.tenantFee).toBe(fee);
+          expect(data.lineItems).toContainEqual(
+            expect.objectContaining({ description: 'Processing fee', amountInCents: fee })
+          );
+          expect(FinancialCalculator.paymentTotal(data)).toBe(RENT + fee);
+        });
+
+        it('charges the tenant the fee once and leaves the landlord the full rent when paid', async () => {
+          const lease = await createActiveLease({
+            ...pastStart,
+            'fees.processingFeePayer': 'tenant',
+          });
+          const fee = subscriptionPlanConfig.calculateAchApplicationFee(RENT);
+          const { data } = await createManualRequest(lease);
+
+          await service.payPendingCharge(cuid, data.pytuid, tenantUserId.toString());
+
+          const [, charge] = paymentGatewayService.createCharge.mock.calls[0];
+          expect(sum(charge.lineItems)).toBe(RENT + fee);
+          expect(charge.applicationFeeAmountInCents).toBe(fee);
+        });
+
+        it('takes the bank fee, not the card fee, when the landlord pays it', async () => {
+          const lease = await createActiveLease(pastStart);
+          const { data } = await createManualRequest(lease);
+
+          await service.payPendingCharge(cuid, data.pytuid, tenantUserId.toString());
+
+          expect(data.tenantFee ?? 0).toBe(0);
+          const [, charge] = paymentGatewayService.createCharge.mock.calls[0];
+          expect(sum(charge.lineItems)).toBe(RENT);
+          expect(charge.applicationFeeAmountInCents).toBe(
+            subscriptionPlanConfig.calculateAchApplicationFee(RENT)
+          );
+        });
+
+        it('adds the fee line to a manual late fee and charges it once', async () => {
+          const lease = await createActiveLease({
+            ...pastStart,
+            'fees.processingFeePayer': 'tenant',
+          });
+          const lateFee = 5_000;
+          const fee = subscriptionPlanConfig.calculateAchApplicationFee(lateFee);
+
+          const { data } = await createManualRequest(lease, {
+            paymentType: PaymentRecordType.LATE_FEE,
+            daysLate: 10,
+          });
+          await service.payPendingCharge(cuid, data.pytuid, tenantUserId.toString());
+
+          expect(data.baseAmount).toBe(lateFee);
+          expect(data.tenantFee).toBe(fee);
+          const [, charge] = paymentGatewayService.createCharge.mock.calls[0];
+          expect(sum(charge.lineItems)).toBe(lateFee + fee);
+          expect(charge.applicationFeeAmountInCents).toBe(fee);
+        });
       });
     });
 

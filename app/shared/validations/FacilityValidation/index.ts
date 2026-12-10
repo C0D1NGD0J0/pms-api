@@ -1,0 +1,108 @@
+import { z } from 'zod';
+import {
+  FacilityBillingFrequency,
+  FacilityCategory,
+  FacilityItemKind,
+} from '@interfaces/facility.interface';
+
+import { ValidateCuidSchema, shortUidString } from '../UtilsValidation';
+
+const categories = Object.values(FacilityCategory) as [string, ...string[]];
+const kinds = Object.values(FacilityItemKind) as [string, ...string[]];
+const frequencies = Object.values(FacilityBillingFrequency) as [string, ...string[]];
+
+// Upper limits keep balance sums well inside safe-integer range while allowing large
+// naira amounts (10 billion minor units = ₦100,000,000 per entry)
+const MAX_AMOUNT_IN_CENTS = 10_000_000_000;
+const MAX_METER_READING = 1_000_000_000;
+
+const amountInCents = z
+  .number()
+  .int()
+  .min(0, 'Amount cannot be negative')
+  .max(MAX_AMOUNT_IN_CENTS, 'Amount is too large');
+
+const facilityItem = z
+  .object({
+    key: shortUidString.optional(),
+    name: z.string().trim().min(1).max(60),
+    category: z.enum(categories),
+    kind: z.enum(kinds),
+    amountInCents,
+    meter: z
+      .object({
+        unitLabel: z.string().trim().min(1).max(20),
+        ratePerUnitInCents: z.number().int().min(0).max(MAX_AMOUNT_IN_CENTS),
+      })
+      .optional(),
+  })
+  .refine((item) => item.kind !== FacilityItemKind.METERED || !!item.meter, {
+    message: 'Metered items need a unit label and a rate per unit',
+    path: ['meter'],
+  });
+
+export const FacilityValidations = {
+  propertyParams: ValidateCuidSchema.extend({ pid: shortUidString }),
+  leaseParams: ValidateCuidSchema.extend({ luid: shortUidString }),
+  batchParams: ValidateCuidSchema.extend({ pid: shortUidString, batchId: shortUidString }),
+
+  propertySettings: z.object({
+    billingFrequency: z.enum(frequencies),
+    lowBalanceThresholdInCents: amountInCents,
+    items: z.array(facilityItem).max(30),
+  }),
+
+  unitCharges: z.object({
+    itemKey: shortUidString,
+    description: z.string().trim().min(1).max(300),
+    expenseId: z
+      .string()
+      .regex(/^[a-f\d]{24}$/i, 'Invalid expense')
+      .optional(),
+    charges: z
+      .array(
+        z.object({
+          luid: shortUidString,
+          amountInCents: z.number().int().min(1).max(MAX_AMOUNT_IN_CENTS),
+        })
+      )
+      .min(1)
+      .max(500),
+  }),
+
+  meterReadings: z.object({
+    itemKey: shortUidString,
+    readings: z
+      .array(
+        z.object({
+          luid: shortUidString,
+          currentReading: z.number().finite().min(0).max(MAX_METER_READING),
+          meterReset: z.boolean().optional(),
+        })
+      )
+      .min(1)
+      .max(500),
+  }),
+
+  meterSheetQuery: z.object({ itemKey: shortUidString }),
+
+  adjustment: z.object({
+    amountInCents: z
+      .number()
+      .int()
+      .min(-MAX_AMOUNT_IN_CENTS)
+      .max(MAX_AMOUNT_IN_CENTS)
+      .refine((amount) => amount !== 0, 'Adjustment cannot be zero'),
+    reason: z.string().trim().min(3).max(500),
+  }),
+
+  accountQuery: z.object({
+    page: z.coerce.number().int().min(1).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+  }),
+
+  summaryQuery: z.object({
+    from: z.coerce.date().optional(),
+    to: z.coerce.date().optional(),
+  }),
+};

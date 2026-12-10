@@ -63,6 +63,7 @@ export { MediaUploadService } from './mediaUpload';
 export { InvitationService } from './invitation';
 export { PermissionService } from './permission';
 export { GuestPassService } from './guestpass';
+export { FacilityService } from './facility';
 export { PushService } from './pushService';
 export { ProfileService } from './profile';
 export { SMSService } from './smsService';

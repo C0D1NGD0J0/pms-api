@@ -1,0 +1,174 @@
+import express, { Router } from 'express';
+import { asyncWrapper } from '@utils/helpers';
+import { validateRequest } from '@shared/validations';
+import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { ROLE_GROUPS } from '@shared/constants/roles.constants';
+import { FacilityController } from '@controllers/FacilityController';
+import { FacilityValidations } from '@shared/validations/FacilityValidation';
+import { PermissionResource, PermissionAction } from '@interfaces/utils.interface';
+import {
+  requireActiveSubscription,
+  subscriptionEntitlements,
+  requireVerifiedClient,
+  requireNotSuspended,
+  requireFeatureFlag,
+  requirePermission,
+  isAuthenticated,
+  requireFeature,
+  basicLimiter,
+  idempotency,
+  requireRole,
+} from '@shared/middlewares';
+
+export const router: Router = express.Router();
+
+// Every facility route: platform flag on + plan includes the facility wallet (Portfolio+)
+router.use(
+  isAuthenticated,
+  requireFeatureFlag(FeatureFlag.FACILITY_WALLET),
+  subscriptionEntitlements,
+  requireFeature('facilityWallet')
+);
+
+const resolveController = (req: express.Request) =>
+  req.container.resolve<FacilityController>('facilityController');
+
+// Writes also need an active, verified, non-suspended account
+const writeGuards = [
+  requireNotSuspended,
+  requireVerifiedClient,
+  requireActiveSubscription,
+  idempotency,
+];
+
+// ── Property (staff) ────────────────────────────────────────────────────────
+// Property views list every unit's balance and tenant name, so tenants are blocked outright
+const staffOnly = requireRole([...ROLE_GROUPS.EMPLOYEE_ROLES]);
+
+router.get(
+  '/:cuid/properties/:pid/summary',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    query: FacilityValidations.summaryQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getPropertySummary(req, res))
+);
+
+router.put(
+  '/:cuid/properties/:pid/settings',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.UPDATE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.propertySettings,
+  }),
+  asyncWrapper((req, res) => resolveController(req).updatePropertySettings(req, res))
+);
+
+router.post(
+  '/:cuid/properties/:pid/charges',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.unitCharges,
+  }),
+  asyncWrapper((req, res) => resolveController(req).chargeUnits(req, res))
+);
+
+router.put(
+  '/:cuid/properties/:pid/charges/:batchId',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.UPDATE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.batchParams,
+    body: FacilityValidations.unitCharges,
+  }),
+  asyncWrapper((req, res) => resolveController(req).replaceChargeBatch(req, res))
+);
+
+router.delete(
+  '/:cuid/properties/:pid/charges/:batchId',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.DELETE),
+  ...writeGuards,
+  validateRequest({ params: FacilityValidations.batchParams }),
+  asyncWrapper((req, res) => resolveController(req).deleteChargeBatch(req, res))
+);
+
+router.get(
+  '/:cuid/properties/:pid/meters',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    query: FacilityValidations.meterSheetQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getMeterReadingSheet(req, res))
+);
+
+router.post(
+  '/:cuid/properties/:pid/meter-readings',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.meterReadings,
+  }),
+  asyncWrapper((req, res) => resolveController(req).recordMeterReadings(req, res))
+);
+
+// ── Lease (staff + the lease's own tenant) ─────────────────────────────────
+
+router.get(
+  '/:cuid/leases/:luid/account',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.leaseParams,
+    query: FacilityValidations.accountQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getLeaseAccount(req, res))
+);
+
+router.get(
+  '/:cuid/leases/:luid/summary',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.leaseParams,
+    query: FacilityValidations.summaryQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getLeaseSummary(req, res))
+);
+
+router.post(
+  '/:cuid/leases/:luid/adjustments',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.leaseParams,
+    body: FacilityValidations.adjustment,
+  }),
+  asyncWrapper((req, res) => resolveController(req).adjustBalance(req, res))
+);
+
+router.post(
+  '/:cuid/leases/:luid/settle',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
+  ...writeGuards,
+  validateRequest({ params: FacilityValidations.leaseParams }),
+  asyncWrapper((req, res) => resolveController(req).settleOnMoveOut(req, res))
+);
+
+export default router;

@@ -10,6 +10,7 @@ import webhookRoutes from './webhook.routes';
 import expenseRoutes from './expense.routes';
 import metricsRoutes from './metrics.routes';
 import paymentRoutes from './payments.routes';
+import facilityRoutes from './facility.routes';
 import brandingRoutes from './branding.routes';
 import propertyRoutes from './property.routes';
 import guestPassRoutes from './guestpass.routes';
@@ -38,6 +39,7 @@ export const routes = {
   maintenanceRequestRoutes,
   metricsRoutes,
   expenseRoutes,
+  facilityRoutes,
   guestPassRoutes,
   inspectionRoutes,
   reportRoutes,

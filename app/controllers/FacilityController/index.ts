@@ -1,0 +1,147 @@
+import { Response } from 'express';
+import { t } from '@shared/languages';
+import { httpStatusCodes } from '@utils/constants';
+import { AppRequest } from '@interfaces/utils.interface';
+import { FacilityService, IRequestingUser } from '@services/facility/facility.service';
+
+export class FacilityController {
+  private readonly facilityService: FacilityService;
+
+  constructor({ facilityService }: { facilityService: FacilityService }) {
+    this.facilityService = facilityService;
+  }
+
+  private requestingUser(req: AppRequest): IRequestingUser {
+    const currentuser = req.context.currentuser!;
+    return { sub: currentuser.sub, role: currentuser.client.role };
+  }
+
+  async updatePropertySettings(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const data = await this.facilityService.updatePropertySettings(cuid, pid, req.body);
+    return res
+      .status(httpStatusCodes.OK)
+      .json({ success: true, data, message: t('facility.success.settingsUpdated') });
+  }
+
+  async getPropertySummary(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const { from, to } = req.query as { from?: Date; to?: Date };
+    const data = await this.facilityService.getPropertySummary(
+      cuid,
+      pid,
+      this.requestingUser(req),
+      { from, to }
+    );
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async chargeUnits(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const data = await this.facilityService.chargeUnits(
+      cuid,
+      pid,
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res.status(httpStatusCodes.CREATED).json({
+      success: true,
+      data,
+      message: t('facility.success.charged', { count: data.count }),
+    });
+  }
+
+  async replaceChargeBatch(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid, batchId } = req.params;
+    const data = await this.facilityService.replaceChargeBatch(
+      cuid,
+      pid,
+      batchId,
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res.status(httpStatusCodes.OK).json({
+      success: true,
+      data,
+      message: t('facility.success.charged', { count: data.count }),
+    });
+  }
+
+  async deleteChargeBatch(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid, batchId } = req.params;
+    await this.facilityService.deleteChargeBatch(cuid, pid, batchId, req.context.currentuser!.sub);
+    return res
+      .status(httpStatusCodes.OK)
+      .json({ success: true, message: t('facility.success.batchDeleted') });
+  }
+
+  async getMeterReadingSheet(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const { itemKey } = req.query as { itemKey: string };
+    const data = await this.facilityService.getMeterReadingSheet(
+      cuid,
+      pid,
+      itemKey,
+      this.requestingUser(req)
+    );
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async recordMeterReadings(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const data = await this.facilityService.recordMeterReadings(
+      cuid,
+      pid,
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res.status(httpStatusCodes.CREATED).json({
+      success: true,
+      data,
+      message: t('facility.success.readingsRecorded', { count: data.count }),
+    });
+  }
+
+  async getLeaseAccount(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, luid } = req.params;
+    const { page, limit } = req.query as { page?: number; limit?: number };
+    const data = await this.facilityService.getLeaseAccount(cuid, luid, this.requestingUser(req), {
+      page,
+      limit,
+    });
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async getLeaseSummary(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, luid } = req.params;
+    const { from, to } = req.query as { from?: Date; to?: Date };
+    const data = await this.facilityService.getLeaseSummary(cuid, luid, this.requestingUser(req), {
+      from,
+      to,
+    });
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async settleOnMoveOut(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, luid } = req.params;
+    const data = await this.facilityService.settleOnMoveOut(
+      cuid,
+      luid,
+      req.context.currentuser!.sub
+    );
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async adjustBalance(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, luid } = req.params;
+    const data = await this.facilityService.adjustBalance(
+      cuid,
+      luid,
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res
+      .status(httpStatusCodes.CREATED)
+      .json({ success: true, data, message: t('facility.success.adjusted') });
+  }
+}

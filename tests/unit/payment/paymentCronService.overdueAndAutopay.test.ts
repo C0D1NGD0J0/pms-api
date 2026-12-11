@@ -771,6 +771,22 @@ describe('PaymentCronService — autoChargeOverdueMaintenancePayments', () => {
       expect(chargedApplicationFee(ctx)).toBe(ACH_FEE);
     });
 
+    it('takes the plan fee on rent from a card lease, ignoring any stored tenant fee', async () => {
+      const ctx = chargeWithoutInvoice({
+        paymentType: PaymentRecordType.RENT,
+        tenantFee: TENANT_FEE,
+      });
+      ctx.leaseDAO.findFirst.mockResolvedValue({
+        ...makeLease(),
+        fees: { acceptedPaymentMethod: 'card' },
+      });
+
+      await ctx.service.autoChargeOverdueMaintenancePayments();
+
+      expect(chargedApplicationFee(ctx)).toBe(CARD_FEE);
+      expect(ctx.service.subscriptionDAO.findFirst).toHaveBeenCalled();
+    });
+
     it('keeps the plan fee on maintenance charges', async () => {
       const ctx = chargeWithoutInvoice({ paymentType: PaymentRecordType.MAINTENANCE });
 

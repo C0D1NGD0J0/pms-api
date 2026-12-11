@@ -999,6 +999,7 @@ export class FacilityService {
     return {
       luid: lease.luid,
       enabled: !!lease.fees.facility?.enabled,
+      settledAt: lease.fees.facility?.settledAt ?? null,
       currency: lease.fees.currency,
       balanceInCents,
       status: this.balanceStatus(balanceInCents, threshold),
@@ -1026,6 +1027,97 @@ export class FacilityService {
       range
     );
     return { currency: lease.fees.currency, ...this.summariseTotals(totals) };
+  }
+
+  /**
+   * Staff overview across the account: totals, one row per property with a facility list,
+   * and every owing or low unit (owing first) so the day's follow-ups are in one place.
+   */
+  async getClientSummary(
+    cuid: string,
+    requestingUser: IRequestingUser,
+    range: { from?: Date; to?: Date }
+  ) {
+    this.assertStaff(requestingUser);
+    await this.assertAvailable(cuid);
+
+    const { items: properties } = await this.propertyDAO.list(
+      { cuid, deletedAt: null, 'facility.items.0': { $exists: true } },
+      { limit: 1000 }
+    );
+    const totals = await this.facilityLedgerDAO.getCategoryTotals(cuid, {}, range);
+
+    const { items: leases } = await this.leaseDAO.list(
+      {
+        cuid,
+        'property.id': { $in: properties.map((property) => property._id) },
+        status: LeaseStatus.ACTIVE,
+        'fees.facility.enabled': true,
+        deletedAt: null,
+      },
+      { limit: 5000 }
+    );
+    const balances = await this.facilityLedgerDAO.getBalancesForLeases(
+      cuid,
+      leases.map((lease) => lease._id.toString())
+    );
+    const tenantNames = await this.getTenantNames(leases);
+
+    const propertyRows = properties.map((property) => ({
+      pid: property.pid,
+      name: property.name,
+      unitsOnWallet: 0,
+      unitsOwing: 0,
+      unitsLow: 0,
+      balanceInCents: 0,
+      hasMeteredItem: (property.facility?.items ?? []).some(
+        (item) => item.kind === FacilityItemKind.METERED
+      ),
+    }));
+    const attention = [];
+
+    for (const lease of leases) {
+      const index = properties.findIndex((p) => p._id.toString() === lease.property.id.toString());
+      if (index === -1) continue;
+      const property = properties[index];
+      const row = propertyRows[index];
+      const balanceInCents = balances.get(lease._id.toString()) ?? 0;
+      const status = this.balanceStatus(
+        balanceInCents,
+        property.facility?.lowBalanceThresholdInCents ?? 0
+      );
+
+      row.unitsOnWallet += 1;
+      row.balanceInCents += balanceInCents;
+      if (status === 'owing') row.unitsOwing += 1;
+      if (status === 'low') row.unitsLow += 1;
+      if (status !== 'healthy') {
+        attention.push({
+          luid: lease.luid,
+          pid: property.pid,
+          propertyName: property.name,
+          unitNumber: lease.property.unitNumber ?? null,
+          tenantName: tenantNames.get(lease.tenantId.toString()) ?? null,
+          balanceInCents,
+          status,
+        });
+      }
+    }
+
+    attention.sort(
+      (a, b) =>
+        (a.status === 'owing' ? 0 : 1) - (b.status === 'owing' ? 0 : 1) ||
+        a.balanceInCents - b.balanceInCents
+    );
+
+    return {
+      currency: properties[0]?.fees?.currency ?? 'USD',
+      ...this.summariseTotals(totals),
+      unitsOnWallet: leases.length,
+      unitsOwing: attention.filter((unit) => unit.status === 'owing').length,
+      properties: propertyRows,
+      attention,
+    };
   }
 
   /** Staff view: collected vs spent, plus every enrolled unit's balance (owing first). */
@@ -1269,7 +1361,7 @@ export class FacilityService {
         metadata: { luid: lease.luid, balanceInCents, facilityAlert: kind },
         actionUrl: isTenant
           ? `${envVariables.FRONTEND.URL}/tenants/${lease.cuid}/${recipient}/facility`
-          : `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}`,
+          : `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}?tab=facility`,
         cuid: lease.cuid,
       });
     }
@@ -1347,7 +1439,7 @@ export class FacilityService {
       title: content.title,
       message: content.message,
       metadata: { luid: lease.luid },
-      actionUrl: `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}`,
+      actionUrl: `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}?tab=facility`,
       cuid: lease.cuid,
     };
 
@@ -1381,6 +1473,7 @@ export class FacilityService {
           property: property.name ?? '',
         }),
         metadata: { luid: lease.luid },
+        actionUrl: `${envVariables.FRONTEND.URL}/tenants/${lease.cuid}/${lease.tenantId}/facility`,
         cuid: lease.cuid,
       });
     }

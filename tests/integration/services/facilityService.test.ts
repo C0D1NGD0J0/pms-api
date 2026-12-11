@@ -1532,6 +1532,59 @@ describe('FacilityService (integration)', () => {
     });
   });
 
+  describe('getClientSummary', () => {
+    it('should total every facility property and list only the units needing attention', async () => {
+      const second = await createFacilityProperty();
+      await createTestProperty(CUID, CLIENT_ID); // no facility list — not listed
+      const healthy = await createTenantWithLease(property);
+      const owing = await createTenantWithLease(second);
+      const low = await createTenantWithLease(property);
+
+      await fundWallet(healthy, 60000);
+      await fundWallet(low, 20000);
+      await chargeDiesel([
+        { luid: healthy.lease.luid, amountInCents: 10000 },
+        { luid: low.lease.luid, amountInCents: 10000 },
+      ]);
+      await service.chargeUnits(
+        CUID,
+        second.pid,
+        {
+          itemKey: ITEM.diesel,
+          description: 'Diesel',
+          charges: [{ luid: owing.lease.luid, amountInCents: 5000 }],
+        },
+        MANAGER_ID
+      );
+
+      const summary = await service.getClientSummary(CUID, STAFF_READER, {});
+
+      expect(summary.properties.map((row) => row.pid).sort()).toEqual(
+        [property.pid, second.pid].sort()
+      );
+      const first = summary.properties.find((row) => row.pid === property.pid)!;
+      expect(first).toMatchObject({ unitsOnWallet: 2, unitsLow: 1, unitsOwing: 0 });
+      expect(first.balanceInCents).toBe(60000);
+      expect(summary.attention.map((unit) => unit.luid)).toEqual([
+        owing.lease.luid,
+        low.lease.luid,
+      ]);
+      expect(summary.attention[0]).toMatchObject({ pid: second.pid, status: 'owing' });
+      expect(summary.unitsOnWallet).toBe(3);
+      expect(summary.unitsOwing).toBe(1);
+      expect(summary.toppedUpInCents).toBe(80000);
+      expect(summary.spentInCents).toBe(25000);
+    });
+
+    it('should forbid tenants from the account-wide view', async () => {
+      const tenant = await createTenantWithLease(property);
+
+      await expect(
+        service.getClientSummary(CUID, { role: ROLES.TENANT, sub: tenant.userId.toString() }, {})
+      ).rejects.toThrow(ForbiddenError);
+    });
+  });
+
   describe('getPropertySummary', () => {
     it('should list units owing first and report spending as positive figures', async () => {
       const healthy = await createTenantWithLease(property);

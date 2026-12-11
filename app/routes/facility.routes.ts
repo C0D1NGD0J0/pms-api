@@ -47,6 +47,19 @@ const writeGuards = [
 // Property views list every unit's balance and tenant name, so tenants are blocked outright
 const staffOnly = requireRole([...ROLE_GROUPS.EMPLOYEE_ROLES]);
 
+// Every property's wallet totals plus the units that need attention, for the Facility page
+router.get(
+  '/:cuid/summary',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.cuidParams,
+    query: FacilityValidations.summaryQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getClientSummary(req, res))
+);
+
 router.get(
   '/:cuid/properties/:pid/summary',
   basicLimiter(),

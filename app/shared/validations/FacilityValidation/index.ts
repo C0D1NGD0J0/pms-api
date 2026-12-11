@@ -42,6 +42,7 @@ const facilityItem = z
   });
 
 export const FacilityValidations = {
+  cuidParams: ValidateCuidSchema,
   propertyParams: ValidateCuidSchema.extend({ pid: shortUidString }),
   leaseParams: ValidateCuidSchema.extend({ luid: shortUidString }),
   batchParams: ValidateCuidSchema.extend({ pid: shortUidString, batchId: shortUidString }),

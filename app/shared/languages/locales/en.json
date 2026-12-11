@@ -1142,7 +1142,7 @@
     },
     "fragments": {
       "paymentTypes": {
-        "facility_topup": "Facility top-up",
+        "facility_topup": "Service charge top-up",
         "rent": "Rent",
         "maintenance": "Maintenance",
         "late_fee": "Late fee",
@@ -1192,47 +1192,47 @@
   },
   "facility": {
     "errors": {
-      "notAvailable": "The facility wallet is not available on your current plan.",
-      "leaseNotEnrolled": "This lease is not set up for the facility wallet.",
+      "notAvailable": "The service charge wallet is not available on your current plan.",
+      "leaseNotEnrolled": "This lease is not set up for the service charge wallet.",
       "leaseNotInProperty": "One or more leases do not belong to this property.",
-      "itemNotFound": "Facility item not found.",
-      "itemNotMetered": "This facility item is not billed by meter readings.",
+      "itemNotFound": "Service not found.",
+      "itemNotMetered": "This service is not billed by meter readings.",
       "readingTooLow": "The new reading for unit {{unit}} is lower than the last reading. Tick \"meter reset\" if the meter was replaced.",
       "batchNotFound": "Charges not found.",
       "noCharges": "Add at least one charge.",
       "reasonRequired": "A reason is required for balance adjustments.",
-      "noItems": "Add at least one facility to this property first.",
-      "leaseStillActive": "The facility balance can only be settled after the lease has ended.",
-      "topUpInProgress": "A facility top-up for this lease is being paid online. Wait for it to finish, then settle again.",
-      "duplicateItemKey": "Each facility can only appear once.",
+      "noItems": "Add at least one service to this property first.",
+      "leaseStillActive": "The service charge balance can only be settled after the lease has ended.",
+      "topUpInProgress": "A service charge top-up for this lease is being paid online. Wait for it to finish, then settle again.",
+      "duplicateItemKey": "Each service can only appear once.",
       "invalidMeterPhoto": "This meter photo does not belong to this unit. Scan the meter again.",
       "meterPhotoRequired": "Please attach a photo of the meter."
     },
     "notifications": {
-      "lowBalanceTitle": "Facility balance is low",
-      "lowBalanceMessage": "The facility balance for {{unit}} is {{balance}}. Please top up to avoid service interruption.",
-      "owingTitle": "Facility balance is owing",
-      "owingMessage": "The facility balance for {{unit}} is {{balance}} owing. Please top up as soon as possible.",
-      "settingsUpdatedTitle": "Facility charges updated",
-      "settingsUpdatedMessage": "The facility charges for {{property}} have been updated and apply from the next billing period.",
-      "finalBillTitle": "Final facility balance due",
-      "finalBillMessage": "Your facility account has {{amount}} owing after move-out. Please pay by {{date}}; if it is still unpaid, it will be charged to your saved payment method.",
-      "payBackTitle": "Facility balance to pay back",
-      "payBackMessage": "{{unit}} moved out with {{amount}} left in their facility wallet. Please pay this back to the tenant, either outside the platform or as a refund from the platform.",
-      "topUpRefundedTitle": "Facility top-up refunded",
-      "topUpRefundedMessage": "A facility top-up of {{amount}} for {{unit}} was refunded, but the wallet still includes it. Review the wallet and add an adjustment, or recover the amount from the tenant."
+      "lowBalanceTitle": "Service charge balance is low",
+      "lowBalanceMessage": "The service charge balance for {{unit}} is {{balance}}. Please top up to avoid service interruption.",
+      "owingTitle": "Service charge balance is owing",
+      "owingMessage": "The service charge balance for {{unit}} is {{balance}} owing. Please top up as soon as possible.",
+      "settingsUpdatedTitle": "Service charges updated",
+      "settingsUpdatedMessage": "The service charges for {{property}} have been updated and apply from the next billing period.",
+      "finalBillTitle": "Final service charge balance due",
+      "finalBillMessage": "Your service charge wallet has {{amount}} owing after move-out. Please pay by {{date}}; if it is still unpaid, it will be charged to your saved payment method.",
+      "payBackTitle": "Service charge balance to pay back",
+      "payBackMessage": "{{unit}} moved out with {{amount}} left in their service charge wallet. Please pay this back to the tenant, either outside the platform or as a refund from the platform.",
+      "topUpRefundedTitle": "Service charge top-up refunded",
+      "topUpRefundedMessage": "A service charge top-up of {{amount}} for {{unit}} was refunded, but the wallet still includes it. Review the wallet and add an adjustment, or recover the amount from the tenant."
     },
     "descriptions": {
-      "topUp": "Facility top-up",
+      "topUp": "Service charge top-up",
       "adjustment": "Balance adjustment",
-      "moveOutRefund": "Facility balance refund at move-out",
-      "finalBill": "Final facility balance at move-out"
+      "moveOutRefund": "Service charge balance refund at move-out",
+      "finalBill": "Final service charge balance at move-out"
     },
     "success": {
       "charged": "Charges added to {{count}} unit(s).",
       "readingsRecorded": "Meter readings recorded for {{count}} unit(s).",
       "adjusted": "Balance adjusted.",
-      "settingsUpdated": "Facility settings updated.",
+      "settingsUpdated": "Service charge settings updated.",
       "batchDeleted": "Charges removed."
     }
   }

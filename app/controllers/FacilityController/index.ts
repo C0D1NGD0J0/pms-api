@@ -73,6 +73,16 @@ export class FacilityController {
       .json({ success: true, data, message: t('facility.success.settingsUpdated') });
   }
 
+  async getClientSummary(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid } = req.params;
+    const { from, to } = req.query as { from?: Date; to?: Date };
+    const data = await this.facilityService.getClientSummary(cuid, this.requestingUser(req), {
+      from,
+      to,
+    });
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
   async getPropertySummary(req: AppRequest, res: Response): Promise<Response> {
     const { cuid, pid } = req.params;
     const { from, to } = req.query as { from?: Date; to?: Date };

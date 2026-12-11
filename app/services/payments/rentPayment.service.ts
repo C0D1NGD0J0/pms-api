@@ -586,6 +586,18 @@ export class RentPaymentService {
       const totalAmountInCents = RentPaymentService.sumLineItems(lineItems);
 
       if (!options?.createStripeInvoice) {
+        // Same tenant-paid bank fee the rent invoice job adds, so it applies to every charge
+        const manualTenantFee =
+          lease.fees?.processingFeePayer === 'tenant'
+            ? this.calculateAchFees(totalAmountInCents).applicationFee
+            : 0;
+        const manualLineItems =
+          manualTenantFee > 0
+            ? [
+                ...lineItems,
+                { description: TENANT_PROCESSING_FEE_LINE, amountInCents: manualTenantFee },
+              ]
+            : lineItems;
         const payment = await this.createManualTrackingPayment({
           cuid,
           tenantId: tenantUserId,
@@ -598,17 +610,18 @@ export class RentPaymentService {
           description: data.description,
           currency: leaseFees.currency,
           paymentSource: options?.paymentSource,
-          lineItems: lineItems.map(({ description, amountInCents }) => ({
+          lineItems: manualLineItems.map(({ description, amountInCents }) => ({
             description,
             amountInCents,
           })),
+          tenantFee: manualTenantFee,
         });
         if (data.notifyByEmail) {
           await this.queuePaymentRequestEmail({
             cuid,
             tenantId: tenantUserId,
             lease,
-            amountInCents: totalAmountInCents,
+            amountInCents: totalAmountInCents + manualTenantFee,
             currency: leaseFees.currency,
             paymentType: effectivePaymentType,
             dueDate: data.dueDate,
@@ -1017,20 +1030,10 @@ export class RentPaymentService {
             });
           }
 
-          const subscription = await this.subscriptionDAO.findFirst({ cuid, deletedAt: null });
-          const transactionFeePercent = subscription
-            ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
-            : 0;
-          const feeBreakdown = this.subscriptionPlanConfig.calculateRentFees(
-            payment.baseAmount,
-            transactionFeePercent
-          );
-
           const { chargeId } = await this.createTenantCharge({
             tenantCustomerId,
             connectedAccountId: paymentProcessor.accountId,
-            // lineItems carry any tenant-paid processing fee; it goes to the platform, not the landlord
-            applicationFee: feeBreakdown.applicationFee + (payment.tenantFee ?? 0),
+            applicationFee: await this.paymentCronService.getPendingChargeApplicationFee(payment),
             currency: (payment.currency ?? 'USD').toLowerCase(),
             description: payment.description || `Rent payment ${pytuid}`,
             lineItems: payment.lineItems as { description: string; amountInCents: number }[],
@@ -1134,14 +1137,6 @@ export class RentPaymentService {
         }
       }
 
-      const subscription = await this.subscriptionDAO.findFirst({ cuid, deletedAt: null });
-      const transactionFeePercent = subscription
-        ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
-        : 0;
-      const feeBreakdown = this.subscriptionPlanConfig.calculateRentFees(
-        payment.baseAmount,
-        transactionFeePercent
-      );
       const isDeposit = payment.paymentType === PaymentRecordType.SECURITY_DEPOSIT;
 
       let activeInvoiceId = payment.gatewayPaymentId;
@@ -1151,7 +1146,9 @@ export class RentPaymentService {
           tenantCustomerId,
           connectedAccountId: paymentProcessor.accountId,
           // Deposits are held for the tenant and refunded in full — the platform takes no fee.
-          applicationFee: isDeposit ? 0 : feeBreakdown.applicationFee,
+          applicationFee: isDeposit
+            ? 0
+            : await this.paymentCronService.getPendingChargeApplicationFee(payment),
           currency: (payment.currency ?? 'USD').toLowerCase(),
           description:
             payment.description ||

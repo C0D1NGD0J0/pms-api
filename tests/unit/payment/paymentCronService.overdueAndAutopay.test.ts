@@ -715,4 +715,85 @@ describe('PaymentCronService — autoChargeOverdueMaintenancePayments', () => {
       expect.objectContaining({ paymentType: PaymentRecordType.LATE_FEE })
     );
   });
+
+  describe('application fee for a charge created at auto-charge time', () => {
+    const TENANT_FEE = 300;
+    const ACH_FEE = 250;
+    const CARD_FEE = 999;
+
+    const chargeWithoutInvoice = (overrides: Record<string, any>) => {
+      const ctx = makeService();
+      const charge = makePayment({ status: PaymentRecordStatus.OVERDUE, ...overrides });
+      ctx.paymentDAO.list.mockResolvedValueOnce({ items: [charge] });
+      ctx.paymentDAO.findFirst.mockResolvedValueOnce(charge);
+      ctx.leaseDAO.findFirst.mockResolvedValue({
+        ...makeLease(),
+        fees: { acceptedPaymentMethod: 'auto-debit' },
+      });
+      ctx.service.paymentGatewayService.createCharge = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { chargeId: 'pi_new' } });
+      ctx.service.subscriptionDAO = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.service.subscriptionPlanConfig = {
+        calculateAchApplicationFee: jest.fn().mockReturnValue(ACH_FEE),
+        calculateRentFees: jest.fn().mockReturnValue({ applicationFee: CARD_FEE }),
+      };
+      return ctx;
+    };
+    const chargedApplicationFee = (ctx: ReturnType<typeof makeService>) =>
+      (ctx.service.paymentGatewayService.createCharge as jest.Mock).mock.calls[0][1]
+        .applicationFeeAmountInCents;
+
+    it('takes only the tenant-paid fee on a late fee from a tenant-pays bank lease', async () => {
+      const ctx = chargeWithoutInvoice({
+        paymentType: PaymentRecordType.LATE_FEE,
+        baseAmount: LATE_FEE,
+        tenantFee: TENANT_FEE,
+        lineItems: [
+          { description: 'Late Fee', amountInCents: LATE_FEE },
+          { description: 'Processing fee', amountInCents: TENANT_FEE },
+        ],
+      });
+
+      await ctx.service.autoChargeOverdueMaintenancePayments();
+
+      expect(chargedApplicationFee(ctx)).toBe(TENANT_FEE);
+    });
+
+    it('takes the bank fee on a late fee from a landlord-pays bank lease', async () => {
+      const ctx = chargeWithoutInvoice({
+        paymentType: PaymentRecordType.LATE_FEE,
+        baseAmount: LATE_FEE,
+      });
+
+      await ctx.service.autoChargeOverdueMaintenancePayments();
+
+      expect(chargedApplicationFee(ctx)).toBe(ACH_FEE);
+    });
+
+    it('takes the plan fee on rent from a card lease, ignoring any stored tenant fee', async () => {
+      const ctx = chargeWithoutInvoice({
+        paymentType: PaymentRecordType.RENT,
+        tenantFee: TENANT_FEE,
+      });
+      ctx.leaseDAO.findFirst.mockResolvedValue({
+        ...makeLease(),
+        fees: { acceptedPaymentMethod: 'card' },
+      });
+
+      await ctx.service.autoChargeOverdueMaintenancePayments();
+
+      expect(chargedApplicationFee(ctx)).toBe(CARD_FEE);
+      expect(ctx.service.subscriptionDAO.findFirst).toHaveBeenCalled();
+    });
+
+    it('keeps the plan fee on maintenance charges', async () => {
+      const ctx = chargeWithoutInvoice({ paymentType: PaymentRecordType.MAINTENANCE });
+
+      await ctx.service.autoChargeOverdueMaintenancePayments();
+
+      expect(chargedApplicationFee(ctx)).toBe(CARD_FEE);
+      expect(ctx.leaseDAO.findFirst).not.toHaveBeenCalled();
+    });
+  });
 });

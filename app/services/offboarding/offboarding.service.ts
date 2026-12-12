@@ -1664,8 +1664,7 @@ export class OffboardingService {
     const totalLeases = activeLeases + terminatedLeases + completedLeases;
 
     const totalStaff = await this.userDAO.countDocuments({
-      'cuids.cuid': cuid,
-      'cuids.roles': { $in: ROLE_GROUPS.EMPLOYEE_ROLES },
+      cuids: { $elemMatch: { cuid, roles: { $in: ROLE_GROUPS.EMPLOYEE_ROLES } } },
       deletedAt: null,
     });
     const connectedStaff = await this.userDAO.countDocuments({

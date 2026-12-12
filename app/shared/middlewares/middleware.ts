@@ -175,7 +175,8 @@ export const isAuthenticated = async (req: Request, res: Response, next: NextFun
       // separately in requireActiveTenant() and retain read-only access to their history.
       // Exception: /me and /logout are always allowed so the frontend can load the user's
       // identity, display the "portal suspended" screen, and let the tenant log out cleanly.
-      if (req.context.currentuser?.client?.role === ROLES.TENANT) {
+      const portalRole = req.context.currentuser?.client?.role;
+      if (portalRole === ROLES.TENANT || portalRole === ROLES.OWNER) {
         const tenantFeatures = req.context.currentuser.client?.tenantFeatures;
         const isPortalSuspended = tenantFeatures?.tenantPortalActive === false;
         const isIdentityOrExitRoute =
@@ -714,10 +715,10 @@ export const requireActiveSubscription = async (
   _res: Response,
   next: NextFunction
 ) => {
-  // Tenants and vendors are not gated by PM subscription status — they have
+  // Tenants, owners and vendors are not gated by PM subscription status — they have
   // their own access controlled by lease/connection status, not the PM's SaaS bill.
   const role = req.context?.currentuser?.client?.role;
-  if (role === 'tenant' || role === 'vendor') {
+  if (ROLE_GROUPS.EXTERNAL_ROLES.includes(role as any)) {
     return next();
   }
 
@@ -1047,13 +1048,13 @@ export const requireUserPermission = (action: PermissionAction | string) => {
 };
 
 /**
- * Context extractor for routes that external roles (tenant, vendor) access via MINE scope.
- * Returns { ownerId } for tenants/vendors so the permission check resolves to MINE scope.
+ * Context extractor for routes that external roles (tenant, owner, vendor) access via MINE scope.
+ * Returns { ownerId } for external roles so the permission check resolves to MINE scope.
  * Admins/managers/staff return {} → defaults to ANY scope.
  */
 export const roleBasedContext = (req: AppRequest) => {
   const role = req.context?.currentuser?.client?.role;
-  if (role === 'vendor' || role === 'tenant') {
+  if (ROLE_GROUPS.EXTERNAL_ROLES.includes(role as any)) {
     return { ownerId: req.context?.currentuser?.sub ?? '' };
   }
   return {};
@@ -1071,8 +1072,9 @@ export const requireActiveTenant = (tenantFeature?: keyof ITenantFeatureSettings
       return next(new UnauthorizedError({ message: t('common.errors.unauthorized') }));
     }
 
-    // Only applies to tenant-role users; all other roles pass through
-    if (currentUser.client?.role !== ROLES.TENANT) {
+    // Only applies to tenant-portal users (tenants and owners); all other roles pass through
+    const role = currentUser.client?.role;
+    if (role !== ROLES.TENANT && role !== ROLES.OWNER) {
       return next();
     }
 

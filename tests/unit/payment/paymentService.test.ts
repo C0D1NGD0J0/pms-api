@@ -1174,6 +1174,19 @@ describe('PaymentService - listPayments (tenant scope)', () => {
     );
   });
 
+  it('scopes a unit owner to their own payments, ignoring a requested tenant', async () => {
+    const ownerContext = {
+      currentuser: { sub: TENANT_USER_ID.toString(), client: { role: 'owner' } },
+    } as any;
+
+    await paymentService.listPayments(CUID, { tenantUid: 'SOMEONE-ELSE' }, ownerContext);
+
+    expect(mockUserDAO.findFirst).not.toHaveBeenCalled();
+    expect(mockPaymentDAO.list.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ tenant: TENANT_PROFILE_ID })
+    );
+  });
+
   it('fails closed when the requesting tenant has no profile', async () => {
     mockProfileDAO.findFirst.mockResolvedValue(null);
     const tenantContext = {

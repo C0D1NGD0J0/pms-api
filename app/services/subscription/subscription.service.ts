@@ -17,6 +17,7 @@ import { SubscriptionCache, AuthCache } from '@caching/index';
 import { calcDaysRemaining, createLogger } from '@utils/index';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { ROLE_GROUPS } from '@shared/constants/roles.constants';
 import { PaymentGatewayService } from '@services/paymentGateway';
 import { InternalServerError, BadRequestError } from '@shared/customErrors';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -764,9 +765,13 @@ export class SubscriptionService {
       this.propertyDAO.countDocuments({ cuid, deletedAt: null }),
       this.propertyUnitDAO.countDocuments({ cuid, deletedAt: null }),
       this.userDAO.list({
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
-        'cuids.roles': { $in: ['super-admin', 'admin', 'manager', 'staff'] },
+        cuids: {
+          $elemMatch: {
+            cuid,
+            isConnected: true,
+            roles: { $in: [...ROLE_GROUPS.EMPLOYEE_ROLES] },
+          },
+        },
         deletedAt: null,
         // Account owner doesn't count as a seat — they're free
         ...(accountAdminId && { _id: { $ne: accountAdminId } }),

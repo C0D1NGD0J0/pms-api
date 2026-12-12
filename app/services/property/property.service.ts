@@ -2622,9 +2622,7 @@ export class PropertyService implements ICronProvider {
       const pipeline: any[] = [
         {
           $match: {
-            'cuids.cuid': cuid,
-            'cuids.isConnected': true,
-            'cuids.roles': { $in: roleFilter },
+            cuids: { $elemMatch: { cuid, isConnected: true, roles: { $in: roleFilter } } },
             deletedAt: null,
           },
         },

@@ -150,6 +150,12 @@
       "report": ["read:mine"],
       "facility": ["read:mine", "list:mine"]
     },
+    "owner": {
+      "user": ["read:mine", "update:mine", "delete:mine"],
+      "client": ["read:mine"],
+      "payment": ["read:mine", "create:mine", "list:mine"],
+      "facility": ["read:mine", "list:mine"]
+    },
     "vendor": {
       "property": ["read:assigned"],
       "user": ["read:mine", "read:any", "update:mine", "delete:mine"],

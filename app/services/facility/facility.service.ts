@@ -1568,7 +1568,7 @@ export class FacilityService {
     return lease;
   }
 
-  /** Tenants may only read their own lease; staff may read any lease in the client. */
+  /** Tenants may only read their own lease, owners none; staff may read any lease in the client. */
   private async getLeaseForReaderOrThrow(
     cuid: string,
     luid: string,
@@ -1577,6 +1577,10 @@ export class FacilityService {
     const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
+    }
+    // Owners hold no tenancy, so no lease is ever theirs to read
+    if (requestingUser.role === ROLES.OWNER) {
+      throw new ForbiddenError({ message: t('common.errors.forbidden') });
     }
     if (requestingUser.role === ROLES.TENANT && lease.tenantId.toString() !== requestingUser.sub) {
       throw new ForbiddenError({ message: t('common.errors.forbidden') });

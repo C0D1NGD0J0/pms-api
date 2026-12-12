@@ -705,7 +705,9 @@ describe('UserDAO Integration Tests', () => {
         password: 'hashed',
         isActive: true,
         activecuid: cuid,
-        cuids: [{ cuid, roles: [ROLES.OWNER], isConnected: true, clientDisplayName: 'Test Client' }],
+        cuids: [
+          { cuid, roles: [ROLES.OWNER], isConnected: true, clientDisplayName: 'Test Client' },
+        ],
       });
 
       const result = await userDAO.getTenantsByClient(cuid, {}, { limit: 10 });

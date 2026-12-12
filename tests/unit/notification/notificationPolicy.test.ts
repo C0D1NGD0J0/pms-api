@@ -26,6 +26,10 @@ describe('notificationPolicy', () => {
       expect(getCategoriesForRole('vendor')).toEqual(['payments', 'maintenance', 'announcements']);
     });
 
+    it('gives unit owners payments, service requests and announcements only', () => {
+      expect(getCategoriesForRole('owner')).toEqual(['payments', 'maintenance', 'announcements']);
+    });
+
     it.each(['manager', 'admin', 'super-admin'])('gives %s every category', (role) => {
       expect(getCategoriesForRole(role)).toHaveLength(7);
     });

@@ -1470,6 +1470,17 @@ describe('FacilityService (integration)', () => {
       ).rejects.toThrow(ForbiddenError);
     });
 
+    it('should forbid a unit owner from reading a lease wallet', async () => {
+      const tenant = await createTenantWithLease(property);
+
+      await expect(
+        service.getLeaseAccount(CUID, tenant.lease.luid, {
+          role: ROLES.OWNER,
+          sub: new Types.ObjectId().toString(),
+        })
+      ).rejects.toThrow(ForbiddenError);
+    });
+
     it('should return the tenant’s own balance, status and entries', async () => {
       const tenant = await createTenantWithLease(property);
       await fundWallet(tenant, 20000);

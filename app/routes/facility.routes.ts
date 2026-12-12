@@ -17,7 +17,9 @@ import {
   requireFeature,
   basicLimiter,
   idempotency,
+  scanFileNow,
   requireRole,
+  diskUpload,
 } from '@shared/middlewares';
 
 export const router: Router = express.Router();
@@ -44,6 +46,19 @@ const writeGuards = [
 // ── Property (staff) ────────────────────────────────────────────────────────
 // Property views list every unit's balance and tenant name, so tenants are blocked outright
 const staffOnly = requireRole([...ROLE_GROUPS.EMPLOYEE_ROLES]);
+
+// Every property's wallet totals plus the units that need attention, for the Facility page
+router.get(
+  '/:cuid/summary',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.cuidParams,
+    query: FacilityValidations.summaryQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getClientSummary(req, res))
+);
 
 router.get(
   '/:cuid/properties/:pid/summary',
@@ -124,6 +139,24 @@ router.post(
     body: FacilityValidations.meterReadings,
   }),
   asyncWrapper((req, res) => resolveController(req).recordMeterReadings(req, res))
+);
+
+// AI reads a meter photo and suggests the reading — nothing is charged until staff confirm it
+router.post(
+  '/:cuid/properties/:pid/meter-readings/scan',
+  basicLimiter({ max: 10, windowMs: 60 * 1000 }),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
+  requireNotSuspended,
+  requireVerifiedClient,
+  requireActiveSubscription,
+  diskUpload(['photo']),
+  scanFileNow,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.meterScan,
+  }),
+  asyncWrapper((req, res) => resolveController(req).scanMeterReading(req, res))
 );
 
 // ── Lease (staff + the lease's own tenant) ─────────────────────────────────

@@ -19,6 +19,12 @@ export interface IFacilityLedgerDAO extends IBaseDAO<IFacilityLedgerEntryDocumen
     leaseId: string,
     opts?: IFindOptions
   ): ListResultWithPagination<IFacilityLedgerEntryDocument[]>;
+  getAverageMeterUsage(
+    cuid: string,
+    leaseId: string,
+    itemKey: string,
+    lastN?: number
+  ): Promise<number>;
   insertEntriesOnce(
     entries: Partial<IFacilityLedgerEntry>[]
   ): Promise<IFacilityLedgerEntryDocument[]>;

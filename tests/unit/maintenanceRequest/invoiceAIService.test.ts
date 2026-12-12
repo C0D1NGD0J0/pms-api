@@ -393,3 +393,41 @@ describe('InvoiceAIService', () => {
     });
   });
 });
+
+describe('InvoiceAIService.stripJpegExif', () => {
+  const jpeg = (...bytes: number[]) => Buffer.from(bytes);
+
+  it('removes an APP1 (EXIF) segment and keeps the rest', () => {
+    const input = jpeg(
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xe1,
+      0x00,
+      0x04,
+      0xaa,
+      0xbb, // APP1 (EXIF), length 4
+      0xff,
+      0xda,
+      0x01,
+      0x02, // SOS + image data
+      0xff,
+      0xd9 // EOI
+    );
+    expect(InvoiceAIService.stripJpegExif(input, 'image/jpeg')).toEqual(
+      jpeg(0xff, 0xd8, 0xff, 0xda, 0x01, 0x02, 0xff, 0xd9)
+    );
+  });
+
+  it.each([
+    ['start marker straight to end marker', jpeg(0xff, 0xd8, 0xff, 0xd9)],
+    ['a truncated segment header', jpeg(0xff, 0xd8, 0xff, 0xe1, 0x00)],
+  ])('does not throw on %s', (_label, input) => {
+    expect(() => InvoiceAIService.stripJpegExif(input, 'image/jpeg')).not.toThrow();
+  });
+
+  it('leaves non-JPEG files untouched', () => {
+    const png = jpeg(0x89, 0x50, 0x4e, 0x47);
+    expect(InvoiceAIService.stripJpegExif(png, 'image/png')).toBe(png);
+  });
+});

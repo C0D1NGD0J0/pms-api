@@ -49,6 +49,11 @@ const FacilityLedgerEntrySchema = new Schema<IFacilityLedgerEntryDocument>(
       ratePerUnitInCents: { type: Number, min: 0 },
       unitLabel: { type: String, trim: true, maxlength: 20 },
       meterReset: { type: Boolean },
+      aiSuggestedReading: { type: Number, default: undefined },
+      photo: {
+        key: { type: String },
+        _id: false,
+      },
       _id: false,
     },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },

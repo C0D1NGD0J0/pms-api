@@ -42,6 +42,7 @@ const facilityItem = z
   });
 
 export const FacilityValidations = {
+  cuidParams: ValidateCuidSchema,
   propertyParams: ValidateCuidSchema.extend({ pid: shortUidString }),
   leaseParams: ValidateCuidSchema.extend({ luid: shortUidString }),
   batchParams: ValidateCuidSchema.extend({ pid: shortUidString, batchId: shortUidString }),
@@ -78,6 +79,15 @@ export const FacilityValidations = {
           luid: shortUidString,
           currentReading: z.number().finite().min(0).max(MAX_METER_READING),
           meterReset: z.boolean().optional(),
+          // From the scan endpoint; the service checks the photo belongs to this lease
+          photoKey: z.string().trim().min(1).max(500).optional(),
+          aiSuggestedReading: z
+            .number()
+            .finite()
+            .min(0)
+            .max(MAX_METER_READING)
+            .nullable()
+            .optional(),
         })
       )
       .min(1)
@@ -85,6 +95,9 @@ export const FacilityValidations = {
   }),
 
   meterSheetQuery: z.object({ itemKey: shortUidString }),
+
+  // Multipart form fields sent with the meter photo
+  meterScan: z.object({ luid: shortUidString, itemKey: shortUidString }),
 
   adjustment: z.object({
     amountInCents: z

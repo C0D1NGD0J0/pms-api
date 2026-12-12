@@ -288,7 +288,8 @@ export class InvoiceAIService {
    * Strip EXIF (APP1) segments from JPEG buffers to remove metadata that could
    * carry hidden prompt-injection text. Non-JPEG buffers pass through unchanged.
    */
-  private static stripJpegExif(buffer: Buffer, mimeType: string): Buffer {
+  /** Also used by MeterReadingAIService before sending a meter photo. */
+  static stripJpegExif(buffer: Buffer, mimeType: string): Buffer {
     if (mimeType !== 'image/jpeg' && mimeType !== 'image/jpg') return buffer;
     if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return buffer;
 
@@ -299,8 +300,9 @@ export class InvoiceAIService {
       if (buffer[offset] !== 0xff) break;
       const marker = buffer[offset + 1];
 
-      // SOS (0xDA) — image data starts, copy the rest as-is
-      if (marker === 0xda) {
+      // SOS (0xDA) — image data starts, copy the rest as-is. EOI (0xD9) or a truncated
+      // segment header also ends the walk, so a malformed file can't read past the buffer.
+      if (marker === 0xda || marker === 0xd9 || offset + 4 > buffer.length) {
         chunks.push(buffer.subarray(offset));
         break;
       }

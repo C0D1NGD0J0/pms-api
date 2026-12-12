@@ -139,6 +139,36 @@ export class FacilityLedgerDAO
     }
   }
 
+  /** Average usage of a unit's last few readings (0 when there's no history). */
+  async getAverageMeterUsage(
+    cuid: string,
+    leaseId: string,
+    itemKey: string,
+    lastN = 6
+  ): Promise<number> {
+    try {
+      const rows = (await this.aggregate([
+        {
+          $match: {
+            cuid,
+            leaseId: new Types.ObjectId(leaseId),
+            itemKey,
+            'meterReading.meterReset': { $ne: true },
+            'meterReading.usage': { $gt: 0 },
+            deletedAt: null,
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: lastN },
+        { $group: { _id: null, average: { $avg: '$meterReading.usage' } } },
+      ])) as unknown as { average: number }[];
+      return rows[0]?.average ?? 0;
+    } catch (error: any) {
+      this.log.error({ error, cuid, leaseId, itemKey }, 'Error averaging meter usage');
+      throw this.throwErrorHandler(error);
+    }
+  }
+
   /** Latest meter reading per lease for one metered item, in a single query. */
   async getLastMeterReadings(
     cuid: string,

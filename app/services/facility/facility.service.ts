@@ -9,6 +9,7 @@ import { PaymentDAO } from '@dao/paymentDAO';
 import { ProfileDAO } from '@dao/profileDAO';
 import { envVariables } from '@shared/config';
 import { PropertyDAO } from '@dao/propertyDAO';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
@@ -19,6 +20,7 @@ import { generateShortUID, createLogger } from '@utils/index';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { getStaffGrantSet } from '@services/permission/permissionGrants';
+import { MeterReadingAIService } from '@services/ai/meterReadingAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
@@ -29,6 +31,7 @@ import {
   FacilityBalanceStatus,
   IFacilityLedgerEntry,
   FacilityEntryType,
+  MeterScanWarning,
   FacilityItemKind,
   IFacilityItem,
 } from '@interfaces/facility.interface';
@@ -47,6 +50,30 @@ import {
   EventTypes,
 } from '@interfaces/index';
 
+export interface IMeterReadingInput {
+  readings: {
+    // From the scan endpoint: the meter photo and what AI read (staff may have corrected it)
+    aiSuggestedReading?: number | null;
+    currentReading: number;
+    meterReset?: boolean;
+    photoKey?: string;
+    luid: string;
+  }[];
+  itemKey: string;
+}
+
+export interface IMeterScanResult {
+  suggestion: {
+    reading: number | null;
+    warnings: MeterScanWarning[];
+    confidence: number;
+    notes?: string;
+  };
+  photo: { key: string; url?: string } | null;
+  previousReading: number | null;
+  unitLabel: string;
+}
+
 export interface IUnitChargeInput {
   charges: { luid: string; amountInCents: number }[];
   description: string;
@@ -54,10 +81,10 @@ export interface IUnitChargeInput {
   itemKey: string;
 }
 
-export interface IMeterReadingInput {
-  readings: { luid: string; currentReading: number; meterReset?: boolean }[];
-  itemKey: string;
-}
+// Below this AI confidence the reading isn't pre-filled; staff type it from the photo
+const MIN_SCAN_CONFIDENCE = 0.6;
+// Usage more than this many times the unit's recent average is flagged for a second look
+const UNUSUAL_USAGE_FACTOR = 5;
 
 export interface IRequestingUser {
   role: string;
@@ -65,6 +92,8 @@ export interface IRequestingUser {
 }
 
 interface IConstructor {
+  // AI meter photo reading and signed photo links; optional for tests
+  meterReadingAIService?: MeterReadingAIService;
   notificationService: NotificationService;
   featureFlagService: FeatureFlagService;
   facilityLedgerDAO: FacilityLedgerDAO;
@@ -76,6 +105,7 @@ interface IConstructor {
   profileDAO: ProfileDAO;
   paymentDAO: PaymentDAO;
   sseService: SSEService;
+  s3Service?: S3Service;
   leaseDAO: LeaseDAO;
   // Resolves staff roles so alerts only reach people who can open the wallet; optional for tests
   userDAO?: UserDAO;
@@ -114,8 +144,12 @@ export class FacilityService {
   private readonly notificationService: NotificationService;
   private readonly expenseDAO?: ExpenseDAO;
   private readonly userDAO?: UserDAO;
+  private readonly meterReadingAIService?: MeterReadingAIService;
+  private readonly s3Service?: S3Service;
 
   constructor({
+    meterReadingAIService,
+    s3Service,
     notificationService,
     expenseDAO,
     userDAO,
@@ -133,6 +167,8 @@ export class FacilityService {
     this.notificationService = notificationService;
     this.expenseDAO = expenseDAO;
     this.userDAO = userDAO;
+    this.meterReadingAIService = meterReadingAIService;
+    this.s3Service = s3Service;
     this.featureFlagService = featureFlagService;
     this.facilityLedgerDAO = facilityLedgerDAO;
     this.emitterService = emitterService;
@@ -492,6 +528,96 @@ export class FacilityService {
     }
   }
 
+  /**
+   * Reads a meter photo with AI and suggests the new reading for one unit. Nothing is charged:
+   * staff confirm or correct the number, then send it with recordMeterReadings (photoKey +
+   * aiSuggestedReading). The photo is returned even when AI can't read it, so staff can type
+   * the reading from it.
+   */
+  async scanMeterReading(
+    cuid: string,
+    pid: string,
+    input: { luid: string; itemKey: string },
+    image: { buffer: Buffer; mimeType: string },
+    photo: { key: string; url?: string } | null,
+    userId: string
+  ): Promise<IMeterScanResult> {
+    await this.assertAvailable(cuid);
+    const property = await this.getPropertyOrThrow(cuid, pid);
+    const item = this.getItemOrThrow(property, input.itemKey);
+    if (item.kind !== FacilityItemKind.METERED || !item.meter) {
+      throw new BadRequestError({ message: t('facility.errors.itemNotMetered') });
+    }
+    const [lease] = await this.getEnrolledLeasesOrThrow(cuid, property, [input.luid]);
+    preventTenantConflict(userId, lease.tenantId);
+
+    const leaseId = lease._id.toString();
+    const lastReadings = await this.facilityLedgerDAO.getLastMeterReadings(
+      cuid,
+      [leaseId],
+      item.key
+    );
+    const previousReading = lastReadings.get(leaseId)?.meterReading?.currentReading ?? null;
+    const base = { photo, previousReading, unitLabel: item.meter.unitLabel };
+
+    if (!this.meterReadingAIService?.isEnabled()) {
+      return { ...base, suggestion: { reading: null, confidence: 0, warnings: ['unreadable'] } };
+    }
+
+    const extraction = await this.meterReadingAIService.extractReading(
+      image.buffer,
+      image.mimeType,
+      cuid,
+      { unitLabel: item.meter.unitLabel, previousReading }
+    );
+    const read = extraction.data;
+    if (!extraction.success || !read || read.reading === null) {
+      const notes = read?.notes ?? extraction.message;
+      return {
+        ...base,
+        suggestion: {
+          reading: null,
+          confidence: 0,
+          warnings: ['unreadable'],
+          ...(notes ? { notes } : {}),
+        },
+      };
+    }
+
+    const warnings: MeterScanWarning[] = [];
+    if (read.confidence < MIN_SCAN_CONFIDENCE) warnings.push('low_confidence');
+    if (previousReading !== null && read.reading < previousReading) {
+      warnings.push('lower_than_last');
+    }
+    if (previousReading !== null && read.reading >= previousReading) {
+      const averageUsage = await this.facilityLedgerDAO.getAverageMeterUsage(
+        cuid,
+        leaseId,
+        item.key
+      );
+      const usage = read.reading - previousReading;
+      if (averageUsage > 0 && usage > averageUsage * UNUSUAL_USAGE_FACTOR) {
+        warnings.push('unusually_high');
+      }
+    }
+
+    return {
+      ...base,
+      suggestion: {
+        // Too unsure to pre-fill — staff read it from the photo instead
+        reading: read.confidence < MIN_SCAN_CONFIDENCE ? null : read.reading,
+        confidence: read.confidence,
+        warnings,
+        ...(read.notes ? { notes: read.notes } : {}),
+      },
+    };
+  }
+
+  /** Meter photo keys are `facility/<name>|||<luid>|||_<time>.<ext>` (S3Service.buildS3Key). */
+  private isMeterPhotoForLease(photoKey: string, luid: string): boolean {
+    return photoKey.startsWith('facility/') && photoKey.includes(`|||${luid}|||`);
+  }
+
   /** Last reading per enrolled unit for one metered item — pre-fills the readings form. */
   async getMeterReadingSheet(
     cuid: string,
@@ -566,6 +692,10 @@ export class FacilityService {
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const reading of input.readings) {
       const lease = leases.find((l) => l.luid === reading.luid)!;
+      // A photo can only be attached to the lease it was scanned for (keys embed the luid)
+      if (reading.photoKey && !this.isMeterPhotoForLease(reading.photoKey, lease.luid)) {
+        throw new BadRequestError({ message: t('facility.errors.invalidMeterPhoto') });
+      }
       const last = lastReadings.get(lease._id.toString());
       const previousReading = reading.meterReset ? 0 : (last?.meterReading?.currentReading ?? 0);
       if (reading.currentReading < previousReading) {
@@ -598,6 +728,10 @@ export class FacilityService {
           ratePerUnitInCents: rate,
           unitLabel: item.meter.unitLabel,
           ...(reading.meterReset ? { meterReset: true } : {}),
+          ...(reading.photoKey ? { photo: { key: reading.photoKey } } : {}),
+          ...(reading.aiSuggestedReading !== undefined
+            ? { aiSuggestedReading: reading.aiSuggestedReading }
+            : {}),
         },
       });
     }
@@ -865,6 +999,7 @@ export class FacilityService {
     return {
       luid: lease.luid,
       enabled: !!lease.fees.facility?.enabled,
+      settledAt: lease.fees.facility?.settledAt ?? null,
       currency: lease.fees.currency,
       balanceInCents,
       status: this.balanceStatus(balanceInCents, threshold),
@@ -872,7 +1007,7 @@ export class FacilityService {
       billingFrequency: property?.facility?.billingFrequency ?? null,
       topUpPerPeriodInCents: property ? this.getTopUpAmountPerPeriod(property, lease) : 0,
       items: property ? this.getEffectiveItems(property, lease) : [],
-      entries: entries.items,
+      entries: await this.signMeterPhotos(entries.items),
       pagination: entries.pagination,
     };
   }
@@ -892,6 +1027,97 @@ export class FacilityService {
       range
     );
     return { currency: lease.fees.currency, ...this.summariseTotals(totals) };
+  }
+
+  /**
+   * Staff overview across the account: totals, one row per property with a facility list,
+   * and every owing or low unit (owing first) so the day's follow-ups are in one place.
+   */
+  async getClientSummary(
+    cuid: string,
+    requestingUser: IRequestingUser,
+    range: { from?: Date; to?: Date }
+  ) {
+    this.assertStaff(requestingUser);
+    await this.assertAvailable(cuid);
+
+    const { items: properties } = await this.propertyDAO.list(
+      { cuid, deletedAt: null, 'facility.items.0': { $exists: true } },
+      { limit: 1000 }
+    );
+    const totals = await this.facilityLedgerDAO.getCategoryTotals(cuid, {}, range);
+
+    const { items: leases } = await this.leaseDAO.list(
+      {
+        cuid,
+        'property.id': { $in: properties.map((property) => property._id) },
+        status: LeaseStatus.ACTIVE,
+        'fees.facility.enabled': true,
+        deletedAt: null,
+      },
+      { limit: 5000 }
+    );
+    const balances = await this.facilityLedgerDAO.getBalancesForLeases(
+      cuid,
+      leases.map((lease) => lease._id.toString())
+    );
+    const tenantNames = await this.getTenantNames(leases);
+
+    const propertyRows = properties.map((property) => ({
+      pid: property.pid,
+      name: property.name,
+      unitsOnWallet: 0,
+      unitsOwing: 0,
+      unitsLow: 0,
+      balanceInCents: 0,
+      hasMeteredItem: (property.facility?.items ?? []).some(
+        (item) => item.kind === FacilityItemKind.METERED
+      ),
+    }));
+    const attention = [];
+
+    for (const lease of leases) {
+      const index = properties.findIndex((p) => p._id.toString() === lease.property.id.toString());
+      if (index === -1) continue;
+      const property = properties[index];
+      const row = propertyRows[index];
+      const balanceInCents = balances.get(lease._id.toString()) ?? 0;
+      const status = this.balanceStatus(
+        balanceInCents,
+        property.facility?.lowBalanceThresholdInCents ?? 0
+      );
+
+      row.unitsOnWallet += 1;
+      row.balanceInCents += balanceInCents;
+      if (status === 'owing') row.unitsOwing += 1;
+      if (status === 'low') row.unitsLow += 1;
+      if (status !== 'healthy') {
+        attention.push({
+          luid: lease.luid,
+          pid: property.pid,
+          propertyName: property.name,
+          unitNumber: lease.property.unitNumber ?? null,
+          tenantName: tenantNames.get(lease.tenantId.toString()) ?? null,
+          balanceInCents,
+          status,
+        });
+      }
+    }
+
+    attention.sort(
+      (a, b) =>
+        (a.status === 'owing' ? 0 : 1) - (b.status === 'owing' ? 0 : 1) ||
+        a.balanceInCents - b.balanceInCents
+    );
+
+    return {
+      currency: properties[0]?.fees?.currency ?? 'USD',
+      ...this.summariseTotals(totals),
+      unitsOnWallet: leases.length,
+      unitsOwing: attention.filter((unit) => unit.status === 'owing').length,
+      properties: propertyRows,
+      attention,
+    };
   }
 
   /** Staff view: collected vs spent, plus every enrolled unit's balance (owing first). */
@@ -946,6 +1172,19 @@ export class FacilityService {
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
+
+  /** Adds a short-lived signed link to each meter photo so tenants and staff can view it. */
+  private async signMeterPhotos<
+    T extends { meterReading?: { photo?: { key: string; url?: string } } },
+  >(entries: T[]): Promise<T[]> {
+    const photos = entries
+      .map((entry) => entry.meterReading?.photo)
+      .filter((photo): photo is { key: string; url?: string } => !!photo?.key);
+    if (photos.length > 0 && this.s3Service) {
+      await this.s3Service.signFileUrls(photos);
+    }
+    return entries;
+  }
 
   /** Property items with this lease's amount overrides applied. */
   getEffectiveItems(property: IPropertyDocument, lease: ILeaseDocument): IFacilityItem[] {
@@ -1122,7 +1361,7 @@ export class FacilityService {
         metadata: { luid: lease.luid, balanceInCents, facilityAlert: kind },
         actionUrl: isTenant
           ? `${envVariables.FRONTEND.URL}/tenants/${lease.cuid}/${recipient}/facility`
-          : `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}`,
+          : `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}?tab=facility`,
         cuid: lease.cuid,
       });
     }
@@ -1200,7 +1439,7 @@ export class FacilityService {
       title: content.title,
       message: content.message,
       metadata: { luid: lease.luid },
-      actionUrl: `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}`,
+      actionUrl: `${envVariables.FRONTEND.URL}/leases/${lease.cuid}/${lease.luid}?tab=facility`,
       cuid: lease.cuid,
     };
 
@@ -1234,6 +1473,7 @@ export class FacilityService {
           property: property.name ?? '',
         }),
         metadata: { luid: lease.luid },
+        actionUrl: `${envVariables.FRONTEND.URL}/tenants/${lease.cuid}/${lease.tenantId}/facility`,
         cuid: lease.cuid,
       });
     }

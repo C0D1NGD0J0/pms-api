@@ -895,6 +895,251 @@ describe('FacilityService (integration)', () => {
 
   // ── Meter readings ─────────────────────────────────────────────────────────
 
+  describe('AI meter scan', () => {
+    const image = { buffer: Buffer.from('fake-jpeg'), mimeType: 'image/jpeg' };
+    const photoFor = (luid: string) => ({
+      key: `facility/meter|||${luid}|||_1700000000000.jpg`,
+      url: 'https://bucket/raw',
+    });
+    const meterReadingAIService = { isEnabled: jest.fn(), extractReading: jest.fn() };
+    const s3Service = {
+      signFileUrls: jest.fn(async (items: any[]) =>
+        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+      ),
+    };
+    const scanService = () =>
+      new FacilityService({
+        notificationService,
+        featureFlagService,
+        facilityLedgerDAO,
+        emitterService,
+        subscriptionDAO,
+        propertyDAO,
+        profileDAO,
+        paymentDAO,
+        expenseDAO,
+        sseService,
+        leaseDAO,
+        meterReadingAIService,
+        s3Service,
+      } as any);
+    const aiReads = (reading: number | null, confidence = 0.95) =>
+      meterReadingAIService.extractReading.mockResolvedValue({
+        success: true,
+        data: { reading, confidence },
+      });
+
+    beforeEach(() => {
+      meterReadingAIService.isEnabled.mockReturnValue(true);
+    });
+
+    it('suggests the reading with the previous one, and nothing is charged', async () => {
+      const tenant = await createTenantWithLease(property);
+      await service.recordMeterReadings(
+        CUID,
+        property.pid,
+        { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading: 100 }] },
+        MANAGER_ID
+      );
+      const before = await FacilityLedgerEntry.countDocuments();
+      aiReads(112);
+
+      const result = await scanService().scanMeterReading(
+        CUID,
+        property.pid,
+        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        image,
+        photoFor(tenant.lease.luid),
+        MANAGER_ID
+      );
+
+      expect(result).toMatchObject({
+        previousReading: 100,
+        unitLabel: 'm3',
+        suggestion: { reading: 112, warnings: [] },
+        photo: { key: photoFor(tenant.lease.luid).key },
+      });
+      expect(meterReadingAIService.extractReading).toHaveBeenCalledWith(
+        image.buffer,
+        'image/jpeg',
+        CUID,
+        { unitLabel: 'm3', previousReading: 100 }
+      );
+      expect(await FacilityLedgerEntry.countDocuments()).toBe(before);
+    });
+
+    it('warns when the reading is lower than last time or unusually high', async () => {
+      const tenant = await createTenantWithLease(property);
+      for (const currentReading of [100, 110, 120]) {
+        await service.recordMeterReadings(
+          CUID,
+          property.pid,
+          { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading }] },
+          MANAGER_ID
+        );
+      }
+      const scan = () =>
+        scanService().scanMeterReading(
+          CUID,
+          property.pid,
+          { luid: tenant.lease.luid, itemKey: ITEM.water },
+          image,
+          null,
+          MANAGER_ID
+        );
+
+      aiReads(90);
+      expect((await scan()).suggestion.warnings).toContain('lower_than_last');
+
+      // Recent usage averages ~40; 400 more is far above 5×
+      aiReads(520);
+      expect((await scan()).suggestion.warnings).toEqual(['unusually_high']);
+    });
+
+    it('does not pre-fill a low-confidence reading, but keeps the photo', async () => {
+      const tenant = await createTenantWithLease(property);
+      aiReads(55, 0.4);
+
+      const result = await scanService().scanMeterReading(
+        CUID,
+        property.pid,
+        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        image,
+        photoFor(tenant.lease.luid),
+        MANAGER_ID
+      );
+
+      expect(result.suggestion).toMatchObject({ reading: null, warnings: ['low_confidence'] });
+      expect(result.photo).not.toBeNull();
+    });
+
+    it('returns an unreadable suggestion when AI meter reading is switched off', async () => {
+      const tenant = await createTenantWithLease(property);
+      meterReadingAIService.isEnabled.mockReturnValue(false);
+
+      const result = await scanService().scanMeterReading(
+        CUID,
+        property.pid,
+        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        image,
+        null,
+        MANAGER_ID
+      );
+
+      expect(result.suggestion).toEqual({ reading: null, confidence: 0, warnings: ['unreadable'] });
+      expect(meterReadingAIService.extractReading).not.toHaveBeenCalled();
+    });
+
+    it('rejects a scan for a non-metered item or a lease not on the wallet', async () => {
+      const tenant = await createTenantWithLease(property);
+      const notEnrolled = await createTenantWithLease(property, { enabled: false });
+      aiReads(10);
+      const scan = (luid: string, itemKey: string) =>
+        scanService().scanMeterReading(
+          CUID,
+          property.pid,
+          { luid, itemKey },
+          image,
+          null,
+          MANAGER_ID
+        );
+
+      await expect(scan(tenant.lease.luid, ITEM.security)).rejects.toThrow(BadRequestError);
+      await expect(scan(notEnrolled.lease.luid, ITEM.water)).rejects.toThrow(BadRequestError);
+    });
+
+    it('saves the photo and the AI suggestion with the confirmed reading, and signs the link', async () => {
+      const tenant = await createTenantWithLease(property);
+      const svc = scanService();
+
+      const { batchId } = await svc.recordMeterReadings(
+        CUID,
+        property.pid,
+        {
+          itemKey: ITEM.water,
+          readings: [
+            {
+              luid: tenant.lease.luid,
+              currentReading: 113,
+              aiSuggestedReading: 118,
+              photoKey: photoFor(tenant.lease.luid).key,
+            },
+          ],
+        },
+        MANAGER_ID
+      );
+
+      const [entry] = await FacilityLedgerEntry.find({ batchId }).lean();
+      expect(entry.meterReading).toMatchObject({
+        currentReading: 113,
+        aiSuggestedReading: 118,
+        photo: { key: photoFor(tenant.lease.luid).key },
+      });
+
+      const account = await svc.getLeaseAccount(CUID, tenant.lease.luid, {
+        sub: tenant.userId.toString(),
+        role: ROLES.TENANT,
+      });
+      const withPhoto = account.entries.find((e: any) => e.meterReading?.photo);
+      expect(withPhoto!.meterReading!.photo!.url).toBe(
+        `https://signed/${photoFor(tenant.lease.luid).key}`
+      );
+    });
+
+    it('averages usage over the recent readings, skipping meter resets', async () => {
+      const tenant = await createTenantWithLease(property);
+      const read = (currentReading: number, meterReset = false) =>
+        service.recordMeterReadings(
+          CUID,
+          property.pid,
+          {
+            itemKey: ITEM.water,
+            readings: [{ luid: tenant.lease.luid, currentReading, meterReset }],
+          },
+          MANAGER_ID
+        );
+      await read(100); // usage 100 (first reading counts from 0)
+      await read(110); // 10
+      await read(130); // 20
+      await read(5, true); // reset — excluded
+      const leaseId = tenant.lease._id.toString();
+
+      await expect(facilityLedgerDAO.getAverageMeterUsage(CUID, leaseId, ITEM.water)).resolves.toBe(
+        (100 + 10 + 20) / 3
+      );
+      await expect(
+        facilityLedgerDAO.getAverageMeterUsage(CUID, leaseId, ITEM.water, 2)
+      ).resolves.toBe(15);
+      await expect(
+        facilityLedgerDAO.getAverageMeterUsage(CUID, new Types.ObjectId().toString(), ITEM.water)
+      ).resolves.toBe(0);
+    });
+
+    it("rejects a photo that was scanned for another unit's lease", async () => {
+      const tenant = await createTenantWithLease(property);
+      const neighbour = await createTenantWithLease(property);
+
+      await expect(
+        scanService().recordMeterReadings(
+          CUID,
+          property.pid,
+          {
+            itemKey: ITEM.water,
+            readings: [
+              {
+                luid: tenant.lease.luid,
+                currentReading: 50,
+                photoKey: photoFor(neighbour.lease.luid).key,
+              },
+            ],
+          },
+          MANAGER_ID
+        )
+      ).rejects.toThrow(BadRequestError);
+      expect(await FacilityLedgerEntry.countDocuments({ type: FacilityEntryType.CHARGE })).toBe(0);
+    });
+  });
+
   describe('recordMeterReadings', () => {
     const readWater = (
       readings: { luid: string; currentReading: number; meterReset?: boolean }[]
@@ -1284,6 +1529,59 @@ describe('FacilityService (integration)', () => {
           sub: MANAGER_ID,
         })
       ).rejects.toThrow(NotFoundError);
+    });
+  });
+
+  describe('getClientSummary', () => {
+    it('should total every facility property and list only the units needing attention', async () => {
+      const second = await createFacilityProperty();
+      await createTestProperty(CUID, CLIENT_ID); // no facility list — not listed
+      const healthy = await createTenantWithLease(property);
+      const owing = await createTenantWithLease(second);
+      const low = await createTenantWithLease(property);
+
+      await fundWallet(healthy, 60000);
+      await fundWallet(low, 20000);
+      await chargeDiesel([
+        { luid: healthy.lease.luid, amountInCents: 10000 },
+        { luid: low.lease.luid, amountInCents: 10000 },
+      ]);
+      await service.chargeUnits(
+        CUID,
+        second.pid,
+        {
+          itemKey: ITEM.diesel,
+          description: 'Diesel',
+          charges: [{ luid: owing.lease.luid, amountInCents: 5000 }],
+        },
+        MANAGER_ID
+      );
+
+      const summary = await service.getClientSummary(CUID, STAFF_READER, {});
+
+      expect(summary.properties.map((row) => row.pid).sort()).toEqual(
+        [property.pid, second.pid].sort()
+      );
+      const first = summary.properties.find((row) => row.pid === property.pid)!;
+      expect(first).toMatchObject({ unitsOnWallet: 2, unitsLow: 1, unitsOwing: 0 });
+      expect(first.balanceInCents).toBe(60000);
+      expect(summary.attention.map((unit) => unit.luid)).toEqual([
+        owing.lease.luid,
+        low.lease.luid,
+      ]);
+      expect(summary.attention[0]).toMatchObject({ pid: second.pid, status: 'owing' });
+      expect(summary.unitsOnWallet).toBe(3);
+      expect(summary.unitsOwing).toBe(1);
+      expect(summary.toppedUpInCents).toBe(80000);
+      expect(summary.spentInCents).toBe(25000);
+    });
+
+    it('should forbid tenants from the account-wide view', async () => {
+      const tenant = await createTenantWithLease(property);
+
+      await expect(
+        service.getClientSummary(CUID, { role: ROLES.TENANT, sub: tenant.userId.toString() }, {})
+      ).rejects.toThrow(ForbiddenError);
     });
   });
 

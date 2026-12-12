@@ -114,7 +114,7 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
       { ...shared, ...underLimitFilter },
       { $inc: { [field]: 1 } },
       { returnDocument: 'after' }
-    );
+    ).exec();
   }
 
   /**

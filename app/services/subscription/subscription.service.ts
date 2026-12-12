@@ -764,9 +764,13 @@ export class SubscriptionService {
       this.propertyDAO.countDocuments({ cuid, deletedAt: null }),
       this.propertyUnitDAO.countDocuments({ cuid, deletedAt: null }),
       this.userDAO.list({
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
-        'cuids.roles': { $in: ['super-admin', 'admin', 'manager', 'staff'] },
+        cuids: {
+          $elemMatch: {
+            cuid,
+            isConnected: true,
+            roles: { $in: ['super-admin', 'admin', 'manager', 'staff'] },
+          },
+        },
         deletedAt: null,
         // Account owner doesn't count as a seat — they're free
         ...(accountAdminId && { _id: { $ne: accountAdminId } }),

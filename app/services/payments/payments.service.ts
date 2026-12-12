@@ -510,7 +510,7 @@ export class PaymentService implements ICronProvider {
 
       // Role-based ownership enforcement — external roles may only read their own records
       const callerRole = context?.currentuser?.client?.role;
-      if (callerRole === 'tenant') {
+      if (callerRole === ROLES.TENANT || callerRole === ROLES.OWNER) {
         const callerProfile = await this.profileDAO.findFirst({
           user: new Types.ObjectId(context!.currentuser.sub),
         });
@@ -1254,17 +1254,18 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * Profile._id that payment queries are scoped to. A tenant only ever sees their own payments
-   * (any requested tenant is ignored); staff may narrow to one tenant of this client by uid.
+   * Profile._id that payment queries are scoped to. A tenant or unit owner only ever sees their
+   * own payments (any requested tenant is ignored); staff may narrow to one tenant by uid.
    */
   private async resolveTenantProfileScope(
     cuid: string,
     context?: IRequestContext,
     tenantUid?: string
   ): Promise<Types.ObjectId | undefined> {
-    if (context?.currentuser?.client?.role === 'tenant') {
+    const callerRole = context?.currentuser?.client?.role;
+    if (callerRole === ROLES.TENANT || callerRole === ROLES.OWNER) {
       const profile = await this.getProfileOrThrow(
-        context.currentuser.sub,
+        context!.currentuser.sub,
         'Tenant profile not found'
       );
       return profile._id;

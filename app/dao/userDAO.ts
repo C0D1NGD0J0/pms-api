@@ -279,8 +279,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
     try {
       const query = {
         ...filter,
-        'cuids.cuid': clientId,
-        'cuids.isConnected': true,
+        cuids: { $elemMatch: { cuid: clientId, isConnected: true } },
         deletedAt: null,
       };
 
@@ -298,9 +297,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
   ): ListResultWithPagination<IUserDocument[]> {
     try {
       const query = {
-        'cuids.cuid': cuid,
-        'cuids.roles': role,
-        'cuids.isConnected': true,
+        cuids: { $elemMatch: { cuid, roles: role, isConnected: true } },
         deletedAt: null,
         isActive: true,
       };
@@ -325,19 +322,19 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
     try {
       const { role, department, status, search } = filterOptions;
 
+      // $elemMatch so the role must be held in THIS client, not in another client the user belongs to
+      const clientMembership: Record<string, unknown> = { cuid, isConnected: true };
+      if (role) {
+        clientMembership.roles = Array.isArray(role) ? { $in: role } : role;
+      }
+
       const query: QueryFilter<IUserDocument> = {
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
+        cuids: { $elemMatch: clientMembership },
         deletedAt: null,
       };
 
       if (status) {
         query.isActive = status === 'active';
-      }
-
-      if (role) {
-        // const roles = Array.isArray(role) ? role : [role];
-        query['cuids.roles'] = Array.isArray(role) ? { $in: role } : role;
       }
 
       const pipeline: PipelineStage[] = [{ $match: query }, ...UserDAO.PROFILE_LOOKUP_STAGES];
@@ -369,8 +366,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       const pipeline: PipelineStage[] = [
         {
           $match: {
-            'cuids.cuid': clientId,
-            'cuids.isConnected': true,
+            cuids: { $elemMatch: { cuid: clientId, isConnected: true } },
             deletedAt: null,
             $or: [
               { firstName: searchRegex },
@@ -736,8 +732,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       return await this.findFirst({
         email: email.toLowerCase(),
         deletedAt: null,
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
+        cuids: { $elemMatch: { cuid, isConnected: true } },
       });
     } catch (error) {
       this.logger.error('Error checking user client access:', error);
@@ -923,8 +918,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
   ): Promise<import('@interfaces/user.interface').IPaginatedResult<IUserDocument[]>> {
     try {
       const tenantMatch: Record<string, any> = {
-        'cuids.cuid': cuid,
-        'cuids.roles': 'tenant',
+        cuids: { $elemMatch: { cuid, roles: ROLES.TENANT } },
         deletedAt: null,
       };
       if (filters?.userIds) {
@@ -1002,9 +996,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
       const pipeline: PipelineStage[] = [
         {
           $match: {
-            'cuids.cuid': cuid,
-            'cuids.roles': 'tenant',
-            'cuids.isConnected': true,
+            cuids: { $elemMatch: { cuid, roles: ROLES.TENANT, isConnected: true } },
             deletedAt: null,
           },
         },
@@ -1228,8 +1220,7 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
         {
           $match: {
             uid: tenantUid,
-            'cuids.cuid': cuid,
-            'cuids.roles': 'tenant',
+            cuids: { $elemMatch: { cuid, roles: ROLES.TENANT } },
             deletedAt: null,
           },
         },

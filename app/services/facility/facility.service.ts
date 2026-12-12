@@ -1568,7 +1568,7 @@ export class FacilityService {
     return lease;
   }
 
-  /** Tenants may only read their own lease; staff may read any lease in the client. */
+  /** Tenants may only read their own lease, owners none; staff may read any lease in the client. */
   private async getLeaseForReaderOrThrow(
     cuid: string,
     luid: string,
@@ -1578,7 +1578,9 @@ export class FacilityService {
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }
-    if (requestingUser.role === ROLES.TENANT && lease.tenantId.toString() !== requestingUser.sub) {
+    const isPortalUser =
+      requestingUser.role === ROLES.TENANT || requestingUser.role === ROLES.OWNER;
+    if (isPortalUser && lease.tenantId.toString() !== requestingUser.sub) {
       throw new ForbiddenError({ message: t('common.errors.forbidden') });
     }
     return lease;

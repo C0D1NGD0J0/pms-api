@@ -17,6 +17,7 @@ import { SubscriptionCache, AuthCache } from '@caching/index';
 import { calcDaysRemaining, createLogger } from '@utils/index';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { ROLE_GROUPS } from '@shared/constants/roles.constants';
 import { PaymentGatewayService } from '@services/paymentGateway';
 import { InternalServerError, BadRequestError } from '@shared/customErrors';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -768,7 +769,7 @@ export class SubscriptionService {
           $elemMatch: {
             cuid,
             isConnected: true,
-            roles: { $in: ['super-admin', 'admin', 'manager', 'staff'] },
+            roles: { $in: [...ROLE_GROUPS.EMPLOYEE_ROLES] },
           },
         },
         deletedAt: null,

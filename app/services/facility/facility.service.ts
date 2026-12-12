@@ -1578,9 +1578,11 @@ export class FacilityService {
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }
-    const isPortalUser =
-      requestingUser.role === ROLES.TENANT || requestingUser.role === ROLES.OWNER;
-    if (isPortalUser && lease.tenantId.toString() !== requestingUser.sub) {
+    // Owners hold no tenancy, so no lease is ever theirs to read
+    if (requestingUser.role === ROLES.OWNER) {
+      throw new ForbiddenError({ message: t('common.errors.forbidden') });
+    }
+    if (requestingUser.role === ROLES.TENANT && lease.tenantId.toString() !== requestingUser.sub) {
       throw new ForbiddenError({ message: t('common.errors.forbidden') });
     }
     return lease;

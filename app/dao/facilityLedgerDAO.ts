@@ -42,67 +42,79 @@ export class FacilityLedgerDAO
       } catch (error: any) {
         if (error?.code === 11000) {
           this.log.info(
-            { leaseId: entry.leaseId, type: entry.type, itemKey: entry.itemKey },
+            { accountId: entry.accountId, type: entry.type, itemKey: entry.itemKey },
             'Facility ledger entry already exists — skipped'
           );
           continue;
         }
-        this.log.error({ error, leaseId: entry.leaseId }, 'Error inserting facility ledger entry');
+        this.log.error(
+          { error, accountId: entry.accountId },
+          'Error inserting facility ledger entry'
+        );
         throw this.throwErrorHandler(error);
       }
     }
     return inserted;
   }
 
-  /** Balance = sum of every live entry for the lease (positive = credit, negative = owing). */
-  async getBalance(cuid: string, leaseId: string): Promise<number> {
-    const balances = await this.getBalancesForLeases(cuid, [leaseId]);
-    return balances.get(leaseId) ?? 0;
+  /** Balance = sum of every live entry for the wallet (positive = credit, negative = owing). */
+  async getBalance(cuid: string, accountId: string): Promise<number> {
+    const balances = await this.getBalancesForAccounts(cuid, [accountId]);
+    return balances.get(accountId) ?? 0;
   }
 
-  async getBalancesForLeases(cuid: string, leaseIds: string[]): Promise<Map<string, number>> {
+  async getBalancesForAccounts(cuid: string, accountIds: string[]): Promise<Map<string, number>> {
     try {
-      if (leaseIds.length === 0) return new Map();
+      if (accountIds.length === 0) return new Map();
 
       const rows = (await this.aggregate([
-        {
-          $match: {
-            cuid,
-            leaseId: { $in: leaseIds.map((id) => new Types.ObjectId(id)) },
-            deletedAt: null,
-          },
-        },
-        { $group: { _id: '$leaseId', balance: { $sum: '$amountInCents' } } },
-      ])) as unknown as { _id: Types.ObjectId; balance: number }[];
+        { $match: { cuid, accountId: { $in: accountIds }, deletedAt: null } },
+        { $group: { _id: '$accountId', balance: { $sum: '$amountInCents' } } },
+      ])) as unknown as { _id: string; balance: number }[];
 
-      return new Map(rows.map((row) => [row._id.toString(), row.balance]));
+      return new Map(rows.map((row) => [row._id, row.balance]));
     } catch (error: any) {
       this.log.error({ error, cuid }, 'Error calculating facility balances');
       throw this.throwErrorHandler(error);
     }
   }
 
-  async listForLease(
-    cuid: string,
-    leaseId: string,
-    opts?: IFindOptions
-  ): ListResultWithPagination<IFacilityLedgerEntryDocument[]> {
+  /** Wallets in the client whose balance isn't zero (credit or owing), with that balance. */
+  async getNonZeroBalances(cuid: string): Promise<{ accountId: string; balance: number }[]> {
     try {
-      return await this.list(
-        { cuid, leaseId: new Types.ObjectId(leaseId), deletedAt: null },
-        { ...opts, sort: { createdAt: -1 } },
-        true
-      );
+      const rows = (await this.aggregate([
+        { $match: { cuid, deletedAt: null } },
+        { $group: { _id: '$accountId', balance: { $sum: '$amountInCents' } } },
+        { $match: { balance: { $ne: 0 } } },
+      ])) as unknown as { _id: string; balance: number }[];
+      return rows.map((row) => ({ accountId: row._id, balance: row.balance }));
     } catch (error: any) {
-      this.log.error({ error, cuid, leaseId }, 'Error listing facility ledger entries');
+      this.log.error({ error, cuid }, 'Error listing facility wallets with a balance');
       throw this.throwErrorHandler(error);
     }
   }
 
-  /** Money in and out grouped by entry type + category, for the tenant/property summaries. */
+  async listForAccount(
+    cuid: string,
+    accountId: string,
+    opts?: IFindOptions
+  ): ListResultWithPagination<IFacilityLedgerEntryDocument[]> {
+    try {
+      return await this.list(
+        { cuid, accountId, deletedAt: null },
+        { ...opts, sort: { createdAt: -1 } },
+        true
+      );
+    } catch (error: any) {
+      this.log.error({ error, cuid, accountId }, 'Error listing facility ledger entries');
+      throw this.throwErrorHandler(error);
+    }
+  }
+
+  /** Money in and out grouped by entry type + category, for the wallet/property summaries. */
   async getCategoryTotals(
     cuid: string,
-    match: { leaseId?: string; propertyId?: string },
+    match: { accountId?: string; propertyId?: string },
     range: { from?: Date; to?: Date }
   ): Promise<IFacilityCategoryTotal[]> {
     try {
@@ -115,7 +127,7 @@ export class FacilityLedgerDAO
           $match: {
             cuid,
             deletedAt: null,
-            ...(match.leaseId && { leaseId: new Types.ObjectId(match.leaseId) }),
+            ...(match.accountId && { accountId: match.accountId }),
             ...(match.propertyId && { propertyId: new Types.ObjectId(match.propertyId) }),
             ...(Object.keys(createdAt).length > 0 && { createdAt }),
           },
@@ -142,7 +154,7 @@ export class FacilityLedgerDAO
   /** Average usage of a unit's last few readings (0 when there's no history). */
   async getAverageMeterUsage(
     cuid: string,
-    leaseId: string,
+    accountId: string,
     itemKey: string,
     lastN = 6
   ): Promise<number> {
@@ -151,7 +163,7 @@ export class FacilityLedgerDAO
         {
           $match: {
             cuid,
-            leaseId: new Types.ObjectId(leaseId),
+            accountId,
             itemKey,
             'meterReading.meterReset': { $ne: true },
             'meterReading.usage': { $gt: 0 },
@@ -164,35 +176,35 @@ export class FacilityLedgerDAO
       ])) as unknown as { average: number }[];
       return rows[0]?.average ?? 0;
     } catch (error: any) {
-      this.log.error({ error, cuid, leaseId, itemKey }, 'Error averaging meter usage');
+      this.log.error({ error, cuid, accountId, itemKey }, 'Error averaging meter usage');
       throw this.throwErrorHandler(error);
     }
   }
 
-  /** Latest meter reading per lease for one metered item, in a single query. */
+  /** Latest meter reading per wallet for one metered item, in a single query. */
   async getLastMeterReadings(
     cuid: string,
-    leaseIds: string[],
+    accountIds: string[],
     itemKey: string
   ): Promise<Map<string, IFacilityLedgerEntryDocument>> {
     try {
-      if (leaseIds.length === 0) return new Map();
+      if (accountIds.length === 0) return new Map();
 
       const rows = (await this.aggregate([
         {
           $match: {
             cuid,
-            leaseId: { $in: leaseIds.map((id) => new Types.ObjectId(id)) },
+            accountId: { $in: accountIds },
             itemKey,
             'meterReading.currentReading': { $exists: true },
             deletedAt: null,
           },
         },
         { $sort: { createdAt: -1 } },
-        { $group: { _id: '$leaseId', latest: { $first: '$$ROOT' } } },
-      ])) as unknown as { _id: Types.ObjectId; latest: IFacilityLedgerEntryDocument }[];
+        { $group: { _id: '$accountId', latest: { $first: '$$ROOT' } } },
+      ])) as unknown as { _id: string; latest: IFacilityLedgerEntryDocument }[];
 
-      return new Map(rows.map((row) => [row._id.toString(), row.latest]));
+      return new Map(rows.map((row) => [row._id, row.latest]));
     } catch (error: any) {
       this.log.error({ error, cuid, itemKey }, 'Error fetching last meter readings');
       throw this.throwErrorHandler(error);

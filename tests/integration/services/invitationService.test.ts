@@ -338,7 +338,7 @@ describe('InvitationService Integration Tests', () => {
         }
 
         await expect(inviteTenant(6)).rejects.toThrow(BadRequestError);
-        expect(await Invitation.countDocuments({ role: ROLES.TENANT })).toBe(5);
+        expect(await Invitation.countDocuments({ role: IUserRole.TENANT })).toBe(5);
       });
     });
 

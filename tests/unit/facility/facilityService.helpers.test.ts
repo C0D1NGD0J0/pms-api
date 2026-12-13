@@ -2,10 +2,11 @@
  * FacilityService — pure helpers (no DB)
  *
  * getPeriodStart, balanceStatus, getEffectiveItems and getTopUpAmountPerPeriod only read the
- * lease/property objects they are given, so the service is built with empty dependencies.
+ * wallet/property objects they are given, so the service is built with empty dependencies.
  */
 jest.mock('@di/index', () => ({ container: {} }));
 
+import { Types } from 'mongoose';
 import { FacilityService } from '@services/facility/facility.service';
 import { IPropertyDocument, ILeaseDocument } from '@interfaces/index';
 import {
@@ -17,12 +18,17 @@ import {
 
 const service = new FacilityService({} as any);
 
-const leaseStarting = (startDate: Date, overrides: Record<string, any> = {}) =>
-  ({
+// A lease's wallet account, built the way the service builds it from a real lease
+const leaseWalletStarting = (startDate: Date, overrides: Record<string, any> = {}) =>
+  service.leaseToAccount({
+    luid: 'LUID1',
+    cuid: 'CUID1',
+    tenantId: new Types.ObjectId(),
+    property: { id: new Types.ObjectId() },
     duration: { startDate },
     fees: { currency: 'NGN', facility: { enabled: true, overrides: [] } },
     ...overrides,
-  }) as unknown as ILeaseDocument;
+  } as unknown as ILeaseDocument);
 
 const propertyWithItems = (items: IFacilityItem[]) =>
   ({
@@ -64,7 +70,7 @@ describe('FacilityService.getPeriodStart', () => {
   const leaseStart = localDate(2026, 1, 15);
 
   it('should return null when the date is before the lease starts', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const result = service.getPeriodStart(
       lease,
@@ -76,7 +82,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should return the lease start date on move-in day', () => {
-    const lease = leaseStarting(localDate(2026, 1, 15, 14));
+    const lease = leaseWalletStarting(localDate(2026, 1, 15, 14));
 
     const result = service.getPeriodStart(
       lease,
@@ -88,7 +94,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should keep the first quarterly period until the day before the 3-month boundary', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const result = service.getPeriodStart(
       lease,
@@ -100,7 +106,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should start the second quarterly period exactly 3 months after lease start', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const result = service.getPeriodStart(
       lease,
@@ -112,7 +118,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should count quarterly periods across a year boundary', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const result = service.getPeriodStart(
       lease,
@@ -125,7 +131,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should keep the first annual period until the anniversary', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const dayBefore = service.getPeriodStart(
       lease,
@@ -143,7 +149,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should clamp a month-end lease start to the shorter month and recover afterwards', () => {
-    const lease = leaseStarting(localDate(2026, 1, 31));
+    const lease = leaseWalletStarting(localDate(2026, 1, 31));
 
     const april29 = service.getPeriodStart(
       lease,
@@ -167,7 +173,7 @@ describe('FacilityService.getPeriodStart', () => {
   });
 
   it('should return the same period start for every day inside the period (idempotent cron key)', () => {
-    const lease = leaseStarting(leaseStart);
+    const lease = leaseWalletStarting(leaseStart);
 
     const starts = [localDate(2026, 5, 1), localDate(2026, 6, 30), localDate(2026, 7, 14)].map(
       (day) => service.getPeriodStart(lease, FacilityBillingFrequency.QUARTERLY, day)!.getTime()
@@ -199,7 +205,7 @@ describe('FacilityService.balanceStatus', () => {
 describe('FacilityService.getEffectiveItems', () => {
   it('should return the property items unchanged when the lease has no overrides', () => {
     const property = propertyWithItems([security, diesel]);
-    const lease = leaseStarting(new Date());
+    const lease = leaseWalletStarting(new Date());
 
     const items = service.getEffectiveItems(property, lease);
 
@@ -208,7 +214,7 @@ describe('FacilityService.getEffectiveItems', () => {
 
   it('should apply lease amount overrides by item key', () => {
     const property = propertyWithItems([security, diesel]);
-    const lease = leaseStarting(new Date(), {
+    const lease = leaseWalletStarting(new Date(), {
       fees: {
         currency: 'NGN',
         facility: { enabled: true, overrides: [{ itemKey: 'dsl', amountInCents: 80000 }] },
@@ -223,7 +229,7 @@ describe('FacilityService.getEffectiveItems', () => {
 
   it('should honour an override of zero', () => {
     const property = propertyWithItems([security]);
-    const lease = leaseStarting(new Date(), {
+    const lease = leaseWalletStarting(new Date(), {
       fees: {
         currency: 'NGN',
         facility: { enabled: true, overrides: [{ itemKey: 'sec', amountInCents: 0 }] },
@@ -237,7 +243,7 @@ describe('FacilityService.getEffectiveItems', () => {
 
   it('should ignore overrides for item keys the property no longer has', () => {
     const property = propertyWithItems([security]);
-    const lease = leaseStarting(new Date(), {
+    const lease = leaseWalletStarting(new Date(), {
       fees: {
         currency: 'NGN',
         facility: { enabled: true, overrides: [{ itemKey: 'gone', amountInCents: 999 }] },
@@ -251,7 +257,7 @@ describe('FacilityService.getEffectiveItems', () => {
 
   it('should copy the meter settings onto metered items only', () => {
     const property = propertyWithItems([water, security]);
-    const lease = leaseStarting(new Date());
+    const lease = leaseWalletStarting(new Date());
 
     const [meteredItem, fixedItem] = service.getEffectiveItems(property, lease);
 
@@ -261,7 +267,7 @@ describe('FacilityService.getEffectiveItems', () => {
   });
 
   it('should return an empty list when the property has no facility settings', () => {
-    const lease = leaseStarting(new Date(), { fees: { currency: 'NGN' } });
+    const lease = leaseWalletStarting(new Date(), { fees: { currency: 'NGN' } });
 
     const items = service.getEffectiveItems({} as IPropertyDocument, lease);
 
@@ -272,14 +278,14 @@ describe('FacilityService.getEffectiveItems', () => {
 describe('FacilityService.getTopUpAmountPerPeriod', () => {
   it('should sum every item amount (fixed, variable and metered)', () => {
     const property = propertyWithItems([security, diesel, water]);
-    const lease = leaseStarting(new Date());
+    const lease = leaseWalletStarting(new Date());
 
     expect(service.getTopUpAmountPerPeriod(property, lease)).toBe(30000 + 50000 + 10000);
   });
 
   it('should use overridden amounts in the total', () => {
     const property = propertyWithItems([security, diesel]);
-    const lease = leaseStarting(new Date(), {
+    const lease = leaseWalletStarting(new Date(), {
       fees: {
         currency: 'NGN',
         facility: { enabled: true, overrides: [{ itemKey: 'sec', amountInCents: 45000 }] },
@@ -290,8 +296,8 @@ describe('FacilityService.getTopUpAmountPerPeriod', () => {
   });
 
   it('should be zero when the property has no items', () => {
-    expect(service.getTopUpAmountPerPeriod(propertyWithItems([]), leaseStarting(new Date()))).toBe(
-      0
-    );
+    expect(
+      service.getTopUpAmountPerPeriod(propertyWithItems([]), leaseWalletStarting(new Date()))
+    ).toBe(0);
   });
 });

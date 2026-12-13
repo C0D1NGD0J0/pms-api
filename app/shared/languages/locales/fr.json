@@ -530,7 +530,10 @@
       "declineFailed": "Échec du refus de l’invitation",
       "reactivationFailed": "Échec de la réactivation de l’invitation",
       "seatLimitCanPurchase": "Limite de places atteinte. Votre forfait permet {{totalAllowed}} places ({{includedSeats}} incluses + {{additionalSeats}} supplémentaires). Vous pouvez acheter jusqu'à {{purchasable}} places de plus.",
-      "seatLimitUpgrade": "Limite de places atteinte. Votre forfait permet {{totalAllowed}} places. Veuillez changer de forfait ou archiver des utilisateurs pour libérer des places."
+      "seatLimitUpgrade": "Limite de places atteinte. Votre forfait permet {{totalAllowed}} places. Veuillez changer de forfait ou archiver des utilisateurs pour libérer des places.",
+      "unitAlreadyHasOwner": "Ce logement est déjà lié à un propriétaire.",
+      "unitOwnerInvitePending": "Une invitation de propriétaire pour ce logement est déjà en attente d'acceptation.",
+      "ownerUnitNotFound": "Logement introuvable. Ajoutez d'abord le logement à la propriété, puis invitez son propriétaire."
     },
     "csv": {
       "noValidRows": "Aucune ligne valide trouvée dans le fichier CSV",
@@ -1200,7 +1203,11 @@
       "topUpInProgress": "Une recharge des charges communes de ce bail est en cours de paiement en ligne. Attendez la fin du paiement, puis réessayez.",
       "duplicateItemKey": "Chaque service ne peut apparaître qu’une seule fois.",
       "invalidMeterPhoto": "Cette photo de compteur ne correspond pas à ce logement. Scannez à nouveau le compteur.",
-      "meterPhotoRequired": "Veuillez joindre une photo du compteur."
+      "meterPhotoRequired": "Veuillez joindre une photo du compteur.",
+      "ownerBillingStillOn": "Désactivez la facturation des services pour ce propriétaire avant de solder son portefeuille.",
+      "unitHasNoOwner": "Ce logement n'a pas de propriétaire avec un compte.",
+      "unitBilledThroughLease": "Le locataire de ce logement paie déjà les charges de services via son bail.",
+      "walletsNotSettled": "{{count}} portefeuille(s) de services ont encore un solde. Soldez-les ou ajustez-les à zéro avant de désactiver le portefeuille de services."
     },
     "notifications": {
       "lowBalanceTitle": "Solde des charges communes bas",
@@ -1220,14 +1227,17 @@
       "topUp": "Recharge des charges communes",
       "adjustment": "Ajustement du solde",
       "moveOutRefund": "Remboursement du solde des charges communes au départ",
-      "finalBill": "Solde final des charges communes au départ"
+      "finalBill": "Solde final des charges communes au départ",
+      "ownerRefund": "Solde remboursé au propriétaire"
     },
     "success": {
       "charged": "Charges ajoutées à {{count}} logement(s).",
       "readingsRecorded": "Relevés de compteur enregistrés pour {{count}} logement(s).",
       "adjusted": "Solde ajusté.",
       "settingsUpdated": "Paramètres des charges communes mis à jour.",
-      "batchDeleted": "Charges supprimées."
+      "batchDeleted": "Charges supprimées.",
+      "ownerBillingUpdated": "Facturation des services du propriétaire mise à jour",
+      "clientSettingUpdated": "Paramètre du portefeuille de services mis à jour"
     }
   }
 }

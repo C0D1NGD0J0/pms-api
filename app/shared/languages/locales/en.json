@@ -533,7 +533,10 @@
       "declineFailed": "Failed to decline the invitation",
       "reactivationFailed": "Failed to reactivate the invitation",
       "seatLimitCanPurchase": "Seat limit reached. Your plan allows {{totalAllowed}} seats ({{includedSeats}} included + {{additionalSeats}} additional). You can purchase up to {{purchasable}} more seats.",
-      "seatLimitUpgrade": "Seat limit reached. Your plan allows {{totalAllowed}} seats. Please upgrade your plan or archive users to free up seats."
+      "seatLimitUpgrade": "Seat limit reached. Your plan allows {{totalAllowed}} seats. Please upgrade your plan or archive users to free up seats.",
+      "unitAlreadyHasOwner": "This unit is already linked to an owner.",
+      "unitOwnerInvitePending": "An owner invitation for this unit is already waiting to be accepted.",
+      "ownerUnitNotFound": "We couldn't find that unit. Add the unit to the property first, then invite its owner."
     },
     "csv": {
       "noValidRows": "No valid rows found in the CSV file",
@@ -1206,7 +1209,11 @@
       "topUpInProgress": "A service charge top-up for this lease is being paid online. Wait for it to finish, then settle again.",
       "duplicateItemKey": "Each service can only appear once.",
       "invalidMeterPhoto": "This meter photo does not belong to this unit. Scan the meter again.",
-      "meterPhotoRequired": "Please attach a photo of the meter."
+      "meterPhotoRequired": "Please attach a photo of the meter.",
+      "ownerBillingStillOn": "Turn off facility billing for this owner before settling their wallet.",
+      "unitHasNoOwner": "This unit has no owner with an account.",
+      "unitBilledThroughLease": "This unit's tenant already pays facility charges through their lease.",
+      "walletsNotSettled": "{{count}} facility wallet(s) still have a balance. Settle or adjust them to zero before switching the facility wallet off."
     },
     "notifications": {
       "lowBalanceTitle": "Service charge balance is low",
@@ -1226,14 +1233,17 @@
       "topUp": "Service charge top-up",
       "adjustment": "Balance adjustment",
       "moveOutRefund": "Service charge balance refund at move-out",
-      "finalBill": "Final service charge balance at move-out"
+      "finalBill": "Final service charge balance at move-out",
+      "ownerRefund": "Balance paid back to the owner"
     },
     "success": {
       "charged": "Charges added to {{count}} unit(s).",
       "readingsRecorded": "Meter readings recorded for {{count}} unit(s).",
       "adjusted": "Balance adjusted.",
       "settingsUpdated": "Service charge settings updated.",
-      "batchDeleted": "Charges removed."
+      "batchDeleted": "Charges removed.",
+      "ownerBillingUpdated": "Owner facility billing updated",
+      "clientSettingUpdated": "Facility wallet setting updated"
     }
   }
 }

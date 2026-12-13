@@ -34,6 +34,33 @@ describe('PropertyUnitValidations', () => {
     mockPropertyUnitDAO.findFirst.mockReturnValue(Promise.resolve(null));
   });
 
+  describe('rent for units owned by someone else', () => {
+    const withoutRent = (overrides: Record<string, unknown> = {}) =>
+      uiUnit({ fees: { securityDeposit: 0, currency: 'USD' }, ...overrides });
+
+    it('still requires rent on a unit the client rents out', async () => {
+      const result = await PropertyUnitValidations.createUnits.safeParseAsync({
+        units: [withoutRent()],
+        cuid: 'CUID1',
+        pid: 'PID1',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0].path).toEqual(['units', 0, 'fees', 'rentAmount']);
+    });
+
+    it('accepts no rent when the unit names an outside owner', async () => {
+      const parsed = await PropertyUnitValidations.createUnits.parseAsync({
+        units: [withoutRent({ unitOwner: { name: 'Ada Okafor', email: 'ada@example.com' } })],
+        cuid: 'CUID1',
+        pid: 'PID1',
+      });
+
+      expect(parsed.units[0].fees.rentAmount).toBeUndefined();
+      expect(parsed.units[0].unitOwner).toEqual({ name: 'Ada Okafor', email: 'ada@example.com' });
+    });
+  });
+
   describe('createUnits', () => {
     it('keeps units[].managedBy sent by the unit form', async () => {
       const unit = uiUnit();

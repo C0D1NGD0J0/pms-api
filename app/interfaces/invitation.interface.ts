@@ -23,6 +23,19 @@ export interface IInvitation {
   iuid: string;
 }
 
+export interface IInvitationMetadata {
+  // Owner invites: the unit they own (pid + puid) and whether to start facility billing
+  ownerInfo?: { propertyId: string; unitId: string; enableFacilityBilling?: boolean };
+  employeeInfo?: EmployeeInfo;
+  expectedStartDate?: Date;
+  vendorInfo?: VendorInfo;
+  tenantInfo?: TenantInfo;
+  lastReminderSent?: Date;
+  inviteMessage?: string;
+  remindersSent: number;
+  emailFailedAt?: Date;
+}
+
 export interface IInvitationDocument extends IInvitation, Document {
   revoke(revokedBy: string, reason?: string): Promise<IInvitationDocument>;
   accept(acceptedBy: string): Promise<IInvitationDocument>;
@@ -71,17 +84,6 @@ export interface IInvitationData {
   linkedVendorUid?: string; // vuid of the vendor organisation this invitation joins
   inviteeEmail: string;
   role: IUserRole;
-}
-
-export interface IInvitationMetadata {
-  employeeInfo?: EmployeeInfo;
-  expectedStartDate?: Date;
-  vendorInfo?: VendorInfo;
-  tenantInfo?: TenantInfo;
-  lastReminderSent?: Date;
-  inviteMessage?: string;
-  remindersSent: number;
-  emailFailedAt?: Date;
 }
 
 export type IInvitationDocumentPopulated = {

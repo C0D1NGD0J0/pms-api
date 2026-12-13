@@ -14,11 +14,11 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { getUidsByUserId } from '@services/property/propertyHelpers';
 import { iterateInPages, createLogger, JOB_NAME } from '@utils/index';
 import { SHORT_UID_REGEX } from '@shared/validations/UtilsValidation';
+import { FacilityService } from '@services/facility/facility.service';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { InvitationValidations } from '@shared/validations/InvitationValidation';
 import { PaymentGatewayService, VendorService, UserService } from '@services/index';
 import { EmailFailedPayload, EmailSentPayload, EventTypes } from '@interfaces/events.interface';
-import { PaymentProcessorDAO, InvitationDAO, ProfileDAO, ClientDAO, UserDAO } from '@dao/index';
 import { ROLE_VALIDATION, ROLE_GROUPS, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import {
   ISuccessReturnData,
@@ -30,6 +30,15 @@ import {
   isKnownInvitationImportField,
   InvitationCsvProcessor,
 } from '@services/csv';
+import {
+  PaymentProcessorDAO,
+  PropertyUnitDAO,
+  InvitationDAO,
+  PropertyDAO,
+  ProfileDAO,
+  ClientDAO,
+  UserDAO,
+} from '@dao/index';
 import {
   ServiceUnavailableError,
   UnauthorizedError,
@@ -53,10 +62,14 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  // Owner invitations: the unit they own, and optional facility billing; optional for tests
+  propertyUnitDAO?: PropertyUnitDAO;
+  facilityService?: FacilityService;
   profileService: ProfileService;
   invitationDAO: InvitationDAO;
   vendorService: VendorService;
   queueFactory: QueueFactory;
+  propertyDAO?: PropertyDAO;
   userService: UserService;
   subscriptionService: any;
   sseService: SSEService;
@@ -87,6 +100,9 @@ export class InvitationService {
   private readonly leaseDAO: any;
   private readonly subscriptionService: any;
   private readonly userCache: UserCache;
+  private readonly propertyUnitDAO?: PropertyUnitDAO;
+  private readonly facilityService?: FacilityService;
+  private readonly propertyDAO?: PropertyDAO;
 
   constructor({
     invitationDAO,
@@ -105,6 +121,9 @@ export class InvitationService {
     paymentProcessorDAO,
     paymentGatewayService,
     sseService,
+    propertyUnitDAO,
+    facilityService,
+    propertyDAO,
   }: IConstructor) {
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -122,6 +141,9 @@ export class InvitationService {
     this.userCache = userCache;
     this.leaseDAO = leaseDAO;
     this.sseService = sseService;
+    this.propertyUnitDAO = propertyUnitDAO;
+    this.facilityService = facilityService;
+    this.propertyDAO = propertyDAO;
     this.log = createLogger('InvitationService');
   }
 
@@ -159,10 +181,19 @@ export class InvitationService {
 
     await this.assertLinkedVendorConnected(cuid, validatedData);
     await this.assertSupervisorIsEmployee(cuid, validatedData);
+    if (validatedData.role === ROLES.OWNER) {
+      // The form sends ownerInfo top-level, like the other role info; it's stored in metadata
+      const ownerInfo = validatedData.metadata?.ownerInfo ?? (validatedData as any).ownerInfo;
+      await this.assertOwnerUnitAvailable(cuid, client._id, ownerInfo);
+      validatedData = {
+        ...validatedData,
+        metadata: { ...validatedData.metadata, ownerInfo } as IInvitationData['metadata'],
+      };
+    }
 
     if (!client.isVerified && validatedData.role === ROLES.TENANT) {
       const pendingTenantInvitations = await this.invitationDAO.countDocuments({
-        client: client._id,
+        clientId: client._id,
         role: IUserRole.TENANT,
         status: 'pending',
       });
@@ -425,6 +456,108 @@ export class InvitationService {
    * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
    * client. The uid is kept in the invitation and resolved to the user on acceptance.
    */
+  /**
+   * The unit named on an owner invite: it must exist in this client and have no linked owner
+   * yet, and no other owner invite may be waiting for it.
+   */
+  private async assertOwnerUnitAvailable(
+    cuid: string,
+    clientId: Types.ObjectId,
+    ownerInfo?: { propertyId: string; unitId: string }
+  ): Promise<void> {
+    const unit = await this.findOwnerInviteUnit(cuid, ownerInfo);
+    if (unit.unitOwner?.user) {
+      throw new ConflictError({ message: t('invitation.errors.unitAlreadyHasOwner') });
+    }
+    const pendingForUnit = await this.invitationDAO.countDocuments({
+      clientId,
+      role: IUserRole.OWNER,
+      status: { $in: ['draft', 'pending', 'sent'] },
+      'metadata.ownerInfo.unitId': ownerInfo!.unitId,
+    });
+    if (pendingForUnit > 0) {
+      throw new ConflictError({ message: t('invitation.errors.unitOwnerInvitePending') });
+    }
+  }
+
+  private async findOwnerInviteUnit(
+    cuid: string,
+    ownerInfo?: { propertyId: string; unitId: string }
+  ) {
+    const property =
+      ownerInfo?.propertyId &&
+      (await this.propertyDAO?.findFirst({ pid: ownerInfo.propertyId, cuid, deletedAt: null }));
+    const unit =
+      property &&
+      (await this.propertyUnitDAO?.findFirst(
+        { puid: ownerInfo!.unitId, propertyId: property._id, cuid, deletedAt: null },
+        { select: '+unitOwner' }
+      ));
+    if (!unit) {
+      throw new NotFoundError({ message: t('invitation.errors.ownerUnitNotFound') });
+    }
+    return unit;
+  }
+
+  /**
+   * Links the new owner to their unit, inside the acceptance transaction. The filter only
+   * matches a unit with no owner yet, so two accepted invites can't both claim it.
+   */
+  private async linkOwnerToUnit(
+    cuid: string,
+    invitation: IInvitationDocument,
+    userId: Types.ObjectId,
+    session: any
+  ): Promise<void> {
+    const unit = await this.findOwnerInviteUnit(cuid, invitation.metadata?.ownerInfo);
+    const name =
+      `${invitation.personalInfo?.firstName ?? ''} ${invitation.personalInfo?.lastName ?? ''}`.trim();
+    const linked = await this.propertyUnitDAO!.update(
+      { _id: unit._id, cuid, 'unitOwner.user': null },
+      {
+        $set: {
+          'unitOwner.user': userId,
+          'unitOwner.email': invitation.inviteeEmail,
+          ...(name ? { 'unitOwner.name': name } : {}),
+          ...(invitation.personalInfo?.phoneNumber
+            ? { 'unitOwner.phone': invitation.personalInfo.phoneNumber }
+            : {}),
+        },
+      },
+      {},
+      session
+    );
+    if (!linked) {
+      throw new ConflictError({ message: t('invitation.errors.unitAlreadyHasOwner') });
+    }
+  }
+
+  /**
+   * Starts facility billing for a newly linked owner when the PM asked for it on the invite.
+   * Never fails the acceptance: if the wallet isn't available the PM can switch it on later.
+   */
+  private async startOwnerFacilityBilling(
+    cuid: string,
+    invitation: IInvitationDocument
+  ): Promise<void> {
+    const ownerInfo = invitation.metadata?.ownerInfo;
+    if (!ownerInfo?.enableFacilityBilling || !this.facilityService) return;
+    try {
+      if (!(await this.facilityService.isAvailableForClient(cuid))) return;
+      await this.facilityService.updateOwnerBilling(
+        cuid,
+        ownerInfo.unitId,
+        { enabled: true },
+        invitation.invitedBy.toString()
+      );
+    } catch (error) {
+      this.log.warn(
+        { error, cuid, puid: ownerInfo.unitId },
+        'Could not start facility billing for the new owner'
+      );
+    }
+  }
+
   private async assertSupervisorIsEmployee(
     cuid: string,
     invitationData: Pick<IInvitationData, 'metadata'>
@@ -542,6 +675,10 @@ export class InvitationService {
 
     if (result.invitation.role === ROLES.TENANT) {
       await this.createTenantPaymentCustomer(result.user, cuid);
+    }
+
+    if (result.invitation.role === ROLES.OWNER) {
+      await this.startOwnerFacilityBilling(cuid, result.invitation);
     }
 
     try {
@@ -670,6 +807,8 @@ export class InvitationService {
 
       if (invitation.role === 'tenant') {
         await this.migrateLeasesFromInvitationToUser(invitation._id, user._id, session);
+      } else if (invitation.role === ROLES.OWNER) {
+        await this.linkOwnerToUnit(cuid, invitation, user._id, session);
       }
 
       return { user, invitation };

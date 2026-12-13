@@ -3,11 +3,19 @@ import { UserService } from '@services/user/user.service';
 import { VendorService } from '@services/vendor/vendor.service';
 import { ProfileService } from '@services/profile/profile.service';
 import { IUserRole, ROLES } from '@shared/constants/roles.constants';
-import { Invitation, Profile, Client, Lease, User } from '@models/index';
 import { InvitationService } from '@services/invitation/invitation.service';
 import { BadRequestError, ConflictError, NotFoundError } from '@shared/customErrors';
-import { InvitationDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
 import { mockQueueFactory, mockEventEmitter, mockEmailQueue } from '@tests/setup/externalMocks';
+import { PropertyUnit, Invitation, Property, Profile, Client, Lease, User } from '@models/index';
+import {
+  PropertyUnitDAO,
+  InvitationDAO,
+  PropertyDAO,
+  ProfileDAO,
+  ClientDAO,
+  LeaseDAO,
+  UserDAO,
+} from '@dao/index';
 import {
   createTestInvitation,
   createTestAdminUser,
@@ -314,6 +322,125 @@ describe('InvitationService Integration Tests', () => {
         expect(invitations).toHaveLength(0);
       });
     }); // End sendInvitation
+
+    describe('unverified accounts', () => {
+      it('should stop at 5 pending tenant invitations until the account is verified', async () => {
+        const inviteTenant = (n: number) =>
+          invitationService.sendInvitation(adminUser._id.toString(), testClient.cuid, {
+            inviteeEmail: `tenant-${n}-${Date.now()}@example.com`,
+            role: IUserRole.TENANT,
+            personalInfo: { firstName: 'Tess', lastName: 'Tenant' },
+            status: 'pending',
+          } as any);
+
+        for (let n = 1; n <= 5; n++) {
+          await inviteTenant(n);
+        }
+
+        await expect(inviteTenant(6)).rejects.toThrow(BadRequestError);
+        expect(await Invitation.countDocuments({ role: ROLES.TENANT })).toBe(5);
+      });
+    });
+
+    describe('owner invitations', () => {
+      let propertyId: Types.ObjectId;
+      let unitId: Types.ObjectId;
+      const PID = 'OWNERPROP001';
+      const PUID = 'OWNERUNIT005';
+
+      const ownerInvite = (overrides: Record<string, any> = {}) => ({
+        inviteeEmail: `owner-${Date.now()}@example.com`,
+        role: IUserRole.OWNER,
+        personalInfo: { firstName: 'Ada', lastName: 'Okafor', phoneNumber: '+2348030000000' },
+        ownerInfo: { propertyId: PID, unitId: PUID, enableFacilityBilling: true },
+        status: 'pending' as const,
+        ...overrides,
+      });
+
+      const send = (data: Record<string, any>) =>
+        invitationService.sendInvitation(adminUser._id.toString(), testClient.cuid, data as any);
+
+      beforeEach(async () => {
+        // Owner invites look up the unit they own, so the property/unit DAOs must be real
+        const propertyUnitDAO = new PropertyUnitDAO({ propertyUnitModel: PropertyUnit });
+        (invitationService as any).propertyUnitDAO = propertyUnitDAO;
+        (invitationService as any).propertyDAO = new PropertyDAO({
+          propertyModel: Property,
+          propertyUnitDAO,
+        });
+
+        ({ insertedId: propertyId } = await Property.collection.insertOne({
+          pid: PID,
+          cuid: testClient.cuid,
+          deletedAt: null,
+        }));
+        ({ insertedId: unitId } = await PropertyUnit.collection.insertOne({
+          puid: PUID,
+          cuid: testClient.cuid,
+          propertyId,
+          unitNumber: '5',
+          deletedAt: null,
+        }));
+      });
+
+      it('should keep the unit the owner owns on the invitation', async () => {
+        const data = ownerInvite();
+
+        await send(data);
+
+        const saved = await Invitation.findOne({ inviteeEmail: data.inviteeEmail }).lean();
+        expect(saved!.role).toBe(ROLES.OWNER);
+        expect(saved!.metadata.ownerInfo).toEqual(data.ownerInfo);
+      });
+
+      it('should refuse an owner invite for a unit that does not exist', async () => {
+        await expect(
+          send(ownerInvite({ ownerInfo: { propertyId: PID, unitId: 'NOSUCHUNIT01' } }))
+        ).rejects.toThrow(NotFoundError);
+      });
+
+      it('should refuse an owner invite for a unit that already has an owner', async () => {
+        await PropertyUnit.collection.updateOne(
+          { _id: unitId },
+          { $set: { unitOwner: { user: new Types.ObjectId() } } }
+        );
+
+        await expect(send(ownerInvite())).rejects.toThrow(ConflictError);
+      });
+
+      it('should refuse a second owner invite while one is waiting for the same unit', async () => {
+        await send(ownerInvite());
+
+        await expect(
+          send(ownerInvite({ inviteeEmail: `second-${Date.now()}@example.com` }))
+        ).rejects.toThrow(ConflictError);
+      });
+
+      it('should link the accepting owner to the unit, only once', async () => {
+        const data = ownerInvite();
+        await send(data);
+        const invitation = (await Invitation.findOne({ inviteeEmail: data.inviteeEmail }))!;
+        const ownerUserId = new Types.ObjectId();
+
+        await (invitationService as any).linkOwnerToUnit(testClient.cuid, invitation, ownerUserId);
+
+        const unit = await PropertyUnit.collection.findOne({ _id: unitId });
+        expect(unit!.unitOwner).toMatchObject({
+          user: ownerUserId,
+          name: 'Ada Okafor',
+          email: data.inviteeEmail,
+          phone: '+2348030000000',
+        });
+        // A second acceptance for the same unit can't take it over
+        await expect(
+          (invitationService as any).linkOwnerToUnit(
+            testClient.cuid,
+            invitation,
+            new Types.ObjectId()
+          )
+        ).rejects.toThrow(ConflictError);
+      });
+    });
 
     describe('revokeInvitation', () => {
       it('should update invitation status to revoked in database', async () => {

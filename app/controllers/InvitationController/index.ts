@@ -30,6 +30,7 @@ export class InvitationController {
         employeeInfo: req.body.employeeInfo || {},
         vendorInfo: req.body.vendorInfo || {},
         tenantInfo: req.body.tenantInfo || {},
+        ...(req.body.ownerInfo ? { ownerInfo: req.body.ownerInfo } : {}),
       },
       role: req.body.role,
       status: req.body.status || 'pending',
@@ -71,9 +72,9 @@ export class InvitationController {
       });
     }
 
-    const { employeeInfo, vendorInfo, tenantInfo, ...invitationFields } = req.body;
+    const { employeeInfo, vendorInfo, tenantInfo, ownerInfo, ...invitationFields } = req.body;
     const providedRoleInfo = Object.fromEntries(
-      Object.entries({ employeeInfo, vendorInfo, tenantInfo }).filter(
+      Object.entries({ employeeInfo, vendorInfo, tenantInfo, ownerInfo }).filter(
         ([, roleInfo]) => roleInfo !== undefined
       )
     );

@@ -37,6 +37,38 @@ function requireStaffDepartment(
   }
 }
 
+/**
+ * An owner is invited for one unit they own in a building this client manages: the unit is
+ * linked to them on acceptance, and facility billing can be switched on at the same time.
+ */
+const ownerInfoSchema = z
+  .object({
+    propertyId: shortUidString, // pid
+    unitId: shortUidString, // puid
+    enableFacilityBilling: z.boolean().optional(),
+  })
+  .optional();
+
+/** An owner invite must name the unit they own. Same top-level/metadata shapes as staff. */
+function requireOwnerUnit(
+  data: {
+    role?: string;
+    ownerInfo?: { propertyId?: string; unitId?: string };
+    metadata?: { ownerInfo?: { propertyId?: string; unitId?: string } };
+  },
+  ctx: z.RefinementCtx
+): void {
+  if (data.role !== 'owner') return;
+  const ownerInfo = data.ownerInfo ?? data.metadata?.ownerInfo;
+  if (!ownerInfo?.propertyId || !ownerInfo?.unitId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['ownerInfo', 'unitId'],
+      message: 'Please choose the property and unit this owner owns',
+    });
+  }
+}
+
 const employeeInfoSchema = z
   .object({
     permissions: z.array(z.string()).optional(),
@@ -284,6 +316,7 @@ export const invitationDataSchema = z.object({
       employeeInfo: employeeInfoSchema,
       vendorInfo: vendorInfoSchema,
       tenantInfo: tenantInfoSchema,
+      ownerInfo: ownerInfoSchema,
     })
     .optional(),
 
@@ -291,6 +324,7 @@ export const invitationDataSchema = z.object({
   employeeInfo: employeeInfoSchema,
   vendorInfo: vendorInfoSchema,
   tenantInfo: tenantInfoSchema,
+  ownerInfo: ownerInfoSchema,
 
   status: z
     .enum(['draft', 'pending'], {
@@ -305,9 +339,15 @@ export const validateTokenAndCuidSchema = z.object({
 });
 
 // Kept separate from invitationDataSchema so the base object can still be .pick()'d
-export const sendInvitationSchema = invitationDataSchema.superRefine(requireStaffDepartment);
+export const sendInvitationSchema = invitationDataSchema.superRefine((data, ctx) => {
+  requireStaffDepartment(data, ctx);
+  requireOwnerUnit(data, ctx);
+});
 
-export const updateInvitationSchema = invitationDataSchema.superRefine(requireStaffDepartment);
+export const updateInvitationSchema = invitationDataSchema.superRefine((data, ctx) => {
+  requireStaffDepartment(data, ctx);
+  requireOwnerUnit(data, ctx);
+});
 
 const policiesSchema = z.object({
   tos: z.object({
@@ -766,6 +806,14 @@ export const invitationCsvSchema = z
     cuid: z.string().optional(),
   })
   .superRefine((data, ctx) => {
+    // Owners are invited one at a time from the form, where the PM picks their unit
+    if (data.role === 'owner') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['role'],
+        message: 'Owners cannot be invited by CSV. Invite them from the form and pick their unit.',
+      });
+    }
     // Staff permissions come from their department, so every staff row must name one
     if (data.role === 'staff' && !data.employeeInfo_department) {
       ctx.addIssue({

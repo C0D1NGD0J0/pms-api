@@ -10,6 +10,13 @@
       <p>
         Your portal gives you 24/7 access to submit maintenance requests, pay rent online, view lease documents, and communicate with your property management team.
       </p>
+      <% } else if (role === ROLES.OWNER) { %>
+      <p>
+        <strong><%= inviterName %></strong> at <strong><%= companyName %></strong> manages the building where you own a unit, and has set up your owner account on PropertyDesk.
+      </p>
+      <p>
+        Your portal shows your unit's service charges, bills and payments, and lets you report issues with your unit to the management team.
+      </p>
       <% } else if (role === ROLES.VENDOR) { %>
       <p>
         <strong><%= inviterName %></strong> at <strong><%= companyName %></strong> has invited you to join their vendor network on PropertyDesk.

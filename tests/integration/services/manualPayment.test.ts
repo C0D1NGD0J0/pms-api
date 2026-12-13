@@ -5,8 +5,10 @@ import { ClientDAO } from '@dao/clientDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { ProfileDAO } from '@dao/profileDAO';
 import { InvoiceDAO } from '@dao/invoiceDAO';
+import { PropertyDAO } from '@dao/propertyDAO';
 import { clearTestDatabase } from '@tests/helpers';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
+import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { EventTypes } from '@interfaces/events.interface';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { PaymentService } from '@services/payments/payments.service';
@@ -18,7 +20,9 @@ import {
 } from '@interfaces/payments.interface';
 import {
   MaintenanceRequest,
+  PropertyUnit,
   Subscription,
+  Property,
   Payment,
   Profile,
   Invoice,
@@ -413,6 +417,53 @@ describe('PaymentService.recordManualPayment — settling open charges (integrat
       await expect(record(manualEntry({ pytuid: charge.pytuid }))).rejects.toThrow(
         'different tenant'
       );
+    });
+  });
+
+  describe('facility top-up from an external unit owner (no lease)', () => {
+    it("settles the owner's open bill for the unit instead of inserting a duplicate", async () => {
+      // Owners are billed through their unit, so the property and unit lookups must be real
+      const { insertedId: propertyId } = await Property.collection.insertOne({
+        pid: 'PROP-OWNER-1',
+        cuid: CUID,
+        deletedAt: null,
+      });
+      const { insertedId: unitId } = await PropertyUnit.collection.insertOne({
+        puid: 'UNIT-OWNER-1',
+        cuid: CUID,
+        propertyId,
+        deletedAt: null,
+      });
+      (paymentService as any).propertyDAO = new PropertyDAO({
+        propertyModel: Property,
+        propertyUnitDAO: new PropertyUnitDAO({ propertyUnitModel: PropertyUnit }),
+      });
+      (paymentService as any).propertyUnitDAO = new PropertyUnitDAO({
+        propertyUnitModel: PropertyUnit,
+      });
+
+      const bill = await createCharge({
+        paymentType: PaymentRecordType.FACILITY_TOPUP,
+        lease: undefined,
+        propertyId,
+        unitId,
+        baseAmount: 60000,
+        applicationFee: 0,
+      });
+
+      const result = await record(
+        manualEntry({
+          paymentType: PaymentRecordType.FACILITY_TOPUP,
+          baseAmount: 60000,
+          leaseId: undefined,
+          propertyId: 'PROP-OWNER-1',
+          unitId: 'UNIT-OWNER-1',
+        })
+      );
+
+      expect(result.data.manualEntryOutcome).toBe('settled');
+      expect(result.data.pytuid).toBe(bill.pytuid);
+      expect(await Payment.countDocuments({ cuid: CUID })).toBe(1);
     });
   });
 

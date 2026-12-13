@@ -10,6 +10,7 @@ import { FinancialCalculator } from '@utils/financial';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SMSService } from '@services/smsService/sms.service';
 import { SubscriptionPlanConfig } from '@services/subscription';
+import { IFacilityAccount } from '@interfaces/facility.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { FacilityService } from '@services/facility/facility.service';
@@ -383,6 +384,9 @@ export class PaymentCronService implements ICronProvider {
     leaseId?: string;
     period?: IPaymentPeriod;
     maintenanceRequestUid?: string;
+    // For bills with no lease (an external owner's facility top-up)
+    propertyId?: string;
+    unitId?: string;
     description?: string;
     currency?: string;
     lineItems?: { description: string; amountInCents: number }[];
@@ -401,6 +405,8 @@ export class PaymentCronService implements ICronProvider {
       status: PaymentRecordStatus.PENDING,
       tenant: tenantProfile._id,
       ...(data.leaseId ? { lease: new Types.ObjectId(data.leaseId) } : {}),
+      ...(data.propertyId ? { propertyId: new Types.ObjectId(data.propertyId) } : {}),
+      ...(data.unitId ? { unitId: new Types.ObjectId(data.unitId) } : {}),
       baseAmount: data.baseAmount,
       processingFee: 0,
       dueDate: data.dueDate,
@@ -677,7 +683,7 @@ export class PaymentCronService implements ICronProvider {
   }
 
   /**
-   * Daily facility-wallet billing for every lease with the wallet switched on:
+   * Daily facility-wallet billing for every wallet switched on — leases, then owned units:
    *   1. the current period's top-up bill — always its own payment, never added to rent
    *   2. the period's fixed-item charges (security, cleaning…) — written once per period
    * Both steps are safe to re-run: existing bills and charges are left alone.
@@ -720,18 +726,19 @@ export class PaymentCronService implements ICronProvider {
           const property = propertyCache.get(propertyId);
           if (!property?.facility?.items?.length) continue;
 
+          const account = this.facilityService.leaseToAccount(lease);
           const periodStart = this.facilityService.getPeriodStart(
-            lease,
+            account,
             property.facility.billingFrequency,
             today.toDate()
           );
           if (!periodStart || !this.isWithinLeaseTerm(lease, dayjs(periodStart))) continue;
 
-          if (await this.createFacilityTopUpBill(lease, property, periodStart, today)) {
+          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
             billsCreated++;
           }
           chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
-            lease,
+            account,
             property,
             periodStart
           );
@@ -744,12 +751,63 @@ export class PaymentCronService implements ICronProvider {
       page++;
     }
 
+    // External unit owners: same bills and charges, with no lease behind them
+    page = 1;
+    hasMore = true;
+    while (hasMore) {
+      const batch = await this.facilityService.listEnrolledOwnerAccounts(page, BATCH_SIZE);
+      for (const account of batch.accounts) {
+        try {
+          if (!availableByCuid.has(account.cuid)) {
+            availableByCuid.set(
+              account.cuid,
+              await this.facilityService.isAvailableForClient(account.cuid)
+            );
+          }
+          if (!availableByCuid.get(account.cuid)) continue;
+
+          const propertyId = account.propertyId.toString();
+          if (!propertyCache.has(propertyId)) {
+            propertyCache.set(
+              propertyId,
+              await this.propertyDAO.findFirst({ _id: propertyId, cuid: account.cuid })
+            );
+          }
+          const property = propertyCache.get(propertyId);
+          if (!property?.facility?.items?.length) continue;
+
+          const periodStart = this.facilityService.getPeriodStart(
+            account,
+            property.facility.billingFrequency,
+            today.toDate()
+          );
+          if (!periodStart) continue;
+
+          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
+            billsCreated++;
+          }
+          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
+            account,
+            property,
+            periodStart
+          );
+        } catch (error) {
+          this.log.error(
+            { error, accountId: account.accountId },
+            'Facility billing: error processing owner wallet'
+          );
+        }
+      }
+      hasMore = batch.hasMore;
+      page++;
+    }
+
     this.log.info({ billsCreated, chargesCreated }, 'Facility billing complete');
   }
 
-  /** One PENDING facility_topup payment per lease per period; returns true when created. */
+  /** One PENDING facility_topup payment per wallet per period; returns true when created. */
   private async createFacilityTopUpBill(
-    lease: ILeaseDocument,
+    account: IFacilityAccount,
     property: IPropertyDocument,
     periodStart: Date,
     today: dayjs.Dayjs
@@ -758,9 +816,10 @@ export class PaymentCronService implements ICronProvider {
       month: periodStart.getMonth() + 1,
       year: periodStart.getFullYear(),
     };
+    const billTarget = this.facilityService!.billTargetForAccount(account);
     const existing = await this.paymentDAO.findFirst({
-      cuid: lease.cuid,
-      lease: lease._id,
+      cuid: account.cuid,
+      ...(billTarget.lease ? { lease: billTarget.lease } : { lease: null, unitId: account.unitId }),
       paymentType: PaymentRecordType.FACILITY_TOPUP,
       'period.month': period.month,
       'period.year': period.year,
@@ -768,7 +827,7 @@ export class PaymentCronService implements ICronProvider {
     });
     if (existing) return false;
 
-    const items = this.facilityService!.getEffectiveItems(property, lease);
+    const items = this.facilityService!.getEffectiveItems(property, account);
     const lineItems = items
       .filter((item) => item.amountInCents > 0)
       .map((item) => ({ description: item.name, amountInCents: item.amountInCents }));
@@ -779,18 +838,20 @@ export class PaymentCronService implements ICronProvider {
     const dueDate = dayjs(periodStart).isBefore(today) ? today.toDate() : periodStart;
 
     await this.createManualTrackingPayment({
-      cuid: lease.cuid,
-      tenantId: lease.tenantId.toString(),
+      cuid: account.cuid,
+      tenantId: account.billedUserId.toString(),
       dueDate,
       baseAmount,
       paymentType: PaymentRecordType.FACILITY_TOPUP,
-      paymentMethod: this.mapLeasePaymentMethod(lease.fees?.acceptedPaymentMethod),
-      leaseId: lease._id.toString(),
+      paymentMethod: this.mapLeasePaymentMethod(account.acceptedPaymentMethod),
+      ...(account.leaseId
+        ? { leaseId: account.leaseId.toString() }
+        : { propertyId: account.propertyId.toString(), unitId: account.unitId?.toString() }),
       period,
-      currency: lease.fees?.currency,
+      currency: account.currency,
       description: t('facility.descriptions.topUp'),
       paymentSource: 'cron',
-      acceptedPaymentMethod: lease.fees?.acceptedPaymentMethod,
+      acceptedPaymentMethod: account.acceptedPaymentMethod,
       lineItems,
     });
     return true;

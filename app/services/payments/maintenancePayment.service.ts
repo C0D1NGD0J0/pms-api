@@ -26,17 +26,6 @@ import {
   EventTypes,
 } from '@interfaces/events.interface';
 import {
-  MaintenanceRequestDAO,
-  PaymentProcessorDAO,
-  SubscriptionDAO,
-  PaymentDAO,
-  ProfileDAO,
-  ClientDAO,
-  VendorDAO,
-  LeaseDAO,
-  UserDAO,
-} from '@dao/index';
-import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
   ISubscriptionStatus,
@@ -45,6 +34,18 @@ import {
   SMSMessageType,
   PaymentMethod,
 } from '@interfaces/index';
+import {
+  MaintenanceRequestDAO,
+  PaymentProcessorDAO,
+  PropertyUnitDAO,
+  SubscriptionDAO,
+  PaymentDAO,
+  ProfileDAO,
+  ClientDAO,
+  VendorDAO,
+  LeaseDAO,
+  UserDAO,
+} from '@dao/index';
 
 const LIVE_MAINTENANCE_CHARGE_STATUSES = [
   PaymentRecordStatus.PENDING,
@@ -71,6 +72,8 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  // Lets the unit's owner be billed for repairs to their unit; optional for tests
+  propertyUnitDAO?: PropertyUnitDAO;
   subscriptionDAO: SubscriptionDAO;
   smsService: SMSService;
   invoiceDAO: InvoiceDAO;
@@ -97,6 +100,7 @@ export class MaintenancePaymentService {
   private readonly smsService: SMSService;
   private readonly vendorDAO: VendorDAO;
   private readonly leaseDAO: LeaseDAO;
+  private readonly propertyUnitDAO?: PropertyUnitDAO;
   private readonly userDAO: UserDAO;
 
   constructor({
@@ -113,6 +117,7 @@ export class MaintenancePaymentService {
     clientDAO,
     vendorDAO,
     leaseDAO,
+    propertyUnitDAO,
     userDAO,
   }: IConstructor) {
     this.log = createLogger('MaintenancePaymentService');
@@ -129,6 +134,7 @@ export class MaintenancePaymentService {
     this.clientDAO = clientDAO;
     this.vendorDAO = vendorDAO;
     this.leaseDAO = leaseDAO;
+    this.propertyUnitDAO = propertyUnitDAO;
     this.userDAO = userDAO;
   }
 
@@ -380,8 +386,9 @@ export class MaintenancePaymentService {
   }
 
   /**
-   * The billed tenant must be the request's tenant, or a tenant leased on the
-   * request's property/unit (PM may bill another occupant), and must belong to this client.
+   * The billed tenant must be the request's tenant, a tenant leased on the request's
+   * property/unit (PM may bill another occupant), or the unit's owner, and must belong to
+   * this client.
    */
   private async assertTenantCanBeBilledForRequest(
     cuid: string,
@@ -413,7 +420,17 @@ export class MaintenancePaymentService {
       }),
       deletedAt: null,
     });
-    if (!leaseOnRequestProperty) {
+    if (leaseOnRequestProperty) return;
+
+    // An external owner pays for repairs to their own unit, even when staff filed the request
+    const ownedUnit =
+      maintenanceRequest.propertyUnitId &&
+      (await this.propertyUnitDAO?.findFirst({
+        _id: maintenanceRequest.propertyUnitId,
+        cuid,
+        'unitOwner.user': new Types.ObjectId(tenantId),
+      }));
+    if (!ownedUnit) {
       throw new ForbiddenError({
         message: 'This tenant is not associated with the maintenance request.',
       });

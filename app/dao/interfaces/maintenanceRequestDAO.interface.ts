@@ -31,6 +31,7 @@ export interface IMaintenanceRequestDAO {
       tenantUserId?: string;
       vendorUserId?: string;
       managedByUserId?: string;
+      unitIds?: import('mongoose').Types.ObjectId[];
     }
   ): Promise<IMaintenanceStats>;
 

@@ -295,11 +295,40 @@ export class MaintenanceRequestService {
     }
   };
 
+  /** Units an external owner owns in this client (unitOwner.user is the owner's user id). */
+  private async getOwnedUnitIds(cuid: string, ownerUserId: string): Promise<Types.ObjectId[]> {
+    const { items } = await this.propertyUnitDAO.list(
+      { cuid, 'unitOwner.user': new Types.ObjectId(ownerUserId), deletedAt: null },
+      { limit: 100, projection: { _id: 1 } }
+    );
+    return items.map((unit) => unit._id as Types.ObjectId);
+  }
+
+  /** An owner may act on a request only when it is for a unit they own. */
+  private async assertOwnerOwnsRequestUnit(
+    cuid: string,
+    ownerUserId: string,
+    request: { propertyUnitId?: Types.ObjectId | string }
+  ): Promise<void> {
+    const unitIds = await this.getOwnedUnitIds(cuid, ownerUserId);
+    const requestUnitId = request.propertyUnitId?.toString();
+    const isTheirUnit = !!requestUnitId && unitIds.some((id) => id.toString() === requestUnitId);
+    if (!isTheirUnit) {
+      throw new ForbiddenError({ message: t('maintenance.errors.notYourRequest') });
+    }
+  }
+
   private async buildRoleFilter(ctx: IRequestContext): Promise<Record<string, any>> {
     const currentuser = ctx.currentuser;
 
     if (CurrentUser.isTenant(currentuser)) {
       return { tenantId: new Types.ObjectId(currentuser.sub) };
+    }
+
+    if (CurrentUser.isOwner(currentuser)) {
+      // Requests for the units they own. Kept in $or so list filters can narrow it, never widen it
+      const unitIds = await this.getOwnedUnitIds(currentuser.client.cuid, currentuser.sub);
+      return { $or: [{ propertyUnitId: { $in: unitIds } }] };
     }
 
     if (ROLE_GROUPS.PROPERTY_STAFF_ROLES.includes(currentuser.client.role as any)) {
@@ -395,6 +424,17 @@ export class MaintenanceRequestService {
       }
 
       leasePetDefault = activeLease.petPolicy?.allowed ?? false;
+    } else if (CurrentUser.isOwner(currentuser)) {
+      // An owner reports issues with their own unit only
+      const ownsUnit =
+        unit &&
+        (await this.propertyUnitDAO.findFirst({
+          _id: unit._id,
+          'unitOwner.user': new Types.ObjectId(currentuser.sub),
+        }));
+      if (!ownsUnit) {
+        throw new ForbiddenError({ message: t('maintenance.errors.notYourUnit') });
+      }
     } else if (data.hasPet === undefined && unit) {
       // For employees filing on behalf of a tenant, derive pet default from the unit's active lease
       const unitLease = await this.leaseDAO.findFirst(
@@ -448,8 +488,10 @@ export class MaintenanceRequestService {
           {
             mruid,
             cuid,
+            // The resident who reported it — a tenant, or an owner for their own unit. They get
+            // progress notifications, can leave feedback, and can be billed for the repair.
             tenantId:
-              currentuser.client.role === 'tenant'
+              CurrentUser.isTenant(currentuser) || CurrentUser.isOwner(currentuser)
                 ? new Types.ObjectId(currentuser.sub)
                 : undefined,
             propertyId: property._id,
@@ -477,7 +519,9 @@ export class MaintenanceRequestService {
     }
 
     // ── Optional vendor assignment on creation ──────────────────────────────────
-    if (data.vendorVuid && currentuser.client.role !== ROLES.TENANT) {
+    // Tenants and owners report problems; choosing the vendor is the PM's call
+    const isPortalUser = CurrentUser.isTenant(currentuser) || CurrentUser.isOwner(currentuser);
+    if (data.vendorVuid && !isPortalUser) {
       const vendorRecord = await this.vendorDAO.findFirst({
         vuid: data.vendorVuid,
         'connectedClients.cuid': cuid,
@@ -553,12 +597,13 @@ export class MaintenanceRequestService {
       deletedAt: null,
       ...(await this.buildRoleFilter(ctx)),
     };
-    const isTenant = CurrentUser.isTenant(currentuser);
+    // Tenants and owners still see the requests they cancelled
+    const isPortalUser = CurrentUser.isTenant(currentuser) || CurrentUser.isOwner(currentuser);
     const isVendorTeamMember = CurrentUser.isVendorTeamMember(currentuser);
 
     if (filters.status) {
       baseFilter.status = Array.isArray(filters.status) ? { $in: filters.status } : filters.status;
-    } else if (!isTenant) {
+    } else if (!isPortalUser) {
       // PMs, staff, and vendors don't see cancelled requests unless they explicitly filter for them
       baseFilter.status = { $ne: 'cancelled' };
     }
@@ -1114,7 +1159,7 @@ export class MaintenanceRequestService {
     const { cuid } = ctx.request.params;
     const request = await getRequestOrThrow(this.maintenanceRequestDAO, mruid, cuid);
 
-    if (CurrentUser.isTenant(currentuser)) {
+    if (CurrentUser.isTenant(currentuser) || CurrentUser.isOwner(currentuser)) {
       throw new ForbiddenError({ message: t('common.errors.insufficientPermissions') });
     }
     if (CurrentUser.isVendor(currentuser)) {
@@ -1483,6 +1528,9 @@ export class MaintenanceRequestService {
         errorMessage: t('maintenance.errors.notYourRequest'),
       });
     }
+    if (CurrentUser.isOwner(currentuser)) {
+      await this.assertOwnerOwnsRequestUnit(cuid, currentuser.sub, request);
+    }
     if (CurrentUser.isVendor(currentuser)) {
       assertRecordOwnership(currentuser, request.vendorId, {
         errorMessage: t('maintenance.errors.notYourAssignment'),
@@ -1553,6 +1601,9 @@ export class MaintenanceRequestService {
       assertRecordOwnership(currentuser, request.tenantId, {
         errorMessage: t('maintenance.errors.notYourRequest'),
       });
+    }
+    if (CurrentUser.isOwner(currentuser)) {
+      await this.assertOwnerOwnsRequestUnit(cuid, currentuser.sub, request);
     }
     if (CurrentUser.isVendor(currentuser)) {
       const isAssigned = request.vendorId?.toString() === currentuser.sub;
@@ -1725,6 +1776,9 @@ export class MaintenanceRequestService {
     }
 
     const tenantUserId = currentuser.client.role === 'tenant' ? currentuser.sub : undefined;
+    const unitIds = CurrentUser.isOwner(currentuser)
+      ? await this.getOwnedUnitIds(cuid, currentuser.sub)
+      : undefined;
     const assignedTechnicianUserId = CurrentUser.isVendorTeamMember(currentuser)
       ? currentuser.sub
       : undefined;
@@ -1733,6 +1787,7 @@ export class MaintenanceRequestService {
       propertyId: propertyObjectId,
       tenantUserId,
       assignedTechnicianUserId,
+      unitIds,
     });
     return { success: true, data: stats };
   }

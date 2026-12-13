@@ -153,6 +153,7 @@
     "owner": {
       "user": ["read:mine", "update:mine", "delete:mine"],
       "client": ["read:mine"],
+      "maintenance": ["create:mine", "read:mine", "update:mine", "list:mine", "stats:mine"],
       "payment": ["read:mine", "create:mine", "list:mine"],
       "facility": ["read:mine", "list:mine"]
     },

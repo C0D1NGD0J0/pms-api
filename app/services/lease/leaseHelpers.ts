@@ -6,9 +6,9 @@ import { envVariables } from '@shared/config';
 import type { QueueFactory } from '@services/queue';
 import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
-import { IUserRole } from '@shared/constants/roles.constants';
 import { IClientDocument } from '@interfaces/client.interface';
 import type { PdfJobData } from '@interfaces/pdfGenerator.interface';
+import { RoleHelpers, IUserRole } from '@shared/constants/roles.constants';
 import { storedCalendarDay, localCalendarDay } from '@utils/timezone.utils';
 import { ISuccessReturnData, IRequestContext } from '@interfaces/utils.interface';
 import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
@@ -862,6 +862,9 @@ export const filterLeaseByRole = (
     coTenants: lease.coTenants,
     utilitiesIncluded: lease.utilitiesIncluded,
     legalTerms: lease.legalTerms,
+    // Tenants see their own requests; managers review them from the lease page
+    vacateRequest: lease.vacateRequest,
+    renewalRequest: lease.renewalRequest,
     createdAt: lease.createdAt,
     updatedAt: lease.updatedAt,
   };
@@ -870,7 +873,7 @@ export const filterLeaseByRole = (
     return baseLease;
   }
 
-  if (role === IUserRole.ADMIN || role === IUserRole.MANAGER || role === IUserRole.STAFF) {
+  if (RoleHelpers.isEmployeeRole(role)) {
     return {
       ...baseLease,
       internalNotes: lease.internalNotes,

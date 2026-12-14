@@ -110,6 +110,9 @@
       "userNotInClient": "L'utilisateur n'est pas connecté à ce client",
       "userAlreadyHasRole": "L'utilisateur a déjà le rôle {{role}}",
       "cannotRemoveLastAdmin": "Impossible de supprimer le rôle administrateur du dernier administrateur",
+      "cannotChangeOwnRole": "Vous ne pouvez pas modifier votre propre rôle",
+      "cannotChangeAccountOwnerRole": "Le rôle du propriétaire du compte ne peut pas être modifié",
+      "cannotDemoteLastAdmin": "Impossible de modifier le rôle du dernier administrateur",
       "cannotDisconnectLastAdmin": "Impossible de déconnecter le dernier administrateur",
       "roleNotFound": "L'utilisateur ne possède pas le rôle spécifié",
       "cannotDeleteAccountOwner": "Impossible de supprimer le propriétaire du compte. Veuillez transférer la propriété à un autre administrateur ou fermer votre compte.",
@@ -133,6 +136,7 @@
     },
     "success": {
       "roleAssigned": "Rôle {{role}} assigné avec succès",
+      "roleChanged": "Rôle modifié en {{role}}",
       "roleRemoved": "Rôle {{role}} supprimé avec succès",
       "departmentAssigned": "[FR] Department '{{department}}' assigned successfully"
     },

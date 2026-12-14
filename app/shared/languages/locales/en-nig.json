@@ -62,6 +62,9 @@
       "userNotInClient": "Dis user no dey connect to dis client",
       "userAlreadyHasRole": "User already get role {{role}}",
       "cannotRemoveLastAdmin": "We no fit remove admin role from the last administrator",
+      "cannotChangeOwnRole": "You no fit change your own role",
+      "cannotChangeAccountOwnerRole": "Account owner role no fit change",
+      "cannotDemoteLastAdmin": "We no fit change the role of the last administrator",
       "cannotDisconnectLastAdmin": "We no fit disconnect the last administrator",
       "roleNotFound": "User no get the role wey you specify",
       "cannotDeleteAccountOwner": "We no fit delete account owner. Please transfer ownership to another admin or close your account instead.",
@@ -72,6 +75,7 @@
     },
     "success": {
       "roleAssigned": "Role {{role}} don assign successfully",
+      "roleChanged": "Role don change to {{role}}",
       "roleRemoved": "Role {{role}} don remove successfully"
     },
     "logging": {

@@ -113,6 +113,9 @@
       "userNotInClient": "User is not connected to this client",
       "userAlreadyHasRole": "User already has the role {{role}}",
       "cannotRemoveLastAdmin": "Cannot remove admin role from the last administrator",
+      "cannotChangeOwnRole": "You can't change your own role",
+      "cannotChangeAccountOwnerRole": "The account owner's role can't be changed",
+      "cannotDemoteLastAdmin": "Cannot change the role of the last administrator",
       "cannotDisconnectLastAdmin": "Cannot disconnect the last administrator",
       "roleNotFound": "User does not have the specified role",
       "cannotDeleteAccountOwner": "Cannot delete account owner. Please transfer ownership to another admin or close your account instead.",
@@ -136,6 +139,7 @@
     },
     "success": {
       "roleAssigned": "Role {{role}} assigned successfully",
+      "roleChanged": "Role changed to {{role}}",
       "roleRemoved": "Role {{role}} removed successfully",
       "departmentAssigned": "Department '{{department}}' assigned successfully"
     },

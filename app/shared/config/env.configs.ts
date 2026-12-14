@@ -85,6 +85,7 @@ class EnvVariables {
       SECRET_KEY: process.env.AWS_SECRET_KEY || '',
       BUCKET_NAME: process.env.AWS_BUCKET_NAME || '',
     };
+    const useDemoDb = process.env.USE_DEMO_DB === 'true';
     this.DATABASE = {
       PROD_URL:
         process.env.PROD_DB_URL ||
@@ -92,8 +93,18 @@ class EnvVariables {
         process.env.DATABASE_PRIVATE_URL ||
         '',
       TEST_URL: process.env.TEST_DB_URL || '',
-      DEV_URL: process.env.DEV_DB_URL || process.env.DATABASE_URL || '',
+      // `npm run dev:demo` (USE_DEMO_DB=true) runs the dev servers on the demo database
+      DEV_URL:
+        (useDemoDb && process.env.DEMO_DB_URL) ||
+        process.env.DEV_DB_URL ||
+        process.env.DATABASE_URL ||
+        '',
     };
+    if (useDemoDb && !process.env.DEMO_DB_URL) {
+      throw new Error(
+        'USE_DEMO_DB=true needs DEMO_DB_URL, so the dev database is never used by mistake.'
+      );
+    }
     if (!process.env.JWT_SECRET) {
       throw new Error('FATAL: JWT_SECRET environment variable is required but not set.');
     }

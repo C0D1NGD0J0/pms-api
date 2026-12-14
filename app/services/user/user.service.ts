@@ -892,7 +892,7 @@ export class UserService implements ICronProvider {
         rating: String(avgRating > 0 ? avgRating.toFixed(1) : '0'),
         responseTime:
           maintenanceStats.avgResolutionDays > 0 ? `${maintenanceStats.avgResolutionDays}d` : 'N/A',
-        onTimeRate: '0%',
+        onTimeRate: maintenanceStats.completed > 0 ? `${maintenanceStats.onTimeRate}%` : 'N/A',
       },
 
       // Vendor tags

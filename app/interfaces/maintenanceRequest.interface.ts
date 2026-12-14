@@ -190,6 +190,7 @@ export interface IMaintenanceStats {
   avgResolutionDays: number;
   pendingInvoices: number;
   awaitingInvoice: number;
+  onTimeRate: number; // % of completed jobs finished within their priority's target
   inProgress: number;
   completed: number;
   cancelled: number;

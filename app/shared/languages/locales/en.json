@@ -1,6 +1,7 @@
 {
   "auth": {
     "errors": {
+      "captchaFailed": "We couldn't confirm you're not a robot. Please refresh the page and try again.",
       "unauthorized": "Unauthorized",
       "invalidRefreshToken": "Invalid refresh token",
       "tokenExpired": "Token expired.",
@@ -651,6 +652,8 @@
       "phoneNumberMismatch": "Please update your profile phone number before verifying.",
       "cooldownActive": "A verification code was recently sent. Please wait before requesting a new one.",
       "invalidCode": "The verification code entered is incorrect. Please try again.",
+      "unsupportedCountry": "We can't send verification codes to phone numbers in this country.",
+      "dailyLimitReached": "You've requested too many verification codes today. Please try again tomorrow.",
       "phoneNotVerified": "Verify your phone number before using SMS"
     },
     "success": {

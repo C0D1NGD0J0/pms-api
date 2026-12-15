@@ -650,7 +650,7 @@
       "cooldownActive": "[FR] A verification code was recently sent. Please wait before requesting a new one.",
       "invalidCode": "[FR] The verification code entered is incorrect. Please try again.",
       "unsupportedCountry": "Nous ne pouvons pas envoyer de codes de vérification aux numéros de ce pays.",
-      "dailyLimitReached": "Vous avez demandé trop de codes de vérification aujourd'hui. Veuillez réessayer demain.",
+      "dailyLimitReached": "Vous avez demandé trop de codes de vérification. Veuillez réessayer dans 24 heures.",
       "phoneNotVerified": "Vérifiez votre numéro de téléphone avant d’utiliser les SMS"
     },
     "success": {

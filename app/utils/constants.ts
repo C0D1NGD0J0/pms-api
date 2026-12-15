@@ -460,3 +460,5 @@ export const OTP_DAILY_LIMIT_PER_USER = 5;
 
 // Signups not activated within this many days are removed by the nightly cleanup job
 export const UNACTIVATED_SIGNUP_DAYS = 7;
+// Most signups the cleanup job removes in one night
+export const UNACTIVATED_SIGNUP_BATCH_SIZE = 500;

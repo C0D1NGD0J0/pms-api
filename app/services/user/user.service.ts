@@ -31,6 +31,15 @@ import {
   getDisabledCategories,
 } from '@services/notification/notificationPolicy';
 import {
+  ISuccessReturnData,
+  PermissionResource,
+  PermissionAction,
+  IRequestContext,
+  IPaginateResult,
+  MailType,
+} from '@interfaces/utils.interface';
+import {
+  UNACTIVATED_SIGNUP_BATCH_SIZE,
   UNACTIVATED_SIGNUP_DAYS,
   calcDaysElapsed,
   hashGenerator,
@@ -39,14 +48,6 @@ import {
   JOB_NAME,
   daysInMs,
 } from '@utils/index';
-import {
-  ISuccessReturnData,
-  PermissionResource,
-  PermissionAction,
-  IRequestContext,
-  IPaginateResult,
-  MailType,
-} from '@interfaces/utils.interface';
 import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
@@ -2798,10 +2799,6 @@ export class UserService implements ICronProvider {
   }
 
   /**
-   * Safety-net cron: auto-deactivate tenants stuck in pendingDeactivation for 30+ days
-   * (e.g. if PM never closes the move-out inspection).
-   */
-  /**
    * Removes signups whose email was never confirmed — mostly bots and typos. They hold no data
    * (the person never logged in or gave consent), and removing them frees the email for a real
    * signup. These are hard deletes on purpose: the unique email index would keep blocking the
@@ -2818,8 +2815,15 @@ export class UserService implements ICronProvider {
           'consent.acceptedOn': null,
           createdAt: { $lt: cutoff },
         },
-        { limit: 500, projection: { _id: 1, email: 1 } }
+        { limit: UNACTIVATED_SIGNUP_BATCH_SIZE, projection: { _id: 1, email: 1 } }
       );
+      if (signups.length === UNACTIVATED_SIGNUP_BATCH_SIZE) {
+        // The rest are picked up on the following nights
+        this.log.warn(
+          { batchSize: UNACTIVATED_SIGNUP_BATCH_SIZE },
+          'Unactivated signup cleanup batch is full; more remain'
+        );
+      }
 
       let removed = 0;
       for (const user of signups) {
@@ -2850,6 +2854,10 @@ export class UserService implements ICronProvider {
     }
   }
 
+  /**
+   * Safety-net cron: auto-deactivate tenants stuck in pendingDeactivation for 30+ days
+   * (e.g. if PM never closes the move-out inspection).
+   */
   private async autoDeactivateStaleTenants(): Promise<void> {
     try {
       const thirtyDaysAgo = new Date();

@@ -271,6 +271,15 @@ router.post(
   asyncWrapper((req, res) => resolveController(req).settleOwnerAccount(req, res))
 );
 
+// The unit's owner and billing settings for the staff unit page (works before billing is on)
+router.get(
+  '/:cuid/units/:puid/owner',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({ params: FacilityValidations.ownerUnitParams }),
+  asyncWrapper((req, res) => resolveController(req).getUnitOwner(req, res))
+);
+
 router.patch(
   '/:cuid/units/:puid/owner-billing',
   basicLimiter(),

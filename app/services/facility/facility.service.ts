@@ -1807,10 +1807,13 @@ export class FacilityService {
 
   /** Identifies a wallet in summary rows; lease rows keep their luid so links still work. */
   private accountRowKeys(account: IFacilityAccount) {
+    const isLease = account.accountType === FacilityAccountType.LEASE;
     return {
       accountId: account.accountId,
       accountType: account.accountType,
-      luid: account.accountType === FacilityAccountType.LEASE ? account.accountId : null,
+      luid: isLease ? account.accountId : null,
+      // Owner rows link to the unit page and the owner wallet routes, which are keyed by puid
+      puid: isLease ? null : (account.puid ?? null),
     };
   }
 
@@ -2048,6 +2051,43 @@ export class FacilityService {
     return {
       accounts: units.map((unit) => this.ownerUnitToAccount(unit)),
       hasMore: units.length === pageSize,
+    };
+  }
+
+  /**
+   * A unit's outside owner and their billing settings, for the staff unit page. Works before
+   * billing is switched on (and when the unit has no owner yet), unlike the wallet reads.
+   */
+  async getUnitOwner(cuid: string, puid: string, requestingUser: IRequestingUser) {
+    this.assertStaff(requestingUser);
+    const unit = await this.findOwnerUnit({ puid, cuid });
+    if (!unit) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Unit' }) });
+    }
+    const owner = unit.unitOwner;
+    const facility = owner?.facility;
+    const hasOwner = !!(owner?.name || owner?.email || owner?.user);
+
+    return {
+      puid: unit.puid,
+      owner: hasOwner
+        ? {
+            name: owner?.name ?? null,
+            email: owner?.email ?? null,
+            phone: owner?.phone ?? null,
+            // Accepted their invitation and can log in; otherwise contact details only
+            linked: !!owner?.user,
+          }
+        : null,
+      facility: {
+        enabled: !!facility?.enabled,
+        overrides: facility?.overrides ?? [],
+        acceptedPaymentMethod: facility?.acceptedPaymentMethod ?? null,
+        paymentInstructions: facility?.paymentInstructions ?? null,
+        accountId: facility?.accountId ?? null,
+        enrolledAt: facility?.enrolledAt ?? null,
+        settledAt: facility?.settledAt ?? null,
+      },
     };
   }
 

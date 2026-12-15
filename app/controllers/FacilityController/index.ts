@@ -264,6 +264,12 @@ export class FacilityController {
     return res.status(httpStatusCodes.OK).json({ success: true, data });
   }
 
+  async getUnitOwner(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const data = await this.facilityService.getUnitOwner(cuid, puid, this.requestingUser(req));
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
   async updateOwnerBilling(req: AppRequest, res: Response): Promise<Response> {
     const { cuid, puid } = req.params;
     const data = await this.facilityService.updateOwnerBilling(

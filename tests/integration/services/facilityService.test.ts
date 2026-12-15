@@ -2246,8 +2246,59 @@ describe('FacilityService (integration)', () => {
           accountId: await walletIdOf(owner),
           accountType: FacilityAccountType.OWNER,
           luid: null,
+          // The unit page and owner wallet routes are keyed by the unit's puid
+          puid: owner.puid,
         })
       );
+      expect(summary.units).toContainEqual(
+        expect.objectContaining({ accountType: FacilityAccountType.LEASE, puid: null })
+      );
+    });
+
+    describe('getUnitOwner (staff unit page)', () => {
+      it('should show staff the owner and their billing settings', async () => {
+        const owner = await createOwnerWithUnit();
+
+        const result = await service.getUnitOwner(CUID, owner.puid, STAFF_READER);
+
+        expect(result).toMatchObject({
+          puid: owner.puid,
+          owner: { name: 'Ada Okafor', linked: true },
+          facility: { enabled: true, accountId: await walletIdOf(owner), settledAt: null },
+        });
+      });
+
+      it('should work before billing is switched on', async () => {
+        const owner = await createOwnerWithUnit({ enrol: false });
+
+        const result = await service.getUnitOwner(CUID, owner.puid, STAFF_READER);
+
+        expect(result.owner).toMatchObject({ linked: true });
+        expect(result.facility).toMatchObject({ enabled: false, accountId: null });
+      });
+
+      it('should return no owner for a unit nobody owns', async () => {
+        const unit = await createTestPropertyUnit(CUID, property._id);
+
+        const result = await service.getUnitOwner(CUID, unit.puid, STAFF_READER);
+
+        expect(result.owner).toBeNull();
+      });
+
+      it('should refuse owners and tenants', async () => {
+        const owner = await createOwnerWithUnit();
+        const tenant = await createTenantWithLease(property);
+
+        await expect(service.getUnitOwner(CUID, owner.puid, ownerReader(owner))).rejects.toThrow(
+          ForbiddenError
+        );
+        await expect(
+          service.getUnitOwner(CUID, owner.puid, {
+            role: ROLES.TENANT,
+            sub: tenant.userId.toString(),
+          })
+        ).rejects.toThrow(ForbiddenError);
+      });
     });
 
     it('should refuse to bill the owner when the unit’s tenant already pays through a lease', async () => {

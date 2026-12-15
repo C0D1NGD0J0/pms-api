@@ -1197,7 +1197,7 @@
     "errors": {
       "notAvailable": "The service charge wallet is not available on your current plan.",
       "leaseNotEnrolled": "This lease is not set up for the service charge wallet.",
-      "leaseNotInProperty": "One or more leases do not belong to this property.",
+      "walletNotInProperty": "One or more units aren't on this property's service charge wallet.",
       "itemNotFound": "Service not found.",
       "itemNotMetered": "This service is not billed by meter readings.",
       "readingTooLow": "The new reading for unit {{unit}} is lower than the last reading. Tick \"meter reset\" if the meter was replaced.",

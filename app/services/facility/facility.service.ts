@@ -27,8 +27,13 @@ import { IPropertyUnitDocument } from '@interfaces/propertyUnit.interface';
 import { MeterReadingAIService } from '@services/ai/meterReadingAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import {
+  InternalServerError,
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+} from '@shared/customErrors';
 import {
   IPropertyFacilitySettings,
   FacilityBillingFrequency,
@@ -253,7 +258,11 @@ export class FacilityService {
       }
     }
 
-    const updated = await this.clientDAO?.update(
+    // Optional only so unit tests can leave it out; a missing DAO is a wiring bug, not a missing client
+    if (!this.clientDAO) {
+      throw new InternalServerError({ message: 'FacilityService: clientDAO is not registered' });
+    }
+    const updated = await this.clientDAO.update(
       { cuid },
       { $set: { 'settings.facilityWallet.enabled': enabled } }
     );
@@ -1975,7 +1984,7 @@ export class FacilityService {
     const enrolled = await this.getEnrolledAccounts(cuid, property._id);
     const matched = enrolled.filter((account) => uniqueIds.includes(account.accountId));
     if (matched.length !== uniqueIds.length) {
-      throw new BadRequestError({ message: t('facility.errors.leaseNotInProperty') });
+      throw new BadRequestError({ message: t('facility.errors.walletNotInProperty') });
     }
     return matched;
   }

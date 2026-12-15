@@ -275,6 +275,7 @@ router.post(
 router.get(
   '/:cuid/units/:puid/owner',
   basicLimiter(),
+  staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({ params: FacilityValidations.ownerUnitParams }),
   asyncWrapper((req, res) => resolveController(req).getUnitOwner(req, res))

@@ -166,9 +166,14 @@ describe('PaymentCronService — facility wallet billing', () => {
       paymentMethod: PaymentMethod.BANK_TRANSFER,
     });
     expect(bill.lease).toBeUndefined();
-    // The duplicate check looks for this unit's lease-less bill, not any lease
+    // The duplicate check looks for this owner's lease-less bill on the unit, so a previous
+    // owner's bill for the same period never stops a new owner's first bill
     expect(paymentDAO.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ lease: null, unitId: ownerAccount.unitId })
+      expect.objectContaining({
+        lease: null,
+        unitId: ownerAccount.unitId,
+        tenant: ownerAccount.billedUserId,
+      })
     );
     expect(facilityService.chargeFixedItemsForPeriod).toHaveBeenCalledWith(
       ownerAccount,

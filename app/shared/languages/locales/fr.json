@@ -1191,7 +1191,7 @@
     "errors": {
       "notAvailable": "Le portefeuille des charges communes n'est pas disponible avec votre forfait actuel.",
       "leaseNotEnrolled": "Ce bail n'est pas configuré pour le portefeuille des charges communes.",
-      "leaseNotInProperty": "Un ou plusieurs baux n'appartiennent pas à cette propriété.",
+      "walletNotInProperty": "Un ou plusieurs logements ne sont pas inscrits au portefeuille des charges communes de cette propriété.",
       "itemNotFound": "Service introuvable.",
       "itemNotMetered": "Ce service n'est pas facturé selon les relevés de compteur.",
       "readingTooLow": "Le nouveau relevé du logement {{unit}} est inférieur au précédent. Cochez « compteur remplacé » si le compteur a été changé.",

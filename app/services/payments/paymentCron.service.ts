@@ -819,7 +819,10 @@ export class PaymentCronService implements ICronProvider {
     const billTarget = this.facilityService!.billTargetForAccount(account);
     const existing = await this.paymentDAO.findFirst({
       cuid: account.cuid,
-      ...(billTarget.lease ? { lease: billTarget.lease } : { lease: null, unitId: account.unitId }),
+      // An owner's bill is matched to that owner too, so a new owner after a sale is never skipped
+      ...(billTarget.lease
+        ? { lease: billTarget.lease }
+        : { lease: null, unitId: account.unitId, tenant: account.billedUserId }),
       paymentType: PaymentRecordType.FACILITY_TOPUP,
       'period.month': period.month,
       'period.year': period.year,

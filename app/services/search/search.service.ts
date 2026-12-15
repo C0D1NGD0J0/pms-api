@@ -3,6 +3,8 @@ import { t } from '@shared/languages';
 import { UserService } from '@services/user/user.service';
 import { LeaseService } from '@services/lease/lease.service';
 import { SEARCH_CONSTANTS, createLogger } from '@utils/index';
+import { VendorService } from '@services/vendor/vendor.service';
+import { ROLE_GROUPS } from '@shared/constants/roles.constants';
 import { PropertyService } from '@services/property/property.service';
 import { PermissionService } from '@services/permission/permission.service';
 import { IMaintenanceRequestDocument } from '@interfaces/maintenanceRequest.interface';
@@ -20,24 +22,28 @@ import {
   IRequestContext,
 } from '@interfaces/utils.interface';
 
-interface IConstructor {
-  maintenanceRequestService: MaintenanceRequestService;
-  permissionService: PermissionService;
-  propertyService: PropertyService;
-  leaseService: LeaseService;
-  userService: UserService;
-}
-
 interface ISearchGroup {
   run: () => Promise<IGlobalSearchResult[]>;
   resource: PermissionResource;
   type: GlobalSearchResultType;
+  // Plan feature the group needs, as in the matching list route's requireFeature
+  feature?: 'vendorManagement';
+}
+
+interface IConstructor {
+  maintenanceRequestService: MaintenanceRequestService;
+  permissionService: PermissionService;
+  propertyService: PropertyService;
+  vendorService: VendorService;
+  leaseService: LeaseService;
+  userService: UserService;
 }
 
 export class SearchService {
   private readonly maintenanceRequestService: MaintenanceRequestService;
   private readonly permissionService: PermissionService;
   private readonly propertyService: PropertyService;
+  private readonly vendorService: VendorService;
   private readonly leaseService: LeaseService;
   private readonly userService: UserService;
   private readonly log: Logger;
@@ -46,12 +52,14 @@ export class SearchService {
     maintenanceRequestService,
     permissionService,
     propertyService,
+    vendorService,
     leaseService,
     userService,
   }: IConstructor) {
     this.maintenanceRequestService = maintenanceRequestService;
     this.permissionService = permissionService;
     this.propertyService = propertyService;
+    this.vendorService = vendorService;
     this.leaseService = leaseService;
     this.userService = userService;
     this.log = createLogger('SearchService');
@@ -78,6 +86,17 @@ export class SearchService {
           type: 'tenant',
           resource: PermissionResource.USER,
           run: () => this.searchTenants(cuid, searchTerm),
+        },
+        {
+          type: 'staff',
+          resource: PermissionResource.USER,
+          run: () => this.searchStaff(cuid, searchTerm),
+        },
+        {
+          type: 'vendor',
+          resource: PermissionResource.VENDOR,
+          feature: 'vendorManagement',
+          run: () => this.searchVendors(cuid, searchTerm),
         },
         {
           type: 'lease',
@@ -130,6 +149,7 @@ export class SearchService {
     groups: ISearchGroup[]
   ): Promise<ISearchGroup[]> {
     const { currentuser } = context;
+    const entitlements = context.entitlements?.entitlements;
     const checks = await Promise.all(
       groups.map((group) =>
         this.permissionService.checkPermission({
@@ -141,7 +161,9 @@ export class SearchService {
         })
       )
     );
-    return groups.filter((_group, index) => checks[index].granted);
+    return groups.filter(
+      (group, index) => checks[index].granted && (!group.feature || !!entitlements?.[group.feature])
+    );
   }
 
   private async searchProperties(
@@ -175,6 +197,39 @@ export class SearchService {
       title: tenant.fullName || tenant.email,
       subtitle: tenant.email,
     }));
+  }
+
+  private async searchStaff(cuid: string, searchTerm: string): Promise<IGlobalSearchResult[]> {
+    const result = await this.userService.getFilteredUsers(
+      cuid,
+      { role: [...ROLE_GROUPS.EMPLOYEE_ROLES], search: searchTerm },
+      { limit: SEARCH_CONSTANTS.GLOBAL_LIMIT_PER_TYPE, skip: 0 }
+    );
+
+    return (result.data?.items ?? []).map((employee) => ({
+      type: 'staff',
+      id: employee.uid,
+      title: employee.fullName || employee.email,
+      subtitle: employee.employeeInfo?.jobTitle || employee.email,
+    }));
+  }
+
+  private async searchVendors(cuid: string, searchTerm: string): Promise<IGlobalSearchResult[]> {
+    const result = await this.vendorService.getFilteredVendors(
+      cuid,
+      { search: searchTerm },
+      { limit: SEARCH_CONSTANTS.GLOBAL_LIMIT_PER_TYPE, skip: 0 }
+    );
+
+    // Vendor pages are keyed by the vendor's vuid, not the account holder's uid
+    return (result.data?.items ?? [])
+      .filter((vendor) => !!vendor.vendorInfo?.vuid)
+      .map((vendor) => ({
+        type: 'vendor',
+        id: vendor.vendorInfo!.vuid,
+        title: vendor.vendorInfo?.companyName || vendor.fullName || vendor.email,
+        subtitle: vendor.vendorInfo?.contactPerson || vendor.email,
+      }));
   }
 
   private async searchLeases(

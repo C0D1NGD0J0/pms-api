@@ -6,7 +6,13 @@ export interface IGlobalSearchResult {
   id: string;
 }
 
-export type GlobalSearchResultType = 'property' | 'tenant' | 'lease' | 'serviceRequest';
+export type GlobalSearchResultType =
+  | 'property'
+  | 'tenant'
+  | 'staff'
+  | 'vendor'
+  | 'lease'
+  | 'serviceRequest';
 
 export interface IGlobalSearchResponse {
   results: IGlobalSearchResult[];

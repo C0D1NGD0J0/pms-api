@@ -5,15 +5,33 @@ import { PermissionResource, IRequestContext } from '@interfaces/utils.interface
 
 const cuid = 'CLIENT_SEARCH_CUID';
 
-const makeContext = (role: string, department?: string): IRequestContext =>
+const makeContext = (
+  role: string,
+  department?: string,
+  entitlements: Record<string, boolean> | null = { vendorManagement: true }
+): IRequestContext =>
   ({
     currentuser: {
       sub: '507f1f77bcf86cd799439011',
       client: { cuid, role },
       employeeInfo: department ? { department } : undefined,
     },
+    entitlements: entitlements ? { entitlements } : undefined,
     request: { params: { cuid }, query: {} },
   }) as unknown as IRequestContext;
+
+const tenants = [
+  { uid: 'UID1', email: 'jane@example.com', fullName: 'Jane Doe' },
+  { uid: 'UID2', email: 'noname@example.com' },
+];
+const employees = [
+  {
+    uid: 'UID9',
+    email: 'sam@example.com',
+    fullName: 'Sam Staff',
+    employeeInfo: { jobTitle: 'Leasing agent' },
+  },
+];
 
 const createMocks = () => ({
   permissionService: {
@@ -28,12 +46,23 @@ const createMocks = () => ({
     }),
   },
   userService: {
-    getFilteredUsers: jest.fn().mockResolvedValue({
+    getFilteredUsers: jest.fn(async (_cuid: string, { role }: { role: string[] }) => ({
+      success: true,
+      data: { items: role.includes('tenant') ? tenants : employees },
+    })),
+  },
+  vendorService: {
+    getFilteredVendors: jest.fn().mockResolvedValue({
       success: true,
       data: {
         items: [
-          { uid: 'UID1', email: 'jane@example.com', fullName: 'Jane Doe' },
-          { uid: 'UID2', email: 'noname@example.com' },
+          {
+            uid: 'VUSER1',
+            email: 'bo@aceplumbing.com',
+            vendorInfo: { vuid: 'VUID1', companyName: 'Ace Plumbing', contactPerson: 'Bo Ace' },
+          },
+          // A vendor without a vuid can't be opened, so it is left out
+          { uid: 'VUSER2', email: 'orphan@example.com', vendorInfo: { vuid: '' } },
         ],
       },
     }),
@@ -72,6 +101,8 @@ describe('SearchService.globalSearch', () => {
       { type: 'property', id: 'PID1', title: 'Maple Court', subtitle: '1 Maple St' },
       { type: 'tenant', id: 'UID1', title: 'Jane Doe', subtitle: 'jane@example.com' },
       { type: 'tenant', id: 'UID2', title: 'noname@example.com', subtitle: 'noname@example.com' },
+      { type: 'staff', id: 'UID9', title: 'Sam Staff', subtitle: 'Leasing agent' },
+      { type: 'vendor', id: 'VUID1', title: 'Ace Plumbing', subtitle: 'Bo Ace' },
       {
         type: 'lease',
         id: 'LUID1',
@@ -103,6 +134,16 @@ describe('SearchService.globalSearch', () => {
       { role: ['tenant'], search: 'maple' },
       { limit: 5, skip: 0 }
     );
+    expect(mocks.userService.getFilteredUsers).toHaveBeenCalledWith(
+      cuid,
+      { role: ['super-admin', 'admin', 'manager', 'staff'], search: 'maple' },
+      { limit: 5, skip: 0 }
+    );
+    expect(mocks.vendorService.getFilteredVendors).toHaveBeenCalledWith(
+      cuid,
+      { search: 'maple' },
+      { limit: 5, skip: 0 }
+    );
     expect(mocks.leaseService.getFilteredLeases).toHaveBeenCalledWith(
       cuid,
       { search: 'maple' },
@@ -125,13 +166,18 @@ describe('SearchService.globalSearch', () => {
 
     expect(mocks.userService.getFilteredUsers).not.toHaveBeenCalled();
     expect(mocks.leaseService.getFilteredLeases).not.toHaveBeenCalled();
-    expect(result.data.results.map((r) => r.type)).toEqual(['property', 'serviceRequest']);
+    // Staff and tenants both need USER list
+    expect(result.data.results.map((r) => r.type)).toEqual([
+      'property',
+      'vendor',
+      'serviceRequest',
+    ]);
   });
 
   it('checks LIST permission with the caller role, department and client context', async () => {
     await service.globalSearch(cuid, makeContext(ROLES.STAFF, 'operations'), 'maple');
 
-    expect(mocks.permissionService.checkPermission).toHaveBeenCalledTimes(4);
+    expect(mocks.permissionService.checkPermission).toHaveBeenCalledTimes(6);
     expect(mocks.permissionService.checkPermission).toHaveBeenCalledWith(
       expect.objectContaining({
         role: ROLES.STAFF,
@@ -150,7 +196,41 @@ describe('SearchService.globalSearch', () => {
 
     const types = result.data.results.map((r) => r.type);
     expect(types).not.toContain('lease');
-    expect(types).toEqual(['property', 'tenant', 'tenant', 'serviceRequest']);
+    expect(types).toEqual(['property', 'tenant', 'tenant', 'staff', 'vendor', 'serviceRequest']);
+  });
+
+  it.each([
+    ['lacks vendor management', { vendorManagement: false }],
+    ['entitlements could not be loaded', null],
+  ])('leaves vendors out when the plan %s', async (_label, entitlements) => {
+    const result = await service.globalSearch(
+      cuid,
+      makeContext(ROLES.MANAGER, undefined, entitlements),
+      'maple'
+    );
+
+    expect(mocks.vendorService.getFilteredVendors).not.toHaveBeenCalled();
+    expect(result.data.results.map((r) => r.type)).not.toContain('vendor');
+  });
+
+  it('falls back to the email when a staff member has no job title', async () => {
+    mocks.userService.getFilteredUsers.mockImplementation(
+      async (_cuid: string, { role }: { role: string[] }) => ({
+        success: true,
+        data: {
+          items: role.includes('tenant') ? [] : [{ uid: 'UID8', email: 'ana@example.com' }],
+        },
+      })
+    );
+
+    const result = await service.globalSearch(cuid, makeContext(ROLES.MANAGER), 'ana');
+
+    expect(result.data.results).toContainEqual({
+      type: 'staff',
+      id: 'UID8',
+      title: 'ana@example.com',
+      subtitle: 'ana@example.com',
+    });
   });
 
   it('returns no results and makes no lookups for a term under 2 characters', async () => {
@@ -161,14 +241,16 @@ describe('SearchService.globalSearch', () => {
     expect(mocks.propertyService.getClientProperties).not.toHaveBeenCalled();
   });
 
-  it('with real permissions, base staff do not search tenants and tenants search nothing', async () => {
+  it('with real permissions, base staff search neither tenants nor staff, and tenants search nothing', async () => {
     const realPermissionMocks = { ...mocks, permissionService: new PermissionService() };
     const realService = buildService(realPermissionMocks as any);
 
     const staffResult = await realService.globalSearch(cuid, makeContext(ROLES.STAFF), 'maple');
     expect(mocks.userService.getFilteredUsers).not.toHaveBeenCalled();
+    // Vendors follow the vendor list route's permission, which base staff have
     expect(staffResult.data.results.map((r) => r.type)).toEqual([
       'property',
+      'vendor',
       'lease',
       'serviceRequest',
     ]);

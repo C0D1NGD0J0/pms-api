@@ -99,6 +99,8 @@ export interface IFacilityAccount {
   periodAnchorDate: Date;
   accountId: string;
   currency: string;
+  // Owner wallets only: the unit's public id, for staff links
+  puid?: string;
   cuid: string;
 }
 

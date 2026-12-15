@@ -2285,6 +2285,63 @@ describe('FacilityService (integration)', () => {
       await expect(facilityLedgerDAO.getBalance(CUID, secondWalletId)).resolves.toBe(0);
     });
 
+    it('should say a wallet still needs settling when billing is switched off with money in it', async () => {
+      const owner = await createOwnerWithUnit();
+      await service.creditTopUp(await ownerTopUp(owner, { baseAmount: 5000 }));
+
+      const result = await service.updateOwnerBilling(
+        CUID,
+        owner.puid,
+        { enabled: false },
+        MANAGER_ID
+      );
+
+      expect(result).toMatchObject({ enabled: false, needsSettlement: true });
+    });
+
+    it('should not ask to settle an empty wallet with no open bills', async () => {
+      const owner = await createOwnerWithUnit();
+
+      const result = await service.updateOwnerBilling(
+        CUID,
+        owner.puid,
+        { enabled: false },
+        MANAGER_ID
+      );
+
+      expect(result.needsSettlement).toBe(false);
+    });
+
+    it('should leave out an enrolled owner whose wallet id is missing', async () => {
+      const owner = await createOwnerWithUnit();
+      await PropertyUnit.updateOne(
+        { _id: owner.unitId },
+        { $set: { 'unitOwner.facility.accountId': null } }
+      );
+
+      const { accounts } = await service.listEnrolledOwnerAccounts(1, 50);
+      const summary = await service.getPropertySummary(CUID, property.pid, STAFF_READER, {});
+
+      expect(accounts.some((account) => account.unitId?.equals(owner.unitId))).toBe(false);
+      expect(summary.units.filter((unit) => unit.accountType === 'owner')).toHaveLength(0);
+    });
+
+    it('should name the unit in the staff link for an owner wallet', async () => {
+      const owner = await createOwnerWithUnit();
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
+
+      const url = (service as any).staffWalletUrl(service.ownerUnitToAccount(unit!), property);
+
+      expect(url).toContain(`?tab=facility&puid=${owner.puid}`);
+    });
+
+    it('should refuse to build a wallet for a unit with no enrolled owner', async () => {
+      const owner = await createOwnerWithUnit({ enrol: false });
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
+
+      expect(() => service.ownerUnitToAccount(unit!)).toThrow(BadRequestError);
+    });
+
     it('should bill an owner who owes on settlement with a final bill tied to their unit', async () => {
       const owner = await createOwnerWithUnit();
       await chargeDiesel([{ accountId: await walletIdOf(owner), amountInCents: 4000 }]);

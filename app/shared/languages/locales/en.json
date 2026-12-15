@@ -1213,7 +1213,8 @@
       "ownerBillingStillOn": "Turn off facility billing for this owner before settling their wallet.",
       "unitHasNoOwner": "This unit has no owner with an account.",
       "unitBilledThroughLease": "This unit's tenant already pays facility charges through their lease.",
-      "walletsNotSettled": "{{count}} facility wallet(s) still have a balance. Settle or adjust them to zero before switching the facility wallet off."
+      "walletsNotSettled": "{{count}} facility wallet(s) still have a balance. Settle or adjust them to zero before switching the facility wallet off.",
+      "walletNotEnrolled": "This unit isn't set up for the service charge wallet."
     },
     "notifications": {
       "lowBalanceTitle": "Service charge balance is low",

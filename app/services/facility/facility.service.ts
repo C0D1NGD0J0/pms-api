@@ -1218,9 +1218,25 @@ export class FacilityService {
     const balances = await this.facilityLedgerDAO.getBalancesForAccounts(cuid, accountIds);
     const walletAvailable = await this.isAvailableForClient(cuid);
 
+    // One query for every property, and one contact lookup per manager, not per unit
+    const propertyIds = [...new Set(units.map((unit) => unit.propertyId.toString()))];
+    const { items: properties } = await this.propertyDAO.list(
+      { _id: { $in: propertyIds.map((id) => new Types.ObjectId(id)) }, cuid },
+      { limit: propertyIds.length || 1 }
+    );
+    const propertiesById = new Map(properties.map((p) => [p._id.toString(), p]));
+    const managerContacts = new Map<string, Awaited<ReturnType<typeof this.getManagerContact>>>();
+    const managerContactFor = async (managerId: Types.ObjectId | string) => {
+      const key = managerId.toString();
+      if (!managerContacts.has(key)) {
+        managerContacts.set(key, await this.getManagerContact(managerId));
+      }
+      return managerContacts.get(key) ?? null;
+    };
+
     const rows = [];
     for (const unit of units) {
-      const property = await this.getPropertyById(cuid, unit.propertyId);
+      const property = propertiesById.get(unit.propertyId.toString()) ?? null;
       const facility = unit.unitOwner?.facility;
       const accountId = facility?.accountId ?? null;
       rows.push({
@@ -1235,7 +1251,7 @@ export class FacilityService {
           pid: property?.pid ?? null,
           name: property?.name ?? null,
           address: property?.address?.fullAddress ?? null,
-          manager: property?.managedBy ? await this.getManagerContact(property.managedBy) : null,
+          manager: property?.managedBy ? await managerContactFor(property.managedBy) : null,
         },
         facility: {
           enabled: walletAvailable && !!facility?.enabled,
@@ -1778,7 +1794,8 @@ export class FacilityService {
     if (account.accountType === FacilityAccountType.LEASE) {
       return `${envVariables.FRONTEND.URL}/leases/${account.cuid}/${account.accountId}?tab=facility`;
     }
-    return `${envVariables.FRONTEND.URL}/properties/${account.cuid}/${property?.pid ?? ''}?tab=facility`;
+    const unitParam = account.puid ? `&puid=${account.puid}` : '';
+    return `${envVariables.FRONTEND.URL}/properties/${account.cuid}/${property?.pid ?? ''}?tab=facility${unitParam}`;
   }
 
   /** Notification metadata naming the wallet (luid for lease wallets, as before). */
@@ -1883,16 +1900,21 @@ export class FacilityService {
 
   /** An owned unit's wallet as a facility account (needs unitOwner selected — see findOwnerUnit). */
   ownerUnitToAccount(unit: IPropertyUnitDocument): IFacilityAccount {
-    const owner = unit.unitOwner!;
-    const facility = owner.facility!;
+    const owner = unit.unitOwner;
+    const facility = owner?.facility;
+    // Callers check these first; a named error beats a wallet with no id downstream
+    if (!owner?.user || !facility?.accountId) {
+      throw new BadRequestError({ message: t('facility.errors.walletNotEnrolled') });
+    }
     return {
       accountType: FacilityAccountType.OWNER,
-      accountId: facility.accountId!,
+      accountId: facility.accountId,
+      puid: unit.puid,
       cuid: unit.cuid,
       propertyId: new Types.ObjectId(unit.propertyId.toString()),
       unitId: unit._id as Types.ObjectId,
       unitNumber: unit.unitNumber ?? null,
-      billedUserId: owner.user!,
+      billedUserId: owner.user,
       overrides: facility.overrides ?? [],
       currency: unit.fees.currency,
       acceptedPaymentMethod: facility.acceptedPaymentMethod,
@@ -1929,6 +1951,7 @@ export class FacilityService {
         cuid,
         propertyId: { $in: ids },
         'unitOwner.facility.enabled': true,
+        'unitOwner.facility.accountId': { $ne: null },
         'unitOwner.user': { $ne: null },
         deletedAt: null,
       },
@@ -1975,7 +1998,7 @@ export class FacilityService {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Unit' }) });
     }
     if (!unit.unitOwner.facility?.enabled || !unit.unitOwner.facility.accountId) {
-      throw new BadRequestError({ message: t('facility.errors.leaseNotEnrolled') });
+      throw new BadRequestError({ message: t('facility.errors.walletNotEnrolled') });
     }
     return this.ownerUnitToAccount(unit);
   }
@@ -2014,13 +2037,16 @@ export class FacilityService {
     pageSize: number
   ): Promise<{ accounts: IFacilityAccount[]; hasMore: boolean }> {
     const { items: units } = await this.propertyUnitDAO.list(
-      { 'unitOwner.facility.enabled': true, 'unitOwner.user': { $ne: null }, deletedAt: null },
+      {
+        'unitOwner.facility.enabled': true,
+        'unitOwner.facility.accountId': { $ne: null },
+        'unitOwner.user': { $ne: null },
+        deletedAt: null,
+      },
       { limit: pageSize, skip: (page - 1) * pageSize, projection: '+unitOwner' }
     );
     return {
-      accounts: units
-        .filter((unit) => !!unit.unitOwner?.facility?.accountId)
-        .map((unit) => this.ownerUnitToAccount(unit)),
+      accounts: units.map((unit) => this.ownerUnitToAccount(unit)),
       hasMore: units.length === pageSize,
     };
   }
@@ -2085,8 +2111,31 @@ export class FacilityService {
     }
 
     await this.propertyUnitDAO.update({ _id: unit._id, cuid }, { $set: set });
-    const facility = (await this.findOwnerUnit({ _id: unit._id, cuid }))?.unitOwner?.facility;
+    const updatedUnit = await this.findOwnerUnit({ _id: unit._id, cuid });
+    const facility = updatedUnit?.unitOwner?.facility;
+
+    // Switching billing off doesn't close the wallet: open bills and any balance wait for
+    // settleOwnerAccount, so the response says when that step is still needed
+    let needsSettlement = false;
+    if (!input.enabled && facility?.accountId && !facility.settledAt && updatedUnit) {
+      const account = this.ownerUnitToAccount(updatedUnit);
+      const [balanceInCents, openBill] = await Promise.all([
+        this.facilityLedgerDAO.getBalance(cuid, account.accountId),
+        this.paymentDAO.findFirst({
+          ...this.billFilterForAccount(
+            account,
+            await this.getProfileIdForUser(account.billedUserId)
+          ),
+          paymentType: PaymentRecordType.FACILITY_TOPUP,
+          status: { $in: [PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE] },
+          deletedAt: null,
+        }),
+      ]);
+      needsSettlement = balanceInCents !== 0 || !!openBill;
+    }
+
     return {
+      needsSettlement,
       puid,
       enabled: !!facility?.enabled,
       accountId: facility?.accountId ?? null,

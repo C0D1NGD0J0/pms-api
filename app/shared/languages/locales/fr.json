@@ -1207,7 +1207,8 @@
       "ownerBillingStillOn": "Désactivez la facturation des services pour ce propriétaire avant de solder son portefeuille.",
       "unitHasNoOwner": "Ce logement n'a pas de propriétaire avec un compte.",
       "unitBilledThroughLease": "Le locataire de ce logement paie déjà les charges de services via son bail.",
-      "walletsNotSettled": "{{count}} portefeuille(s) de services ont encore un solde. Soldez-les ou ajustez-les à zéro avant de désactiver le portefeuille de services."
+      "walletsNotSettled": "{{count}} portefeuille(s) de services ont encore un solde. Soldez-les ou ajustez-les à zéro avant de désactiver le portefeuille de services.",
+      "walletNotEnrolled": "Ce logement n'est pas configuré pour le portefeuille des charges communes."
     },
     "notifications": {
       "lowBalanceTitle": "Solde des charges communes bas",

@@ -862,9 +862,10 @@ export const filterLeaseByRole = (
     coTenants: lease.coTenants,
     utilitiesIncluded: lease.utilitiesIncluded,
     legalTerms: lease.legalTerms,
-    // Tenants see their own requests; managers review them from the lease page
-    vacateRequest: lease.vacateRequest,
-    renewalRequest: lease.renewalRequest,
+    // Tenants see their own requests; managers review them from the lease page. Mongoose
+    // returns an empty subdocument when there is no request, so send only real ones.
+    vacateRequest: lease.vacateRequest?.status ? lease.vacateRequest : undefined,
+    renewalRequest: lease.renewalRequest?.status ? lease.renewalRequest : undefined,
     createdAt: lease.createdAt,
     updatedAt: lease.updatedAt,
   };

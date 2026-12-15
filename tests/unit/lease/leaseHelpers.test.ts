@@ -795,6 +795,17 @@ describe('filterLeaseByRole — requests and signatures', () => {
     }
   );
 
+  it('leaves out requests that were never made (empty subdocuments)', () => {
+    const noRequests = {
+      ...lease,
+      vacateRequest: { decision: {} },
+      renewalRequest: { decision: {} },
+    };
+    const filtered = filterLeaseByRole(noRequests, 'user-id', IUserRole.TENANT) as any;
+    expect(filtered.vacateRequest).toBeUndefined();
+    expect(filtered.renewalRequest).toBeUndefined();
+  });
+
   it('keeps signatures and internal notes from tenants', () => {
     expect(filter(IUserRole.TENANT).signatures).toBeUndefined();
     expect(filter(IUserRole.TENANT).internalNotes).toBeUndefined();

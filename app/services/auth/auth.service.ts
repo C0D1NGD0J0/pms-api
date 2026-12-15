@@ -794,6 +794,7 @@ export class AuthService {
     // Same answer whether or not the email has a pending account, so nobody can probe for accounts
     const sentMessage = {
       success: true,
+      data: undefined,
       message: t('auth.success.activationEmailSent', { email }),
     };
     await this.userDAO.createActivationToken('', email);

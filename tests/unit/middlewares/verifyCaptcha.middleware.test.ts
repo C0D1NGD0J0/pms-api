@@ -11,7 +11,7 @@ const buildRequest = (token?: string) =>
   }) as unknown as Request;
 
 const turnstileAnswers = (body: unknown) =>
-  jest.spyOn(global, 'fetch').mockResolvedValue({ json: async () => body } as Response as any);
+  jest.spyOn(global, 'fetch').mockResolvedValue({ json: async () => body } as any);
 
 describe('verifyCaptcha middleware', () => {
   const originalSecret = envVariables.CAPTCHA.TURNSTILE_SECRET_KEY;

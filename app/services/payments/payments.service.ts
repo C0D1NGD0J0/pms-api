@@ -358,9 +358,11 @@ export class PaymentService implements ICronProvider {
               select: 'propertyId',
               populate: { path: 'propertyId', select: 'address name' },
             },
+            // Bills with no lease (e.g. an external owner's facility top-up)
+            { path: 'propertyId', select: 'address name' },
           ],
           projection:
-            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired',
+            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired propertyId',
           skip,
           limit,
         },
@@ -395,6 +397,8 @@ export class PaymentService implements ICronProvider {
                 typeof mrProp.address === 'string' ? mrProp.address : mrProp.address?.fullAddress;
               return mrAddr || mrProp.name || 'Unknown Property';
             }
+            const directProperty = (payment as any).propertyId;
+            if (directProperty?.name) return directProperty.name;
             return 'Unknown Property';
           })(),
           amount: payment.baseAmount,
@@ -677,6 +681,11 @@ export class PaymentService implements ICronProvider {
           },
           property: propertyInfo,
           leaseInfo,
+          // An external owner's facility bill has no lease: their unit and how to pay instead
+          ownerUnitInfo:
+            !payment.lease && payment.unitId
+              ? await this.getOwnerUnitInfo(cuid, payment.unitId)
+              : null,
           vendorPayout,
         },
         message: 'Payment retrieved successfully',
@@ -685,6 +694,24 @@ export class PaymentService implements ICronProvider {
       this.log.error('Error getting payment', error);
       throw error;
     }
+  }
+
+  /** Unit, property and payment instructions for a bill sent to an external unit owner. */
+  private async getOwnerUnitInfo(cuid: string, unitId: Types.ObjectId) {
+    const unit = await this.propertyUnitDAO.findFirst(
+      { _id: unitId, cuid },
+      { select: '+unitOwner' }
+    );
+    if (!unit?.unitOwner?.user) return null;
+    const property = await this.propertyDAO.findFirst({ _id: unit.propertyId, cuid });
+    return {
+      puid: unit.puid,
+      unitNumber: unit.unitNumber,
+      propertyName: property?.name ?? null,
+      address: property?.address?.fullAddress ?? null,
+      acceptedPaymentMethod: unit.unitOwner.facility?.acceptedPaymentMethod ?? null,
+      paymentInstructions: unit.unitOwner.facility?.paymentInstructions ?? null,
+    };
   }
 
   async getPaymentStats(
@@ -1128,7 +1155,13 @@ export class PaymentService implements ICronProvider {
 
       const chargeToSettle = data.pytuid
         ? await this.getChargeToSettleOrThrow(cuid, data, tenantProfile._id, target.lease?._id)
-        : await this.findOpenChargeToSettle(cuid, data, tenantProfile._id, target.lease?._id);
+        : await this.findOpenChargeToSettle(
+            cuid,
+            data,
+            tenantProfile._id,
+            target.lease?._id,
+            target.unitObjectId
+          );
 
       let payment: IPaymentDocument;
       let manualEntryOutcome: ManualEntryOutcome;
@@ -1391,7 +1424,8 @@ export class PaymentService implements ICronProvider {
     cuid: string,
     data: IManualPaymentFormData,
     tenantProfileId: Types.ObjectId,
-    leaseObjectId?: Types.ObjectId
+    leaseObjectId?: Types.ObjectId,
+    unitObjectId?: Types.ObjectId
   ): Promise<IPaymentDocument | null> {
     const baseFilter: QueryFilter<IPaymentDocument> = {
       cuid,
@@ -1414,9 +1448,14 @@ export class PaymentService implements ICronProvider {
         isExactMatch = true;
         break;
       case PaymentRecordType.FACILITY_TOPUP:
-      case PaymentRecordType.LATE_FEE:
-        if (!leaseObjectId) return null;
-        scope = { lease: leaseObjectId, ...periodFilter };
+        if (leaseObjectId) {
+          scope = { lease: leaseObjectId, ...periodFilter };
+        } else if (unitObjectId) {
+          // An external owner's top-up has no lease: settle their open bill for the unit
+          scope = { lease: null, unitId: unitObjectId, tenant: tenantProfileId, ...periodFilter };
+        } else {
+          return null;
+        }
         isExactMatch = hasPeriod;
         break;
       case PaymentRecordType.MAINTENANCE:
@@ -1424,6 +1463,11 @@ export class PaymentService implements ICronProvider {
           ? { maintenanceRequestUid: data.mruid }
           : { tenant: tenantProfileId, ...(leaseObjectId ? { lease: leaseObjectId } : {}) };
         isExactMatch = !!data.mruid;
+        break;
+      case PaymentRecordType.LATE_FEE:
+        if (!leaseObjectId) return null;
+        scope = { lease: leaseObjectId, ...periodFilter };
+        isExactMatch = hasPeriod;
         break;
       case PaymentRecordType.RENT:
         if (!leaseObjectId) return null; // property-mode rent has no lease-bound charges

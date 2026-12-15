@@ -6,9 +6,14 @@ jest.mock('@shared/middlewares', () => ({
 }));
 jest.mock('@di/index', () => ({ container: {} }));
 
+import { FacilityService } from '@services/facility/facility.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
 import { PaymentRecordType, PaymentMethod } from '@interfaces/payments.interface';
-import { FacilityBillingFrequency, FacilityItemKind } from '@interfaces/facility.interface';
+import {
+  FacilityBillingFrequency,
+  FacilityAccountType,
+  FacilityItemKind,
+} from '@interfaces/facility.interface';
 
 const CUID = 'CLIENT_NG';
 const PERIOD_START = dayjs().startOf('day').subtract(10, 'day').toDate();
@@ -37,18 +42,42 @@ const effectiveItems = [
   { key: 'DIESEL000001', name: 'Diesel', kind: FacilityItemKind.VARIABLE, amountInCents: 300000 },
 ];
 
-const makeService = (opts: { available?: boolean; existingBill?: boolean } = {}) => {
+// An external owner's wallet: billed through the unit, with no lease
+const makeOwnerAccount = () => ({
+  accountType: FacilityAccountType.OWNER,
+  accountId: 'OWNERWALLET1',
+  cuid: CUID,
+  propertyId: new Types.ObjectId(),
+  unitId: new Types.ObjectId(),
+  unitNumber: '5',
+  billedUserId: new Types.ObjectId(),
+  overrides: [],
+  currency: 'NGN',
+  acceptedPaymentMethod: 'bank-transfer',
+  periodAnchorDate: new Date('2025-01-01'),
+});
+
+const makeService = (
+  opts: { available?: boolean; existingBill?: boolean; leases?: boolean; owners?: boolean } = {}
+) => {
   const lease = makeLease();
+  const ownerAccount = makeOwnerAccount();
   const property = makeProperty();
   const paymentDAO = {
     findFirst: jest.fn().mockResolvedValue(opts.existingBill ? { pytuid: 'PYT-OLD' } : null),
     insert: jest.fn().mockResolvedValue({ pytuid: 'PYT-NEW', currency: 'NGN' }),
   };
+  const realFacility = new FacilityService({} as any);
   const facilityService = {
     isAvailableForClient: jest.fn().mockResolvedValue(opts.available ?? true),
     getPeriodStart: jest.fn().mockReturnValue(PERIOD_START),
     getEffectiveItems: jest.fn().mockReturnValue(effectiveItems),
     chargeFixedItemsForPeriod: jest.fn().mockResolvedValue(1),
+    leaseToAccount: jest.fn((l: any) => realFacility.leaseToAccount(l)),
+    billTargetForAccount: jest.fn((a: any) => realFacility.billTargetForAccount(a)),
+    listEnrolledOwnerAccounts: jest
+      .fn()
+      .mockResolvedValue({ accounts: opts.owners ? [ownerAccount] : [], hasMore: false }),
   };
   const emitterService = { emit: jest.fn(), on: jest.fn() };
 
@@ -66,12 +95,21 @@ const makeService = (opts: { available?: boolean; existingBill?: boolean } = {})
     profileDAO: { findFirst: jest.fn().mockResolvedValue({ _id: new Types.ObjectId() }) } as any,
     paymentDAO: paymentDAO as any,
     clientDAO: {} as any,
-    leaseDAO: { list: jest.fn().mockResolvedValue({ items: [lease] }) } as any,
+    leaseDAO: {
+      list: jest.fn().mockResolvedValue({ items: (opts.leases ?? true) ? [lease] : [] }),
+    } as any,
     propertyDAO: { findFirst: jest.fn().mockResolvedValue(property) } as any,
     facilityService: facilityService as any,
   });
 
-  return { service: service as any, paymentDAO, facilityService, emitterService, lease };
+  return {
+    service: service as any,
+    paymentDAO,
+    facilityService,
+    emitterService,
+    lease,
+    ownerAccount,
+  };
 };
 
 describe('PaymentCronService — facility wallet billing', () => {
@@ -102,7 +140,43 @@ describe('PaymentCronService — facility wallet billing', () => {
     // Period started in the past, so the bill is due today rather than already overdue
     expect(dayjs(bill.dueDate).isSame(dayjs().startOf('day'), 'day')).toBe(true);
     expect(facilityService.chargeFixedItemsForPeriod).toHaveBeenCalledWith(
-      lease,
+      expect.objectContaining({ accountType: FacilityAccountType.LEASE, accountId: lease.luid }),
+      expect.anything(),
+      PERIOD_START
+    );
+    expect(bill.lease).toEqual(lease._id);
+  });
+
+  it('bills an external owner through their unit, with no lease', async () => {
+    const { service, paymentDAO, facilityService, ownerAccount } = makeService({
+      leases: false,
+      owners: true,
+    });
+
+    await service.processFacilityBilling();
+
+    expect(paymentDAO.insert).toHaveBeenCalledTimes(1);
+    const bill = paymentDAO.insert.mock.calls[0][0];
+    expect(bill).toMatchObject({
+      paymentType: PaymentRecordType.FACILITY_TOPUP,
+      baseAmount: 450000,
+      currency: 'NGN',
+      propertyId: ownerAccount.propertyId,
+      unitId: ownerAccount.unitId,
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+    });
+    expect(bill.lease).toBeUndefined();
+    // The duplicate check looks for this owner's lease-less bill on the unit, so a previous
+    // owner's bill for the same period never stops a new owner's first bill
+    expect(paymentDAO.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lease: null,
+        unitId: ownerAccount.unitId,
+        tenant: ownerAccount.billedUserId,
+      })
+    );
+    expect(facilityService.chargeFixedItemsForPeriod).toHaveBeenCalledWith(
+      ownerAccount,
       expect.anything(),
       PERIOD_START
     );

@@ -6,31 +6,32 @@ import { IFindOptions, IBaseDAO } from './baseDAO.interface';
 export interface IFacilityLedgerDAO extends IBaseDAO<IFacilityLedgerEntryDocument> {
   getCategoryTotals(
     cuid: string,
-    match: { leaseId?: string; propertyId?: string },
+    match: { accountId?: string; propertyId?: string },
     range: { from?: Date; to?: Date }
   ): Promise<IFacilityCategoryTotal[]>;
-  getLastMeterReadings(
+  listForAccount(
     cuid: string,
-    leaseIds: string[],
-    itemKey: string
-  ): Promise<Map<string, IFacilityLedgerEntryDocument>>;
-  listForLease(
-    cuid: string,
-    leaseId: string,
+    accountId: string,
     opts?: IFindOptions
   ): ListResultWithPagination<IFacilityLedgerEntryDocument[]>;
+  getLastMeterReadings(
+    cuid: string,
+    accountIds: string[],
+    itemKey: string
+  ): Promise<Map<string, IFacilityLedgerEntryDocument>>;
   getAverageMeterUsage(
     cuid: string,
-    leaseId: string,
+    accountId: string,
     itemKey: string,
     lastN?: number
   ): Promise<number>;
   insertEntriesOnce(
     entries: Partial<IFacilityLedgerEntry>[]
   ): Promise<IFacilityLedgerEntryDocument[]>;
-  getBalancesForLeases(cuid: string, leaseIds: string[]): Promise<Map<string, number>>;
+  getBalancesForAccounts(cuid: string, accountIds: string[]): Promise<Map<string, number>>;
+  getNonZeroBalances(cuid: string): Promise<{ accountId: string; balance: number }[]>;
   softDeleteBatch(cuid: string, propertyId: string, batchId: string): Promise<number>;
-  getBalance(cuid: string, leaseId: string): Promise<number>;
+  getBalance(cuid: string, accountId: string): Promise<number>;
 }
 
 export interface IFacilityCategoryTotal {

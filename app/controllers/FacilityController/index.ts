@@ -24,7 +24,7 @@ export class FacilityController {
 
   async scanMeterReading(req: AppRequest, res: Response): Promise<Response> {
     const { cuid, pid } = req.params;
-    const { luid, itemKey } = req.body;
+    const { accountId, itemKey } = req.body;
     const file = req.scannedFiles?.[0];
     if (!file) {
       throw new BadRequestError({ message: t('facility.errors.meterPhotoRequired') });
@@ -34,7 +34,7 @@ export class FacilityController {
     const buffer = await fs.promises.readFile(file.path);
     const [photo] = await this.mediaUploadService.uploadRequestFiles(req, {
       resourceName: 'facility',
-      resourceId: luid,
+      resourceId: accountId,
       fieldName: 'meterPhoto',
       actorId: req.context.currentuser!.sub,
     });
@@ -43,7 +43,7 @@ export class FacilityController {
       const data = await this.facilityService.scanMeterReading(
         cuid,
         pid,
-        { luid, itemKey },
+        { accountId, itemKey },
         { buffer, mimeType: file.mimeType },
         photo?.key ? { key: photo.key, url: photo.url } : null,
         req.context.currentuser!.sub
@@ -63,6 +63,15 @@ export class FacilityController {
   private requestingUser(req: AppRequest): IRequestingUser {
     const currentuser = req.context.currentuser!;
     return { sub: currentuser.sub, role: currentuser.client.role };
+  }
+
+  /** The PM's own on/off for the facility wallet (account settings). */
+  async updateClientSetting(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid } = req.params;
+    const data = await this.facilityService.updateClientSetting(cuid, req.body.enabled);
+    return res
+      .status(httpStatusCodes.OK)
+      .json({ success: true, data, message: t('facility.success.clientSettingUpdated') });
   }
 
   async updatePropertySettings(req: AppRequest, res: Response): Promise<Response> {
@@ -195,12 +204,82 @@ export class FacilityController {
     const { cuid, luid } = req.params;
     const data = await this.facilityService.adjustBalance(
       cuid,
-      luid,
+      { luid },
       req.body,
       req.context.currentuser!.sub
     );
     return res
       .status(httpStatusCodes.CREATED)
       .json({ success: true, data, message: t('facility.success.adjusted') });
+  }
+
+  // ── Owner wallets (external unit owners, keyed by their unit's puid) ──────
+
+  async getMyOwnedUnits(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid } = req.params;
+    const data = await this.facilityService.getMyOwnedUnits(cuid, this.requestingUser(req));
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async getOwnerAccount(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const { page, limit } = req.query as { page?: number; limit?: number };
+    const data = await this.facilityService.getOwnerAccount(cuid, puid, this.requestingUser(req), {
+      page,
+      limit,
+    });
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async getOwnerSummary(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const { from, to } = req.query as { from?: Date; to?: Date };
+    const data = await this.facilityService.getOwnerSummary(cuid, puid, this.requestingUser(req), {
+      from,
+      to,
+    });
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async adjustOwnerBalance(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const data = await this.facilityService.adjustBalance(
+      cuid,
+      { puid },
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res
+      .status(httpStatusCodes.CREATED)
+      .json({ success: true, data, message: t('facility.success.adjusted') });
+  }
+
+  async settleOwnerAccount(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const data = await this.facilityService.settleOwnerAccount(
+      cuid,
+      puid,
+      req.context.currentuser!.sub
+    );
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async getUnitOwner(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const data = await this.facilityService.getUnitOwner(cuid, puid, this.requestingUser(req));
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async updateOwnerBilling(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, puid } = req.params;
+    const data = await this.facilityService.updateOwnerBilling(
+      cuid,
+      puid,
+      req.body,
+      req.context.currentuser!.sub
+    );
+    return res
+      .status(httpStatusCodes.OK)
+      .json({ success: true, data, message: t('facility.success.ownerBillingUpdated') });
   }
 }

@@ -41,24 +41,34 @@ export enum FacilityBillingFrequency {
   ANNUAL = 'annual',
 }
 
+/** Who a wallet belongs to: a tenant through their lease, or an external unit owner. */
+export enum FacilityAccountType {
+  OWNER = 'owner',
+  LEASE = 'lease',
+}
+
 export interface IFacilityLedgerEntry {
   meterReading?: IFacilityMeterReading;
   sourcePaymentId?: Types.ObjectId;
   sourceExpenseId?: Types.ObjectId;
+  accountType: FacilityAccountType;
   category?: FacilityCategory;
   createdBy?: Types.ObjectId;
   propertyId: Types.ObjectId;
+  // Set for lease wallets only
+  leaseId?: Types.ObjectId;
   unitId?: Types.ObjectId;
-  leaseId: Types.ObjectId;
   type: FacilityEntryType;
   deletedAt?: Date | null;
-  // Profile of the primary tenant on the lease
+  // Profile of the person billed: the lease's primary tenant, or the unit owner
   tenant: Types.ObjectId;
   // Signed: positive adds to the balance, negative takes from it
   amountInCents: number;
   description: string;
   // Start of the billing period for automatic fixed-item charges (prevents double charging)
   periodStart?: Date;
+  // The wallet this row belongs to: the lease's luid, or the owner wallet's id (unitOwner.facility.accountId)
+  accountId: string;
   // Which property facility item this row is for (missing for top-ups/adjustments/refunds)
   itemKey?: string;
   // Groups entries created together (one charge batch / one meter-reading round) for edit/replace
@@ -67,6 +77,45 @@ export interface IFacilityLedgerEntry {
   reason?: string;
   fleuid: string;
   cuid: string;
+}
+
+/**
+ * One wallet, whoever holds it. Lease wallets and owner wallets are both turned into this
+ * shape so charging, meter readings and balances run through the same code.
+ */
+export interface IFacilityAccount {
+  overrides: { itemKey: string; amountInCents: number }[];
+  accountType: FacilityAccountType;
+  // How bills are paid (a lease's acceptedPaymentMethod values); shapes payment instructions
+  acceptedPaymentMethod?: string;
+  // User who gets the bills and alerts: the lease's tenant or the unit owner
+  billedUserId: Types.ObjectId;
+  propertyId: Types.ObjectId;
+  unitNumber: string | null;
+  leaseId?: Types.ObjectId;
+  settledAt?: Date | null;
+  unitId?: Types.ObjectId;
+  // Billing periods are counted from this date (lease start, or owner enrolment)
+  periodAnchorDate: Date;
+  accountId: string;
+  currency: string;
+  // Owner wallets only: the unit's public id, for staff links
+  puid?: string;
+  cuid: string;
+}
+
+/** An external owner's unit opts into the property's wallet, like a lease does. */
+export interface IUnitOwnerFacilitySettings {
+  overrides: { itemKey: string; amountInCents: number }[];
+  // Same values as a lease's acceptedPaymentMethod; decides the payment instructions shown
+  acceptedPaymentMethod?: string;
+  // e.g. bank details for transfers, shown on the owner's bills (like a lease's instructions)
+  paymentInstructions?: string;
+  // This owner's wallet id, new for every enrolment so a later owner starts with a fresh wallet
+  accountId?: string | null;
+  enrolledAt?: Date | null;
+  settledAt?: Date | null;
+  enabled: boolean;
 }
 
 export interface IFacilityMeterReading {

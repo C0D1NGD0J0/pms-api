@@ -204,4 +204,93 @@ router.post(
   asyncWrapper((req, res) => resolveController(req).settleOnMoveOut(req, res))
 );
 
+// ── Account setting (PM's own on/off; reachable while off so it can be switched back on) ──
+
+router.patch(
+  '/:cuid/client-setting',
+  basicLimiter(),
+  requirePermission(PermissionResource.CLIENT, PermissionAction.SETTINGS),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.cuidParams,
+    body: FacilityValidations.clientSetting,
+  }),
+  asyncWrapper((req, res) => resolveController(req).updateClientSetting(req, res))
+);
+
+// ── Owner wallets (external unit owners; staff + the unit's own owner) ─────
+
+router.get(
+  '/:cuid/owners/mine',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({ params: FacilityValidations.cuidParams }),
+  asyncWrapper((req, res) => resolveController(req).getMyOwnedUnits(req, res))
+);
+
+router.get(
+  '/:cuid/owners/:puid/account',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.ownerUnitParams,
+    query: FacilityValidations.accountQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getOwnerAccount(req, res))
+);
+
+router.get(
+  '/:cuid/owners/:puid/summary',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({
+    params: FacilityValidations.ownerUnitParams,
+    query: FacilityValidations.summaryQuery,
+  }),
+  asyncWrapper((req, res) => resolveController(req).getOwnerSummary(req, res))
+);
+
+router.post(
+  '/:cuid/owners/:puid/adjustments',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.ownerUnitParams,
+    body: FacilityValidations.adjustment,
+  }),
+  asyncWrapper((req, res) => resolveController(req).adjustOwnerBalance(req, res))
+);
+
+router.post(
+  '/:cuid/owners/:puid/settle',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
+  ...writeGuards,
+  validateRequest({ params: FacilityValidations.ownerUnitParams }),
+  asyncWrapper((req, res) => resolveController(req).settleOwnerAccount(req, res))
+);
+
+// The unit's owner and billing settings for the staff unit page (works before billing is on)
+router.get(
+  '/:cuid/units/:puid/owner',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({ params: FacilityValidations.ownerUnitParams }),
+  asyncWrapper((req, res) => resolveController(req).getUnitOwner(req, res))
+);
+
+router.patch(
+  '/:cuid/units/:puid/owner-billing',
+  basicLimiter(),
+  requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.ownerUnitParams,
+    body: FacilityValidations.ownerBilling,
+  }),
+  asyncWrapper((req, res) => resolveController(req).updateOwnerBilling(req, res))
+);
+
 export default router;

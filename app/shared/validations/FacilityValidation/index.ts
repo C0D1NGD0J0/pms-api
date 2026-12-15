@@ -45,6 +45,8 @@ export const FacilityValidations = {
   cuidParams: ValidateCuidSchema,
   propertyParams: ValidateCuidSchema.extend({ pid: shortUidString }),
   leaseParams: ValidateCuidSchema.extend({ luid: shortUidString }),
+  // An owner's wallet is reached through their unit
+  ownerUnitParams: ValidateCuidSchema.extend({ puid: shortUidString }),
   batchParams: ValidateCuidSchema.extend({ pid: shortUidString, batchId: shortUidString }),
 
   propertySettings: z.object({
@@ -63,7 +65,8 @@ export const FacilityValidations = {
     charges: z
       .array(
         z.object({
-          luid: shortUidString,
+          // Wallet id from the summary/sheet rows: a lease's luid or an owner wallet's id
+          accountId: shortUidString,
           amountInCents: z.number().int().min(1).max(MAX_AMOUNT_IN_CENTS),
         })
       )
@@ -76,10 +79,10 @@ export const FacilityValidations = {
     readings: z
       .array(
         z.object({
-          luid: shortUidString,
+          accountId: shortUidString,
           currentReading: z.number().finite().min(0).max(MAX_METER_READING),
           meterReset: z.boolean().optional(),
-          // From the scan endpoint; the service checks the photo belongs to this lease
+          // From the scan endpoint; the service checks the photo belongs to this wallet
           photoKey: z.string().trim().min(1).max(500).optional(),
           aiSuggestedReading: z
             .number()
@@ -97,7 +100,26 @@ export const FacilityValidations = {
   meterSheetQuery: z.object({ itemKey: shortUidString }),
 
   // Multipart form fields sent with the meter photo
-  meterScan: z.object({ luid: shortUidString, itemKey: shortUidString }),
+  meterScan: z.object({ accountId: shortUidString, itemKey: shortUidString }),
+
+  clientSetting: z.object({ enabled: z.boolean() }),
+
+  ownerBilling: z.object({
+    enabled: z.boolean(),
+    overrides: z
+      .array(
+        z.object({
+          itemKey: shortUidString,
+          amountInCents: z.number().int().min(0).max(MAX_AMOUNT_IN_CENTS),
+        })
+      )
+      .max(30)
+      .optional(),
+    acceptedPaymentMethod: z
+      .enum(['auto-debit', 'cash', 'e-transfer', 'check', 'bank-transfer'])
+      .optional(),
+    paymentInstructions: z.string().trim().max(1000).optional(),
+  }),
 
   adjustment: z.object({
     amountInCents: z

@@ -467,6 +467,7 @@ export class ClientService {
           inspections: client.settings.tenantFeatures?.inspections ?? true,
           guestPass: client.settings.tenantFeatures?.guestPass ?? false,
         },
+        facilityWallet: { enabled: client.settings.facilityWallet?.enabled ?? true },
       },
       clientStats: {
         totalProperties: propertiesResult,
@@ -1396,9 +1397,13 @@ export class ClientService {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
     }
 
-    // Bust cached sessions for all tenants so the updated tenantFeatures take effect immediately
-    const tenants = await this.userDAO.getUsersByClientIdAndRole(cuid, 'tenant' as any);
-    const tenantUsers = tenants?.items ?? [];
+    // Bust cached sessions for every portal user (tenants and unit owners) so the updated
+    // tenantFeatures take effect immediately
+    const [tenants, owners] = await Promise.all([
+      this.userDAO.getUsersByClientIdAndRole(cuid, ROLES.TENANT),
+      this.userDAO.getUsersByClientIdAndRole(cuid, ROLES.OWNER),
+    ]);
+    const tenantUsers = [...(tenants?.items ?? []), ...(owners?.items ?? [])];
     await Promise.allSettled(
       tenantUsers.map(async (tenant: any) => {
         const userId = tenant._id.toString();

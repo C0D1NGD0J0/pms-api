@@ -236,6 +236,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                   isVerified: 1,
                   vendorPayoutMode: '$settings.vendorPayoutMode',
                   tenantFeatures: '$settings.tenantFeatures',
+                  facilityWalletEnabled: '$settings.facilityWallet.enabled',
                   suspension: 1,
                   subscription: 1,
                 },
@@ -407,6 +408,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                   requiresOnboarding: { $ifNull: ['$$ac.requiresOnboarding', false] },
                   isFormerTenant: { $ifNull: ['$$ac.isFormerTenant', false] },
                   tenantFeatures: { $ifNull: ['$$acd.tenantFeatures', '$$REMOVE'] },
+                  facilityWalletEnabled: { $ifNull: ['$$acd.facilityWalletEnabled', true] },
                   suspension: { $ifNull: ['$$acd.suspension', '$$REMOVE'] },
                   // vendor-only fields
                   vendorPayoutMode: {

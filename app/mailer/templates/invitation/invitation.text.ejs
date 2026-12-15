@@ -3,7 +3,7 @@ You've Been Invited to PropertyDesk
 
 Hi <%= inviteeName %>,
 
-<%= inviterName %> has invited you to join <%= companyName %> on PropertyDesk as a <%= role %>.
+<% if (role === ROLES.OWNER) { %><%= inviterName %> at <%= companyName %> manages the building where you own a unit, and has invited you to your owner account on PropertyDesk.<% } else { %><%= inviterName %> has invited you to join <%= companyName %> on PropertyDesk as a <%= role %>.<% } %>
 
 <% if (customMessage) { %>
 Message from <%= inviterName %>:

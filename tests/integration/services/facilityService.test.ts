@@ -19,12 +19,6 @@ import {
   PaymentMethod,
 } from '@interfaces/payments.interface';
 import {
-  FacilityBillingFrequency,
-  FacilityEntryType,
-  FacilityCategory,
-  FacilityItemKind,
-} from '@interfaces/facility.interface';
-import {
   FacilityLedgerEntry,
   PropertyUnit,
   Subscription,
@@ -32,9 +26,17 @@ import {
   Expense,
   Payment,
   Profile,
+  Client,
   Lease,
   User,
 } from '@models/index';
+import {
+  FacilityBillingFrequency,
+  FacilityAccountType,
+  FacilityEntryType,
+  FacilityCategory,
+  FacilityItemKind,
+} from '@interfaces/facility.interface';
 import {
   FacilityLedgerDAO,
   PropertyUnitDAO,
@@ -43,16 +45,19 @@ import {
   ExpenseDAO,
   ProfileDAO,
   PaymentDAO,
+  ClientDAO,
   LeaseDAO,
   UserDAO,
 } from '@dao/index';
 
 import {
+  createTestPropertyUnit,
   createTestTenantUser,
   createTestProperty,
   clearTestDatabase,
   createTestProfile,
   createTestLease,
+  createTestUser,
 } from '../../helpers';
 
 const CUID = 'FAC_INT_CUID';
@@ -229,12 +234,11 @@ describe('FacilityService (integration)', () => {
     });
 
   const liveEntries = (lease: ILeaseDocument) =>
-    FacilityLedgerEntry.find({ leaseId: lease._id, deletedAt: null }).lean();
+    FacilityLedgerEntry.find({ accountId: lease.luid, deletedAt: null }).lean();
 
-  const balanceOf = (lease: ILeaseDocument) =>
-    facilityLedgerDAO.getBalance(CUID, lease._id.toString());
+  const balanceOf = (lease: ILeaseDocument) => facilityLedgerDAO.getBalance(CUID, lease.luid);
 
-  const chargeDiesel = (charges: { luid: string; amountInCents: number }[]) =>
+  const chargeDiesel = (charges: { accountId: string; amountInCents: number }[]) =>
     service.chargeUnits(
       CUID,
       property.pid,
@@ -271,6 +275,7 @@ describe('FacilityService (integration)', () => {
       emitterService,
       subscriptionDAO,
       propertyDAO,
+      propertyUnitDAO,
       profileDAO,
       paymentDAO,
       expenseDAO,
@@ -306,13 +311,13 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       await Subscription.updateOne({ cuid: CUID }, { $set: { planName: 'growth' } });
 
-      await expect(chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }])).rejects.toThrow(
-        ForbiddenError
-      );
+      await expect(
+        chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 100 }])
+      ).rejects.toThrow(ForbiddenError);
       await expect(
         service.adjustBalance(
           CUID,
-          tenant.lease.luid,
+          { luid: tenant.lease.luid },
           { amountInCents: 100, reason: 'x' },
           MANAGER_ID
         )
@@ -337,7 +342,7 @@ describe('FacilityService (integration)', () => {
         service.recordMeterReadings(
           CUID,
           property.pid,
-          { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading: 10 }] },
+          { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 10 }] },
           MANAGER_ID
         )
       ).rejects.toThrow(ForbiddenError);
@@ -508,12 +513,16 @@ describe('FacilityService (integration)', () => {
     it('should write one negative charge per fixed item for the period', async () => {
       const tenant = await createTenantWithLease(property);
       const periodStart = service.getPeriodStart(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         FacilityBillingFrequency.QUARTERLY,
         new Date('2026-05-01T12:00:00')
       )!;
 
-      const created = await service.chargeFixedItemsForPeriod(tenant.lease, property, periodStart);
+      const created = await service.chargeFixedItemsForPeriod(
+        service.leaseToAccount(tenant.lease),
+        property,
+        periodStart
+      );
 
       expect(created).toBe(2);
       const entries = await liveEntries(tenant.lease);
@@ -533,9 +542,13 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       const periodStart = new Date('2026-04-15T00:00:00');
 
-      await service.chargeFixedItemsForPeriod(tenant.lease, property, periodStart);
+      await service.chargeFixedItemsForPeriod(
+        service.leaseToAccount(tenant.lease),
+        property,
+        periodStart
+      );
       const secondRun = await service.chargeFixedItemsForPeriod(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         property,
         periodStart
       );
@@ -548,12 +561,12 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
 
       await service.chargeFixedItemsForPeriod(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         property,
         new Date('2026-01-15T00:00:00')
       );
       const nextPeriod = await service.chargeFixedItemsForPeriod(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         property,
         new Date('2026-04-15T00:00:00')
       );
@@ -571,7 +584,7 @@ describe('FacilityService (integration)', () => {
       });
 
       const created = await service.chargeFixedItemsForPeriod(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         property,
         new Date('2026-01-15T00:00:00')
       );
@@ -590,14 +603,14 @@ describe('FacilityService (integration)', () => {
       const tenantB = await createTenantWithLease(property);
 
       const result = await chargeDiesel([
-        { luid: tenantA.lease.luid, amountInCents: 25000 },
-        { luid: tenantB.lease.luid, amountInCents: 15000 },
+        { accountId: tenantA.lease.luid, amountInCents: 25000 },
+        { accountId: tenantB.lease.luid, amountInCents: 15000 },
       ]);
 
       expect(result.count).toBe(2);
       const rows = await FacilityLedgerEntry.find({ batchId: result.batchId }).lean();
       expect(rows).toHaveLength(2);
-      const byLease = new Map(rows.map((row) => [row.leaseId.toString(), row]));
+      const byLease = new Map(rows.map((row) => [row.leaseId!.toString(), row]));
       expect(byLease.get(tenantA.lease._id.toString())).toMatchObject({
         type: FacilityEntryType.CHARGE,
         category: FacilityCategory.DIESEL,
@@ -617,10 +630,10 @@ describe('FacilityService (integration)', () => {
 
       await expect(
         chargeDiesel([
-          { luid: tenantA.lease.luid, amountInCents: 1000 },
-          { luid: outsider.lease.luid, amountInCents: 1000 },
+          { accountId: tenantA.lease.luid, amountInCents: 1000 },
+          { accountId: outsider.lease.luid, amountInCents: 1000 },
         ])
-      ).rejects.toThrow(BadRequestError);
+      ).rejects.toThrow(/service charge wallet/);
       expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
     });
 
@@ -628,7 +641,7 @@ describe('FacilityService (integration)', () => {
       const notEnrolled = await createTenantWithLease(property, { enabled: false });
 
       await expect(
-        chargeDiesel([{ luid: notEnrolled.lease.luid, amountInCents: 1000 }])
+        chargeDiesel([{ accountId: notEnrolled.lease.luid, amountInCents: 1000 }])
       ).rejects.toThrow(BadRequestError);
       expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
     });
@@ -636,9 +649,9 @@ describe('FacilityService (integration)', () => {
     it('should reject a lease that is no longer active', async () => {
       const ended = await createTenantWithLease(property, { status: LeaseStatus.TERMINATED });
 
-      await expect(chargeDiesel([{ luid: ended.lease.luid, amountInCents: 1000 }])).rejects.toThrow(
-        BadRequestError
-      );
+      await expect(
+        chargeDiesel([{ accountId: ended.lease.luid, amountInCents: 1000 }])
+      ).rejects.toThrow(BadRequestError);
     });
 
     it('should reject an unknown item key and an empty charge list', async () => {
@@ -651,7 +664,7 @@ describe('FacilityService (integration)', () => {
           {
             itemKey: 'nope',
             description: 'x',
-            charges: [{ luid: tenant.lease.luid, amountInCents: 1 }],
+            charges: [{ accountId: tenant.lease.luid, amountInCents: 1 }],
           },
           MANAGER_ID
         )
@@ -666,8 +679,8 @@ describe('FacilityService (integration)', () => {
       const tenantA = await createTenantWithLease(property);
       const tenantB = await createTenantWithLease(property);
       const { batchId } = await chargeDiesel([
-        { luid: tenantA.lease.luid, amountInCents: 25000 },
-        { luid: tenantB.lease.luid, amountInCents: 15000 },
+        { accountId: tenantA.lease.luid, amountInCents: 25000 },
+        { accountId: tenantB.lease.luid, amountInCents: 15000 },
       ]);
 
       const result = await service.replaceChargeBatch(
@@ -677,7 +690,7 @@ describe('FacilityService (integration)', () => {
         {
           itemKey: ITEM.diesel,
           description: 'Diesel purchase (corrected)',
-          charges: [{ luid: tenantA.lease.luid, amountInCents: 30000 }],
+          charges: [{ accountId: tenantA.lease.luid, amountInCents: 30000 }],
         },
         MANAGER_ID
       );
@@ -699,8 +712,8 @@ describe('FacilityService (integration)', () => {
       await fundWallet(tenantA, 50000);
       await fundWallet(tenantB, 20000);
       const { batchId } = await chargeDiesel([
-        { luid: tenantA.lease.luid, amountInCents: 25000 },
-        { luid: tenantB.lease.luid, amountInCents: 15000 },
+        { accountId: tenantA.lease.luid, amountInCents: 25000 },
+        { accountId: tenantB.lease.luid, amountInCents: 15000 },
       ]);
       expect(await balanceOf(tenantA.lease)).toBe(25000);
 
@@ -715,7 +728,9 @@ describe('FacilityService (integration)', () => {
 
     it('should return NotFoundError for an unknown or already-deleted batch', async () => {
       const tenant = await createTenantWithLease(property);
-      const { batchId } = await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }]);
+      const { batchId } = await chargeDiesel([
+        { accountId: tenant.lease.luid, amountInCents: 100 },
+      ]);
       await service.deleteChargeBatch(CUID, property.pid, batchId, MANAGER_ID);
 
       await expect(
@@ -729,7 +744,9 @@ describe('FacilityService (integration)', () => {
     it('should not delete a batch through a different property', async () => {
       const tenant = await createTenantWithLease(property);
       const otherProperty = await createFacilityProperty();
-      const { batchId } = await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }]);
+      const { batchId } = await chargeDiesel([
+        { accountId: tenant.lease.luid, amountInCents: 100 },
+      ]);
 
       await expect(
         service.deleteChargeBatch(CUID, otherProperty.pid, batchId, MANAGER_ID)
@@ -740,7 +757,9 @@ describe('FacilityService (integration)', () => {
     it('should keep the original batch when the replacement input is invalid', async () => {
       const tenant = await createTenantWithLease(property);
       const notEnrolled = await createTenantWithLease(property, { enabled: false });
-      const { batchId } = await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 25000 }]);
+      const { batchId } = await chargeDiesel([
+        { accountId: tenant.lease.luid, amountInCents: 25000 },
+      ]);
 
       await expect(
         service.replaceChargeBatch(
@@ -750,7 +769,7 @@ describe('FacilityService (integration)', () => {
           {
             itemKey: ITEM.diesel,
             description: 'bad edit',
-            charges: [{ luid: notEnrolled.lease.luid, amountInCents: 1 }],
+            charges: [{ accountId: notEnrolled.lease.luid, amountInCents: 1 }],
           },
           MANAGER_ID
         )
@@ -765,7 +784,7 @@ describe('FacilityService (integration)', () => {
       const { batchId } = await service.recordMeterReadings(
         CUID,
         property.pid,
-        { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading: 10 }] },
+        { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 10 }] },
         MANAGER_ID
       );
 
@@ -777,7 +796,7 @@ describe('FacilityService (integration)', () => {
           {
             itemKey: ITEM.water,
             description: 'overwrite meter round',
-            charges: [{ luid: tenant.lease.luid, amountInCents: 1 }],
+            charges: [{ accountId: tenant.lease.luid, amountInCents: 1 }],
           },
           MANAGER_ID
         )
@@ -796,7 +815,7 @@ describe('FacilityService (integration)', () => {
           itemKey: ITEM.diesel,
           description: 'Diesel from expense',
           expenseId: expense._id.toString(),
-          charges: [{ luid: tenant.lease.luid, amountInCents: 40000 }],
+          charges: [{ accountId: tenant.lease.luid, amountInCents: 40000 }],
         },
         MANAGER_ID
       );
@@ -818,7 +837,7 @@ describe('FacilityService (integration)', () => {
             itemKey: ITEM.diesel,
             description: 'Diesel from expense',
             expenseId,
-            charges: [{ luid: tenant.lease.luid, amountInCents: 40000 }],
+            charges: [{ accountId: tenant.lease.luid, amountInCents: 40000 }],
           },
           MANAGER_ID
         );
@@ -835,11 +854,13 @@ describe('FacilityService (integration)', () => {
     it('should forbid every write when the acting user is the lease tenant', async () => {
       const tenant = await createTenantWithLease(property);
       const selfId = tenant.userId.toString();
-      const { batchId } = await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 5000 }]);
+      const { batchId } = await chargeDiesel([
+        { accountId: tenant.lease.luid, amountInCents: 5000 },
+      ]);
       const dieselInput = {
         itemKey: ITEM.diesel,
         description: 'self',
-        charges: [{ luid: tenant.lease.luid, amountInCents: 1 }],
+        charges: [{ accountId: tenant.lease.luid, amountInCents: 1 }],
       };
 
       await expect(service.chargeUnits(CUID, property.pid, dieselInput, selfId)).rejects.toThrow(
@@ -855,14 +876,14 @@ describe('FacilityService (integration)', () => {
         service.recordMeterReadings(
           CUID,
           property.pid,
-          { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading: 1 }] },
+          { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 1 }] },
           selfId
         )
       ).rejects.toThrow(ForbiddenError);
       await expect(
         service.adjustBalance(
           CUID,
-          tenant.lease.luid,
+          { luid: tenant.lease.luid },
           { amountInCents: 5000, reason: 'waive my own diesel' },
           selfId
         )
@@ -882,8 +903,8 @@ describe('FacilityService (integration)', () => {
       const tenantA = await createTenantWithLease(property);
       const tenantB = await createTenantWithLease(property);
       const { batchId } = await chargeDiesel([
-        { luid: tenantA.lease.luid, amountInCents: 1000 },
-        { luid: tenantB.lease.luid, amountInCents: 1000 },
+        { accountId: tenantA.lease.luid, amountInCents: 1000 },
+        { accountId: tenantB.lease.luid, amountInCents: 1000 },
       ]);
 
       await expect(
@@ -915,6 +936,7 @@ describe('FacilityService (integration)', () => {
         emitterService,
         subscriptionDAO,
         propertyDAO,
+        propertyUnitDAO,
         profileDAO,
         paymentDAO,
         expenseDAO,
@@ -938,7 +960,7 @@ describe('FacilityService (integration)', () => {
       await service.recordMeterReadings(
         CUID,
         property.pid,
-        { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading: 100 }] },
+        { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 100 }] },
         MANAGER_ID
       );
       const before = await FacilityLedgerEntry.countDocuments();
@@ -947,7 +969,7 @@ describe('FacilityService (integration)', () => {
       const result = await scanService().scanMeterReading(
         CUID,
         property.pid,
-        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        { accountId: tenant.lease.luid, itemKey: ITEM.water },
         image,
         photoFor(tenant.lease.luid),
         MANAGER_ID
@@ -974,7 +996,7 @@ describe('FacilityService (integration)', () => {
         await service.recordMeterReadings(
           CUID,
           property.pid,
-          { itemKey: ITEM.water, readings: [{ luid: tenant.lease.luid, currentReading }] },
+          { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading }] },
           MANAGER_ID
         );
       }
@@ -982,7 +1004,7 @@ describe('FacilityService (integration)', () => {
         scanService().scanMeterReading(
           CUID,
           property.pid,
-          { luid: tenant.lease.luid, itemKey: ITEM.water },
+          { accountId: tenant.lease.luid, itemKey: ITEM.water },
           image,
           null,
           MANAGER_ID
@@ -1003,7 +1025,7 @@ describe('FacilityService (integration)', () => {
       const result = await scanService().scanMeterReading(
         CUID,
         property.pid,
-        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        { accountId: tenant.lease.luid, itemKey: ITEM.water },
         image,
         photoFor(tenant.lease.luid),
         MANAGER_ID
@@ -1020,7 +1042,7 @@ describe('FacilityService (integration)', () => {
       const result = await scanService().scanMeterReading(
         CUID,
         property.pid,
-        { luid: tenant.lease.luid, itemKey: ITEM.water },
+        { accountId: tenant.lease.luid, itemKey: ITEM.water },
         image,
         null,
         MANAGER_ID
@@ -1038,7 +1060,7 @@ describe('FacilityService (integration)', () => {
         scanService().scanMeterReading(
           CUID,
           property.pid,
-          { luid, itemKey },
+          { accountId: luid, itemKey },
           image,
           null,
           MANAGER_ID
@@ -1059,7 +1081,7 @@ describe('FacilityService (integration)', () => {
           itemKey: ITEM.water,
           readings: [
             {
-              luid: tenant.lease.luid,
+              accountId: tenant.lease.luid,
               currentReading: 113,
               aiSuggestedReading: 118,
               photoKey: photoFor(tenant.lease.luid).key,
@@ -1094,7 +1116,7 @@ describe('FacilityService (integration)', () => {
           property.pid,
           {
             itemKey: ITEM.water,
-            readings: [{ luid: tenant.lease.luid, currentReading, meterReset }],
+            readings: [{ accountId: tenant.lease.luid, currentReading, meterReset }],
           },
           MANAGER_ID
         );
@@ -1102,7 +1124,7 @@ describe('FacilityService (integration)', () => {
       await read(110); // 10
       await read(130); // 20
       await read(5, true); // reset — excluded
-      const leaseId = tenant.lease._id.toString();
+      const leaseId = tenant.lease.luid;
 
       await expect(facilityLedgerDAO.getAverageMeterUsage(CUID, leaseId, ITEM.water)).resolves.toBe(
         (100 + 10 + 20) / 3
@@ -1127,7 +1149,7 @@ describe('FacilityService (integration)', () => {
             itemKey: ITEM.water,
             readings: [
               {
-                luid: tenant.lease.luid,
+                accountId: tenant.lease.luid,
                 currentReading: 50,
                 photoKey: photoFor(neighbour.lease.luid).key,
               },
@@ -1142,7 +1164,7 @@ describe('FacilityService (integration)', () => {
 
   describe('recordMeterReadings', () => {
     const readWater = (
-      readings: { luid: string; currentReading: number; meterReset?: boolean }[]
+      readings: { accountId: string; currentReading: number; meterReset?: boolean }[]
     ) =>
       service.recordMeterReadings(
         CUID,
@@ -1154,7 +1176,7 @@ describe('FacilityService (integration)', () => {
     it('should charge the first reading from zero and pre-fill the next sheet with it', async () => {
       const tenant = await createTenantWithLease(property);
 
-      const { batchId } = await readWater([{ luid: tenant.lease.luid, currentReading: 110 }]);
+      const { batchId } = await readWater([{ accountId: tenant.lease.luid, currentReading: 110 }]);
 
       const [entry] = await FacilityLedgerEntry.find({ batchId }).lean();
       expect(entry.meterReading).toMatchObject({
@@ -1184,9 +1206,11 @@ describe('FacilityService (integration)', () => {
 
     it('should charge round(usage × rate) from the previous reading', async () => {
       const tenant = await createTenantWithLease(property);
-      await readWater([{ luid: tenant.lease.luid, currentReading: 110 }]);
+      await readWater([{ accountId: tenant.lease.luid, currentReading: 110 }]);
 
-      const { batchId } = await readWater([{ luid: tenant.lease.luid, currentReading: 112.5 }]);
+      const { batchId } = await readWater([
+        { accountId: tenant.lease.luid, currentReading: 112.5 },
+      ]);
 
       const [entry] = await FacilityLedgerEntry.find({ batchId }).lean();
       expect(entry.meterReading).toMatchObject({ previousReading: 110, usage: 2.5 });
@@ -1196,20 +1220,20 @@ describe('FacilityService (integration)', () => {
 
     it('should reject a reading lower than the last one and write nothing', async () => {
       const tenant = await createTenantWithLease(property);
-      await readWater([{ luid: tenant.lease.luid, currentReading: 110 }]);
+      await readWater([{ accountId: tenant.lease.luid, currentReading: 110 }]);
 
-      await expect(readWater([{ luid: tenant.lease.luid, currentReading: 90 }])).rejects.toThrow(
-        BadRequestError
-      );
+      await expect(
+        readWater([{ accountId: tenant.lease.luid, currentReading: 90 }])
+      ).rejects.toThrow(BadRequestError);
       expect(await liveEntries(tenant.lease)).toHaveLength(1);
     });
 
     it('should accept a lower reading when the meter was reset and count usage from zero', async () => {
       const tenant = await createTenantWithLease(property);
-      await readWater([{ luid: tenant.lease.luid, currentReading: 110 }]);
+      await readWater([{ accountId: tenant.lease.luid, currentReading: 110 }]);
 
       const { batchId } = await readWater([
-        { luid: tenant.lease.luid, currentReading: 5, meterReset: true },
+        { accountId: tenant.lease.luid, currentReading: 5, meterReset: true },
       ]);
 
       const [entry] = await FacilityLedgerEntry.find({ batchId }).lean();
@@ -1240,7 +1264,7 @@ describe('FacilityService (integration)', () => {
         service.recordMeterReadings(
           CUID,
           property.pid,
-          { itemKey: ITEM.diesel, readings: [{ luid: tenant.lease.luid, currentReading: 5 }] },
+          { itemKey: ITEM.diesel, readings: [{ accountId: tenant.lease.luid, currentReading: 5 }] },
           MANAGER_ID
         )
       ).rejects.toThrow(BadRequestError);
@@ -1256,7 +1280,7 @@ describe('FacilityService (integration)', () => {
 
       const result = await service.adjustBalance(
         CUID,
-        tenant.lease.luid,
+        { luid: tenant.lease.luid },
         { amountInCents: -2500, reason: 'Duplicate diesel charge reversed' },
         MANAGER_ID
       );
@@ -1271,7 +1295,7 @@ describe('FacilityService (integration)', () => {
       await expect(
         service.adjustBalance(
           CUID,
-          tenant.lease.luid,
+          { luid: tenant.lease.luid },
           { amountInCents: 5000, reason: '   ' },
           MANAGER_ID
         )
@@ -1285,13 +1309,13 @@ describe('FacilityService (integration)', () => {
 
       const credit = await service.adjustBalance(
         CUID,
-        tenant.lease.luid,
+        { luid: tenant.lease.luid },
         { amountInCents: 5000, reason: '  goodwill credit  ' },
         MANAGER_ID
       );
       const debit = await service.adjustBalance(
         CUID,
-        tenant.lease.luid,
+        { luid: tenant.lease.luid },
         { amountInCents: -18000, reason: 'missed diesel charge' },
         MANAGER_ID
       );
@@ -1313,7 +1337,7 @@ describe('FacilityService (integration)', () => {
       await expect(
         service.adjustBalance(
           CUID,
-          tenant.lease.luid,
+          { luid: tenant.lease.luid },
           { amountInCents: 100, reason: 'x' },
           MANAGER_ID
         )
@@ -1328,7 +1352,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       await fundWallet(tenant, 50000);
       const charge = (amountInCents: number) =>
-        chargeDiesel([{ luid: tenant.lease.luid, amountInCents }]);
+        chargeDiesel([{ accountId: tenant.lease.luid, amountInCents }]);
 
       await charge(30000); // 20000 left — still above the 15000 threshold
       expect(alertsSentTo(tenant.userId)).toEqual([]);
@@ -1350,7 +1374,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       await fundWallet(tenant, 50000);
 
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 60000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 60000 }]);
 
       expect(alertsSentTo(tenant.userId)).toEqual(['owing']);
       const [, , payload] = notificationService.createNotification.mock.calls.find(
@@ -1403,6 +1427,7 @@ describe('FacilityService (integration)', () => {
         emitterService,
         subscriptionDAO,
         propertyDAO,
+        propertyUnitDAO,
         profileDAO,
         paymentDAO,
         expenseDAO,
@@ -1412,7 +1437,7 @@ describe('FacilityService (integration)', () => {
       } as any);
       const tenant = await createTenantWithLease(property);
 
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 100 }]);
 
       const alerted = notificationService.createNotification.mock.calls.map(
         (call: any[]) => call[2].recipient
@@ -1431,7 +1456,7 @@ describe('FacilityService (integration)', () => {
     it('should also alert the property manager', async () => {
       const tenant = await createTenantWithLease(property);
 
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 100 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 100 }]);
 
       const recipients = notificationService.createNotification.mock.calls.map(
         (call: any[]) => call[2].recipient
@@ -1446,7 +1471,7 @@ describe('FacilityService (integration)', () => {
       await fundWallet(tenant, 40000);
 
       await service.chargeFixedItemsForPeriod(
-        tenant.lease,
+        service.leaseToAccount(tenant.lease),
         property,
         new Date('2026-01-15T00:00:00')
       );
@@ -1484,7 +1509,7 @@ describe('FacilityService (integration)', () => {
     it('should return the tenant’s own balance, status and entries', async () => {
       const tenant = await createTenantWithLease(property);
       await fundWallet(tenant, 20000);
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 8000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 8000 }]);
 
       const account = await service.getLeaseAccount(CUID, tenant.lease.luid, {
         role: ROLES.TENANT,
@@ -1554,8 +1579,8 @@ describe('FacilityService (integration)', () => {
       await fundWallet(healthy, 60000);
       await fundWallet(low, 20000);
       await chargeDiesel([
-        { luid: healthy.lease.luid, amountInCents: 10000 },
-        { luid: low.lease.luid, amountInCents: 10000 },
+        { accountId: healthy.lease.luid, amountInCents: 10000 },
+        { accountId: low.lease.luid, amountInCents: 10000 },
       ]);
       await service.chargeUnits(
         CUID,
@@ -1563,7 +1588,7 @@ describe('FacilityService (integration)', () => {
         {
           itemKey: ITEM.diesel,
           description: 'Diesel',
-          charges: [{ luid: owing.lease.luid, amountInCents: 5000 }],
+          charges: [{ accountId: owing.lease.luid, amountInCents: 5000 }],
         },
         MANAGER_ID
       );
@@ -1606,9 +1631,9 @@ describe('FacilityService (integration)', () => {
       await fundWallet(healthy, 60000);
       await fundWallet(low, 20000);
       await chargeDiesel([
-        { luid: healthy.lease.luid, amountInCents: 10000 },
-        { luid: owing.lease.luid, amountInCents: 5000 },
-        { luid: low.lease.luid, amountInCents: 10000 },
+        { accountId: healthy.lease.luid, amountInCents: 10000 },
+        { accountId: owing.lease.luid, amountInCents: 5000 },
+        { accountId: low.lease.luid, amountInCents: 10000 },
       ]);
       await service.chargeUnits(
         CUID,
@@ -1616,7 +1641,7 @@ describe('FacilityService (integration)', () => {
         {
           itemKey: ITEM.security,
           description: 'Extra guard',
-          charges: [{ luid: healthy.lease.luid, amountInCents: 3000 }],
+          charges: [{ accountId: healthy.lease.luid, amountInCents: 3000 }],
         },
         MANAGER_ID
       );
@@ -1638,7 +1663,7 @@ describe('FacilityService (integration)', () => {
         [FacilityCategory.SECURITY]: 3000,
       });
       const ownProfile = await Profile.findById(owing.profileId).lean();
-      expect(summary.units[0].tenantName).toBe(
+      expect(summary.units[0].billedName).toBe(
         `${ownProfile!.personalInfo.firstName} ${ownProfile!.personalInfo.lastName}`
       );
     });
@@ -1668,7 +1693,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       await service.adjustBalance(
         CUID,
-        tenant.lease.luid,
+        { luid: tenant.lease.luid },
         { amountInCents: -4000, reason: 'correction' },
         MANAGER_ID
       );
@@ -1710,7 +1735,7 @@ describe('FacilityService (integration)', () => {
     it('should record a refund for a positive balance and leave the wallet at zero', async () => {
       const tenant = await createTenantWithLease(property);
       await fundWallet(tenant, 30000);
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 12000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 12000 }]);
       await endLease(tenant);
 
       const result = await service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID);
@@ -1748,6 +1773,8 @@ describe('FacilityService (integration)', () => {
         cuid: CUID,
         propertyId: property._id,
         leaseId: tenant.lease._id,
+        accountType: FacilityAccountType.LEASE,
+        accountId: tenant.lease.luid,
         tenant: tenant.profileId,
         type: FacilityEntryType.REFUND,
         amountInCents: -100,
@@ -1775,7 +1802,7 @@ describe('FacilityService (integration)', () => {
 
     it('should leave exactly one open final top-up bill for a negative balance', async () => {
       const tenant = await createTenantWithLease(property);
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 7000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 7000 }]);
       await endLease(tenant);
 
       const first = await service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID);
@@ -1824,7 +1851,7 @@ describe('FacilityService (integration)', () => {
         currency: 'USD',
         dueDate: new Date(),
       });
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 7000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 7000 }]);
       await endLease(tenant);
 
       await service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID);
@@ -1857,7 +1884,7 @@ describe('FacilityService (integration)', () => {
         dueDate: new Date(),
         gatewayPaymentId: 'in_test_123',
       });
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 7000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 7000 }]);
       await endLease(tenant);
 
       await expect(service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID)).rejects.toThrow(
@@ -1870,7 +1897,7 @@ describe('FacilityService (integration)', () => {
 
     it('should bring the wallet back to zero once the final bill is paid', async () => {
       const tenant = await createTenantWithLease(property);
-      await chargeDiesel([{ luid: tenant.lease.luid, amountInCents: 7000 }]);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 7000 }]);
       await endLease(tenant);
       await service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID);
       const bill = (await Payment.findOne({
@@ -1975,7 +2002,7 @@ describe('FacilityService (integration)', () => {
 
       await service.adjustBalance(
         CUID,
-        tenant.lease.luid,
+        { luid: tenant.lease.luid },
         { amountInCents: 500, reason: 'Missed refund of a diesel overcharge' },
         MANAGER_ID
       );
@@ -1984,6 +2011,405 @@ describe('FacilityService (integration)', () => {
         action: 'refunded',
         amountInCents: 500,
       });
+    });
+  });
+
+  // ── PM's own on/off (account settings) ─────────────────────────────────────
+
+  describe('updateClientSetting', () => {
+    const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
+
+    beforeEach(async () => {
+      await Client.collection.insertOne({ cuid: CUID, displayName: 'Facility Co', settings: {} });
+      // The service reads the switch from the client; without clientDAO it treats it as on
+      (service as any).clientDAO = clientDAO;
+    });
+
+    it('should treat a client that never touched the switch as on', async () => {
+      await expect(service.isAvailableForClient(CUID)).resolves.toBe(true);
+    });
+
+    it('should switch the wallet off when every wallet is at zero, and back on', async () => {
+      await createTenantWithLease(property);
+
+      await expect(service.updateClientSetting(CUID, false)).resolves.toEqual({ enabled: false });
+      await expect(service.isAvailableForClient(CUID)).resolves.toBe(false);
+      await expect(
+        service.getPropertySummary(CUID, property.pid, STAFF_READER, {})
+      ).rejects.toThrow(ForbiddenError);
+
+      await expect(service.updateClientSetting(CUID, true)).resolves.toEqual({ enabled: true });
+      await expect(service.isAvailableForClient(CUID)).resolves.toBe(true);
+    });
+
+    it('should refuse to switch off while a wallet still holds or owes money', async () => {
+      const tenant = await createTenantWithLease(property);
+      await fundWallet(tenant, 5000);
+
+      await expect(service.updateClientSetting(CUID, false)).rejects.toThrow(BadRequestError);
+      await expect(service.isAvailableForClient(CUID)).resolves.toBe(true);
+    });
+
+    it('should refuse to switch on when the plan does not include the wallet', async () => {
+      await Subscription.updateOne({ cuid: CUID }, { $set: { planName: 'growth' } });
+
+      await expect(service.updateClientSetting(CUID, true)).rejects.toThrow(ForbiddenError);
+    });
+  });
+
+  // ── External unit owners (no lease) ────────────────────────────────────────
+
+  describe('owner wallets', () => {
+    interface OwnerFixture {
+      profileId: Types.ObjectId;
+      userId: Types.ObjectId;
+      unitId: Types.ObjectId;
+      puid: string;
+    }
+
+    /** A building unit owned by an outside person (role `owner`), billed for facilities. */
+    const createOwnerWithUnit = async (
+      options: { enrol?: boolean; overrides?: { itemKey: string; amountInCents: number }[] } = {}
+    ): Promise<OwnerFixture> => {
+      const user = await createTestUser(CUID, { roles: [ROLES.OWNER] });
+      const profile = await createTestProfile(user._id, CLIENT_ID);
+      const unit = await createTestPropertyUnit(CUID, property._id);
+      await PropertyUnit.updateOne(
+        { _id: unit._id },
+        { $set: { unitOwner: { name: 'Ada Okafor', user: user._id } } }
+      );
+      if (options.enrol ?? true) {
+        await service.updateOwnerBilling(
+          CUID,
+          unit.puid,
+          { enabled: true, overrides: options.overrides },
+          MANAGER_ID
+        );
+      }
+      return {
+        userId: user._id,
+        profileId: profile._id as Types.ObjectId,
+        puid: unit.puid,
+        unitId: unit._id as Types.ObjectId,
+      };
+    };
+
+    const ownerReader = (owner: OwnerFixture) => ({
+      role: ROLES.OWNER,
+      sub: owner.userId.toString(),
+    });
+
+    const walletIdOf = async (owner: OwnerFixture) => {
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner').lean();
+      return unit!.unitOwner!.facility!.accountId!;
+    };
+
+    const ownerTopUp = (owner: OwnerFixture, overrides: Record<string, any> = {}) =>
+      Payment.create({
+        cuid: CUID,
+        paymentType: PaymentRecordType.FACILITY_TOPUP,
+        paymentMethod: PaymentMethod.BANK_TRANSFER,
+        status: PaymentRecordStatus.PAID,
+        baseAmount: 60000,
+        currency: 'USD',
+        tenant: owner.profileId,
+        propertyId: property._id,
+        unitId: owner.unitId,
+        dueDate: new Date(),
+        paidAt: new Date(),
+        ...overrides,
+      });
+
+    it('should open a wallet when an owner is enrolled', async () => {
+      const owner = await createOwnerWithUnit();
+
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner').lean();
+      expect(unit!.unitOwner!.facility).toMatchObject({ enabled: true, settledAt: null });
+      expect(unit!.unitOwner!.facility!.accountId).toEqual(expect.any(String));
+      expect(unit!.unitOwner!.facility!.enrolledAt).toBeInstanceOf(Date);
+    });
+
+    it('should bill lease units and owner units in one charge round', async () => {
+      const tenant = await createTenantWithLease(property);
+      const owner = await createOwnerWithUnit();
+      const ownerWalletId = await walletIdOf(owner);
+
+      await chargeDiesel([
+        { accountId: tenant.lease.luid, amountInCents: 8000 },
+        { accountId: ownerWalletId, amountInCents: 6000 },
+      ]);
+
+      await expect(balanceOf(tenant.lease)).resolves.toBe(-8000);
+      await expect(facilityLedgerDAO.getBalance(CUID, ownerWalletId)).resolves.toBe(-6000);
+      const ownerRow = await FacilityLedgerEntry.findOne({ accountId: ownerWalletId }).lean();
+      expect(ownerRow).toMatchObject({
+        accountType: FacilityAccountType.OWNER,
+        tenant: owner.profileId,
+        unitId: owner.unitId,
+      });
+      expect(ownerRow!.leaseId).toBeUndefined();
+    });
+
+    it('should charge an owner the fixed items once per period', async () => {
+      const owner = await createOwnerWithUnit();
+      const unit = (await PropertyUnit.findById(owner.unitId).select('+unitOwner'))!;
+      const account = service.ownerUnitToAccount(unit);
+      const periodStart = service.getPeriodStart(
+        account,
+        FacilityBillingFrequency.QUARTERLY,
+        new Date()
+      )!;
+
+      await expect(service.chargeFixedItemsForPeriod(account, property, periodStart)).resolves.toBe(
+        2
+      );
+      await expect(service.chargeFixedItemsForPeriod(account, property, periodStart)).resolves.toBe(
+        0
+      );
+      await expect(facilityLedgerDAO.getBalance(CUID, account.accountId)).resolves.toBe(-50000);
+    });
+
+    it('should credit an owner top-up that has no lease, exactly once', async () => {
+      const owner = await createOwnerWithUnit();
+      const payment = await ownerTopUp(owner);
+
+      await service.creditTopUp(payment);
+      await service.creditTopUp(payment);
+
+      await expect(facilityLedgerDAO.getBalance(CUID, await walletIdOf(owner))).resolves.toBe(
+        60000
+      );
+    });
+
+    it('should not credit a top-up paid by someone who no longer owns the unit', async () => {
+      const owner = await createOwnerWithUnit();
+      const formerOwnerProfile = await createTestProfile(new Types.ObjectId(), CLIENT_ID);
+      const payment = await ownerTopUp(owner, { tenant: formerOwnerProfile._id });
+
+      await service.creditTopUp(payment);
+
+      await expect(facilityLedgerDAO.getBalance(CUID, await walletIdOf(owner))).resolves.toBe(0);
+    });
+
+    it('should let an owner read only their own wallet', async () => {
+      const owner = await createOwnerWithUnit();
+      const otherOwner = await createOwnerWithUnit();
+      const tenant = await createTenantWithLease(property);
+      await service.creditTopUp(await ownerTopUp(owner));
+
+      const account = await service.getOwnerAccount(CUID, owner.puid, ownerReader(owner));
+      expect(account).toMatchObject({
+        puid: owner.puid,
+        accountType: FacilityAccountType.OWNER,
+        balanceInCents: 60000,
+        enabled: true,
+      });
+
+      await expect(
+        service.getOwnerAccount(CUID, owner.puid, ownerReader(otherOwner))
+      ).rejects.toThrow(ForbiddenError);
+      await expect(
+        service.getOwnerAccount(CUID, owner.puid, {
+          role: ROLES.TENANT,
+          sub: tenant.userId.toString(),
+        })
+      ).rejects.toThrow(ForbiddenError);
+      await expect(service.getOwnerAccount(CUID, owner.puid, STAFF_READER)).resolves.toMatchObject({
+        balanceInCents: 60000,
+      });
+    });
+
+    it('should list an owner’s units with property details and wallet', async () => {
+      const owner = await createOwnerWithUnit();
+
+      const [unit] = await service.getMyOwnedUnits(CUID, ownerReader(owner));
+
+      expect(unit).toMatchObject({
+        puid: owner.puid,
+        bathrooms: expect.any(Number),
+        property: { pid: property.pid, name: property.name },
+        facility: { enabled: true, balanceInCents: 0 },
+      });
+      expect(unit.facility.items).toHaveLength(facilitySettings.items.length);
+      await expect(service.getMyOwnedUnits(CUID, STAFF_READER)).rejects.toThrow(ForbiddenError);
+    });
+
+    it('should show owner units in the property summary', async () => {
+      await createTenantWithLease(property);
+      const owner = await createOwnerWithUnit();
+
+      const summary = await service.getPropertySummary(CUID, property.pid, STAFF_READER, {});
+
+      expect(summary.units).toHaveLength(2);
+      expect(summary.units).toContainEqual(
+        expect.objectContaining({
+          accountId: await walletIdOf(owner),
+          accountType: FacilityAccountType.OWNER,
+          luid: null,
+          // The unit page and owner wallet routes are keyed by the unit's puid
+          puid: owner.puid,
+        })
+      );
+      expect(summary.units).toContainEqual(
+        expect.objectContaining({ accountType: FacilityAccountType.LEASE, puid: null })
+      );
+    });
+
+    describe('getUnitOwner (staff unit page)', () => {
+      it('should show staff the owner and their billing settings', async () => {
+        const owner = await createOwnerWithUnit();
+
+        const result = await service.getUnitOwner(CUID, owner.puid, STAFF_READER);
+
+        expect(result).toMatchObject({
+          puid: owner.puid,
+          owner: { name: 'Ada Okafor', linked: true },
+          facility: { enabled: true, accountId: await walletIdOf(owner), settledAt: null },
+        });
+      });
+
+      it('should work before billing is switched on', async () => {
+        const owner = await createOwnerWithUnit({ enrol: false });
+
+        const result = await service.getUnitOwner(CUID, owner.puid, STAFF_READER);
+
+        expect(result.owner).toMatchObject({ linked: true });
+        expect(result.facility).toMatchObject({ enabled: false, accountId: null });
+      });
+
+      it('should return no owner for a unit nobody owns', async () => {
+        const unit = await createTestPropertyUnit(CUID, property._id);
+
+        const result = await service.getUnitOwner(CUID, unit.puid, STAFF_READER);
+
+        expect(result.owner).toBeNull();
+      });
+
+      it('should refuse owners and tenants', async () => {
+        const owner = await createOwnerWithUnit();
+        const tenant = await createTenantWithLease(property);
+
+        await expect(service.getUnitOwner(CUID, owner.puid, ownerReader(owner))).rejects.toThrow(
+          ForbiddenError
+        );
+        await expect(
+          service.getUnitOwner(CUID, owner.puid, {
+            role: ROLES.TENANT,
+            sub: tenant.userId.toString(),
+          })
+        ).rejects.toThrow(ForbiddenError);
+      });
+    });
+
+    it('should refuse to bill the owner when the unit’s tenant already pays through a lease', async () => {
+      const owner = await createOwnerWithUnit({ enrol: false });
+      const tenant = await createTenantWithLease(property);
+      await Lease.collection.updateOne(
+        { _id: tenant.lease._id },
+        { $set: { 'property.unitId': owner.unitId } }
+      );
+
+      await expect(
+        service.updateOwnerBilling(CUID, owner.puid, { enabled: true }, MANAGER_ID)
+      ).rejects.toThrow(BadRequestError);
+    });
+
+    it('should settle only after billing is off, and start a later enrolment with a fresh wallet', async () => {
+      const owner = await createOwnerWithUnit();
+      const firstWalletId = await walletIdOf(owner);
+      await service.creditTopUp(await ownerTopUp(owner, { baseAmount: 9000 }));
+
+      await expect(service.settleOwnerAccount(CUID, owner.puid, MANAGER_ID)).rejects.toThrow(
+        BadRequestError
+      );
+
+      await service.updateOwnerBilling(CUID, owner.puid, { enabled: false }, MANAGER_ID);
+      await expect(service.settleOwnerAccount(CUID, owner.puid, MANAGER_ID)).resolves.toEqual({
+        action: 'refunded',
+        amountInCents: 9000,
+      });
+      await expect(facilityLedgerDAO.getBalance(CUID, firstWalletId)).resolves.toBe(0);
+
+      await service.updateOwnerBilling(CUID, owner.puid, { enabled: true }, MANAGER_ID);
+      const secondWalletId = await walletIdOf(owner);
+      expect(secondWalletId).not.toBe(firstWalletId);
+      await expect(facilityLedgerDAO.getBalance(CUID, secondWalletId)).resolves.toBe(0);
+    });
+
+    it('should say a wallet still needs settling when billing is switched off with money in it', async () => {
+      const owner = await createOwnerWithUnit();
+      await service.creditTopUp(await ownerTopUp(owner, { baseAmount: 5000 }));
+
+      const result = await service.updateOwnerBilling(
+        CUID,
+        owner.puid,
+        { enabled: false },
+        MANAGER_ID
+      );
+
+      expect(result).toMatchObject({ enabled: false, needsSettlement: true });
+    });
+
+    it('should not ask to settle an empty wallet with no open bills', async () => {
+      const owner = await createOwnerWithUnit();
+
+      const result = await service.updateOwnerBilling(
+        CUID,
+        owner.puid,
+        { enabled: false },
+        MANAGER_ID
+      );
+
+      expect(result.needsSettlement).toBe(false);
+    });
+
+    it('should leave out an enrolled owner whose wallet id is missing', async () => {
+      const owner = await createOwnerWithUnit();
+      await PropertyUnit.updateOne(
+        { _id: owner.unitId },
+        { $set: { 'unitOwner.facility.accountId': null } }
+      );
+
+      const { accounts } = await service.listEnrolledOwnerAccounts(1, 50);
+      const summary = await service.getPropertySummary(CUID, property.pid, STAFF_READER, {});
+
+      expect(accounts.some((account) => account.unitId?.equals(owner.unitId))).toBe(false);
+      expect(summary.units.filter((unit) => unit.accountType === 'owner')).toHaveLength(0);
+    });
+
+    it('should name the unit in the staff link for an owner wallet', async () => {
+      const owner = await createOwnerWithUnit();
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
+
+      const url = (service as any).staffWalletUrl(service.ownerUnitToAccount(unit!), property);
+
+      expect(url).toContain(`?tab=facility&puid=${owner.puid}`);
+    });
+
+    it('should refuse to build a wallet for a unit with no enrolled owner', async () => {
+      const owner = await createOwnerWithUnit({ enrol: false });
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
+
+      expect(() => service.ownerUnitToAccount(unit!)).toThrow(BadRequestError);
+    });
+
+    it('should bill an owner who owes on settlement with a final bill tied to their unit', async () => {
+      const owner = await createOwnerWithUnit();
+      await chargeDiesel([{ accountId: await walletIdOf(owner), amountInCents: 4000 }]);
+      await service.updateOwnerBilling(CUID, owner.puid, { enabled: false }, MANAGER_ID);
+
+      await expect(service.settleOwnerAccount(CUID, owner.puid, MANAGER_ID)).resolves.toEqual({
+        action: 'billed',
+        amountInCents: 4000,
+      });
+      const finalBill = await Payment.findOne({ cuid: CUID, unitId: owner.unitId }).lean();
+      expect(finalBill).toMatchObject({
+        paymentType: PaymentRecordType.FACILITY_TOPUP,
+        status: PaymentRecordStatus.PENDING,
+        baseAmount: 4000,
+        tenant: owner.profileId,
+      });
+      expect(finalBill!.lease).toBeUndefined();
     });
   });
 });

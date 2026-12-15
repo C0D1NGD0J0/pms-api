@@ -181,3 +181,41 @@ describe('InvitationValidations — staff must have a department', () => {
     expect(result.success).toBe(true);
   });
 });
+
+describe('InvitationValidations — owner invitations', () => {
+  const ownerInvite = {
+    ...baseInvitation,
+    role: 'owner',
+    ownerInfo: { propertyId: 'PROPERTY0001', unitId: 'UNIT00000005', enableFacilityBilling: true },
+  };
+
+  it('keeps the unit the owner owns and the billing choice', async () => {
+    const parsed = await InvitationValidations.sendInvitation.parseAsync(ownerInvite);
+
+    expect(parsed.ownerInfo).toEqual({
+      propertyId: 'PROPERTY0001',
+      unitId: 'UNIT00000005',
+      enableFacilityBilling: true,
+    });
+  });
+
+  it('accepts the unit under metadata too', async () => {
+    const { ownerInfo, ...rest } = ownerInvite;
+    const parsed = await InvitationValidations.sendInvitation.parseAsync({
+      ...rest,
+      metadata: { ownerInfo },
+    });
+
+    expect(parsed.metadata?.ownerInfo?.unitId).toBe('UNIT00000005');
+  });
+
+  it('requires an owner invite to name the property and unit', async () => {
+    const result = await InvitationValidations.sendInvitation.safeParseAsync({
+      ...baseInvitation,
+      role: 'owner',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0].path).toEqual(['ownerInfo', 'unitId']);
+  });
+});

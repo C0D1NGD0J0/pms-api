@@ -56,6 +56,8 @@ export interface ICurrentUser {
   client: {
     clientSettings?: any;
     tenantFeatures?: import('@interfaces/client.interface').ITenantFeatureSettings;
+    // PM's facility wallet on/off (plan entitlement is separate, in clientEntitlements)
+    facilityWalletEnabled?: boolean;
     suspension?: import('@interfaces/client.interface').IClientSuspension;
     cuid: string;
     displayname: string;

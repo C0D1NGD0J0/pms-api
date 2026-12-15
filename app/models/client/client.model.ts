@@ -210,6 +210,10 @@ const ClientSchema = new Schema<IClientDocument>(
         inspections: { type: Boolean, default: true },
         guestPass: { type: Boolean, default: false },
       },
+      // PM's own on/off for the facility wallet (the plan and platform switch still apply)
+      facilityWallet: {
+        enabled: { type: Boolean, default: true },
+      },
       timeZone: {
         type: String,
         default: 'UTC',

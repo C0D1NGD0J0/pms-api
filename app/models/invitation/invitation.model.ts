@@ -110,6 +110,11 @@ const InvitationSchema = new Schema<IInvitationDocument>(
         type: Schema.Types.Mixed,
         default: undefined,
       },
+      // Owner invites: { propertyId (pid), unitId (puid), enableFacilityBilling }
+      ownerInfo: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+      },
       remindersSent: {
         type: Number,
         default: 0,

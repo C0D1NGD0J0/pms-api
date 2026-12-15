@@ -63,6 +63,7 @@ function buildService() {
     paymentProcessorDAO: { findFirst: jest.fn(), findByVuid: jest.fn() },
     vendorDAO: { findFirst: jest.fn() },
     leaseDAO: { getActiveLeaseByTenant: jest.fn(), findFirst: jest.fn() },
+    propertyUnitDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) },
     userDAO: { findFirst: jest.fn() },
     paymentGatewayService: { createTransfer: jest.fn() },
     emitterService: { emit: jest.fn(), on: jest.fn() },
@@ -241,6 +242,30 @@ describe('MaintenancePaymentService - chargeForMaintenance', () => {
         'property.unitId': unitId,
       })
     );
+    expect(mocks.paymentDAO.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows billing the unit's owner for a repair staff filed on their unit", async () => {
+    const ownerUserId = new Types.ObjectId().toString();
+    const unitId = new Types.ObjectId();
+    mocks.maintenanceRequestDAO.getByMruid.mockReturnValue(
+      Promise.resolve(makeRequest({ tenantId: undefined, propertyUnitId: unitId }))
+    );
+    mocks.userDAO.findFirst.mockReturnValue(
+      Promise.resolve({ _id: new Types.ObjectId(ownerUserId) })
+    );
+    mocks.propertyUnitDAO.findFirst.mockReturnValue(Promise.resolve({ _id: unitId }));
+
+    await service.chargeForMaintenance(CUID, PM_USER_ID, {
+      mruid: MRUID,
+      tenantId: ownerUserId,
+    });
+
+    expect(mocks.propertyUnitDAO.findFirst).toHaveBeenCalledWith({
+      _id: unitId,
+      cuid: CUID,
+      'unitOwner.user': new Types.ObjectId(ownerUserId),
+    });
     expect(mocks.paymentDAO.insert).toHaveBeenCalledTimes(1);
   });
 

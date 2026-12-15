@@ -28,6 +28,7 @@ import {
   sanitizeUpdateData,
   findActiveLeasePDF,
   hasLeaseBeenSigned,
+  filterLeaseByRole,
 } from '@services/lease/leaseHelpers';
 
 describe('Lease Helpers', () => {
@@ -762,5 +763,51 @@ describe('getLeasePropertyCurrency', () => {
 
     expect(await getLeasePropertyCurrency(propertyDAO, { cuid: 'C1' } as any)).toBeUndefined();
     expect(propertyDAO.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('filterLeaseByRole — requests and signatures', () => {
+  const signedAt = new Date('2026-11-02T12:00:00Z');
+  const lease = {
+    _id: new Types.ObjectId(),
+    luid: 'LEASE0000001',
+    status: LeaseStatus.ACTIVE,
+    signatures: [{ role: 'tenant', signatureMethod: 'electronic', signedAt }],
+    renewalRequest: { status: 'pending', requestedTermMonths: 12, submittedAt: signedAt },
+    vacateRequest: { status: 'pending', reason: 'Relocating', submittedAt: signedAt },
+    internalNotes: 'Staff only',
+  } as any;
+  const filter = (role: IUserRole) => filterLeaseByRole(lease, 'user-id', role) as any;
+
+  it.each([IUserRole.TENANT, IUserRole.STAFF, IUserRole.MANAGER, IUserRole.SUPER_ADMIN])(
+    'gives %s the pending renewal and vacate requests',
+    (role) => {
+      expect(filter(role).renewalRequest).toEqual(lease.renewalRequest);
+      expect(filter(role).vacateRequest).toEqual(lease.vacateRequest);
+    }
+  );
+
+  it.each([IUserRole.SUPER_ADMIN, IUserRole.ADMIN, IUserRole.MANAGER, IUserRole.STAFF])(
+    'gives %s the signatures and internal notes',
+    (role) => {
+      expect(filter(role).signatures).toEqual(lease.signatures);
+      expect(filter(role).internalNotes).toBe('Staff only');
+    }
+  );
+
+  it('leaves out requests that were never made (empty subdocuments)', () => {
+    const noRequests = {
+      ...lease,
+      vacateRequest: { decision: {} },
+      renewalRequest: { decision: {} },
+    };
+    const filtered = filterLeaseByRole(noRequests, 'user-id', IUserRole.TENANT) as any;
+    expect(filtered.vacateRequest).toBeUndefined();
+    expect(filtered.renewalRequest).toBeUndefined();
+  });
+
+  it('keeps signatures and internal notes from tenants', () => {
+    expect(filter(IUserRole.TENANT).signatures).toBeUndefined();
+    expect(filter(IUserRole.TENANT).internalNotes).toBeUndefined();
   });
 });

@@ -10,10 +10,10 @@ import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { ClientValidations } from '@shared/validations';
-import { ICurrentUser } from '@interfaces/user.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
+import { IUserDocument, ICurrentUser } from '@interfaces/user.interface';
 import { PermissionService } from '@services/permission/permission.service';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -60,6 +60,10 @@ import {
   PaymentDisputeWonPayload,
   EventTypes,
 } from '@interfaces/events.interface';
+
+/** Roles a manager can move an employee between (the account owner's super-admin is fixed). */
+const CHANGEABLE_EMPLOYEE_ROLES = [IUserRole.ADMIN, IUserRole.MANAGER, IUserRole.STAFF];
+const EMPLOYEE_ROLE_SET = new Set<IUserRole>([IUserRole.SUPER_ADMIN, ...CHANGEABLE_EMPLOYEE_ROLES]);
 
 interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
@@ -555,6 +559,21 @@ export class ClientService {
       throw new NotFoundError({ message: t('client.errors.userNotInClient') });
     }
 
+    // An employee's role is replaced, not added to: the app reads primaryRole, so adding
+    // "admin" next to "staff" would leave the person working as staff
+    const isEmployeeRoleChange =
+      CHANGEABLE_EMPLOYEE_ROLES.includes(role as IUserRole) &&
+      clientConnection.roles.length > 0 &&
+      clientConnection.roles.every((current) => EMPLOYEE_ROLE_SET.has(current as IUserRole));
+    if (isEmployeeRoleChange) {
+      await this.changeEmployeeRole(cxt, user, clientConnection.roles as IUserRole[], role);
+      return {
+        success: true,
+        data: null,
+        message: t('client.success.roleChanged', { role }),
+      };
+    }
+
     // Idempotent: if role already exists, return success without duplicating
     if (!clientConnection.roles.includes(role as IUserRole)) {
       await this.userDAO.updateById(
@@ -587,6 +606,69 @@ export class ClientService {
       data: null,
       message: t('client.success.roleAssigned', { role }),
     };
+  }
+
+  /**
+   * Sets an employee's single role (admin, manager or staff) on this account and drops their
+   * cached session data so the new permissions apply on their next request.
+   */
+  private async changeEmployeeRole(
+    cxt: IRequestContext,
+    user: IUserDocument,
+    currentRoles: IUserRole[],
+    role: IUserRoleType
+  ): Promise<void> {
+    const currentuser = cxt.currentuser!;
+    const clientId = currentuser.client.cuid;
+    const targetId = user._id.toString();
+
+    if (currentRoles.includes(IUserRole.SUPER_ADMIN)) {
+      throw new ForbiddenError({ message: t('client.errors.cannotChangeAccountOwnerRole') });
+    }
+    if (targetId === currentuser.sub) {
+      throw new ForbiddenError({ message: t('client.errors.cannotChangeOwnRole') });
+    }
+    if (currentRoles.length === 1 && currentRoles[0] === role) return;
+
+    if (currentRoles.includes(IUserRole.ADMIN) && role !== IUserRole.ADMIN) {
+      const otherAdmins = await this.userDAO.list({
+        _id: { $ne: user._id },
+        cuids: {
+          $elemMatch: {
+            cuid: clientId,
+            roles: { $in: [IUserRole.ADMIN, IUserRole.SUPER_ADMIN] },
+            isConnected: true,
+          },
+        },
+        deletedAt: null,
+        isActive: true,
+      });
+      if (otherAdmins.items.length === 0) {
+        throw new ForbiddenError({ message: t('client.errors.cannotDemoteLastAdmin') });
+      }
+    }
+
+    await this.userDAO.updateById(
+      targetId,
+      { $set: { 'cuids.$[elem].roles': [role], 'cuids.$[elem].primaryRole': role } },
+      { arrayFilters: [{ 'elem.cuid': clientId }] }
+    );
+
+    this.log.info(
+      {
+        adminId: currentuser.sub,
+        targetUserId: user.uid,
+        clientId,
+        from: currentRoles,
+        role,
+        action: 'changeRole',
+      },
+      t('client.logging.roleAssigned')
+    );
+
+    await this.authCache.invalidateCurrentUser(targetId, clientId);
+    await this.userCache.invalidateUserDetail(clientId, user.uid);
+    await this.userCache.invalidateUserLists(clientId);
   }
 
   async removeUserRole(

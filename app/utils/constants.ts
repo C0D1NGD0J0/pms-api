@@ -2,7 +2,10 @@ import { IUserRole } from '@shared/constants/roles.constants';
 import { VendorServicesOffered } from '@interfaces/vendor.interface';
 import { PaymentRecordStatus } from '@interfaces/payments.interface';
 import { IPropertyFilterQuery, EmployeeDepartment } from '@interfaces/index';
-import { MaintenanceCategory } from '@interfaces/maintenanceRequest.interface';
+import {
+  MaintenanceRequestPriority,
+  MaintenanceCategory,
+} from '@interfaces/maintenanceRequest.interface';
 
 export const httpStatusCodes = {
   OK: 200,
@@ -424,6 +427,17 @@ export const CATEGORY_TO_VENDOR_SERVICE: Record<MaintenanceCategory, keyof Vendo
     [MaintenanceCategory.GENERAL]: 'maintenance',
     [MaintenanceCategory.OTHER]: 'other',
   };
+
+/**
+ * Days a vendor has, counted from assignment, to complete a job of each priority. Jobs
+ * completed within it count towards the vendor's on-time rate.
+ */
+export const MAINTENANCE_ON_TIME_TARGET_DAYS: Record<MaintenanceRequestPriority, number> = {
+  [MaintenanceRequestPriority.URGENT]: 1,
+  [MaintenanceRequestPriority.HIGH]: 3,
+  [MaintenanceRequestPriority.MEDIUM]: 7,
+  [MaintenanceRequestPriority.LOW]: 14,
+};
 
 /** How long a tenant's proof of payment pauses overdue marking and late fees while it's checked. */
 export const PROOF_REVIEW_GRACE_HOURS = 72;

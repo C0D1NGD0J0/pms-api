@@ -5,14 +5,20 @@ import { QueueFactory } from '@services/queue';
 import { httpStatusCodes } from '@utils/constants';
 import { AuthController } from '@controllers/index';
 import { validateRequest, AuthValidations } from '@shared/validations';
-import { requirePermission, isAuthenticated, basicLimiter } from '@shared/middlewares';
 import { PermissionResource, PermissionAction, MailType } from '@interfaces/utils.interface';
+import {
+  requirePermission,
+  isAuthenticated,
+  verifyCaptcha,
+  basicLimiter,
+} from '@shared/middlewares';
 
 const router: Router = express.Router();
 
 router.post(
   '/signup',
   basicLimiter({ max: 5, windowMs: 60 * 60 * 1000 }),
+  verifyCaptcha,
   validateRequest({ body: AuthValidations.signup }),
   asyncWrapper((req, res) => {
     const authController = req.container.resolve<AuthController>('authController');
@@ -67,6 +73,7 @@ router.patch(
 router.patch(
   '/resend_activation_link',
   basicLimiter({ max: 3, windowMs: 15 * 60 * 1000 }),
+  verifyCaptcha,
   validateRequest({
     body: AuthValidations.resendActivation,
   }),
@@ -92,6 +99,7 @@ router.patch(
 router.patch(
   '/forgot_password',
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
+  verifyCaptcha,
   validateRequest({
     body: AuthValidations.emailValidation,
   }),

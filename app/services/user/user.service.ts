@@ -31,6 +31,7 @@ import {
   getDisabledCategories,
 } from '@services/notification/notificationPolicy';
 import {
+  UNACTIVATED_SIGNUP_DAYS,
   calcDaysElapsed,
   hashGenerator,
   createLogger,
@@ -169,6 +170,15 @@ export class UserService implements ICronProvider {
         service: 'UserService',
         enabled: true,
         description: 'Force-deactivate tenants in pendingDeactivation state for 30+ days',
+        timeout: 120_000,
+      },
+      {
+        name: 'user:delete-unactivated-signups',
+        schedule: '45 3 * * *', // 3:45 AM UTC — after the stale-tenant job
+        handler: this.deleteUnactivatedSignups.bind(this),
+        service: 'UserService',
+        enabled: true,
+        description: `Remove signups never activated within ${UNACTIVATED_SIGNUP_DAYS} days`,
         timeout: 120_000,
       },
     ];
@@ -2791,6 +2801,55 @@ export class UserService implements ICronProvider {
    * Safety-net cron: auto-deactivate tenants stuck in pendingDeactivation for 30+ days
    * (e.g. if PM never closes the move-out inspection).
    */
+  /**
+   * Removes signups whose email was never confirmed — mostly bots and typos. They hold no data
+   * (the person never logged in or gave consent), and removing them frees the email for a real
+   * signup. These are hard deletes on purpose: the unique email index would keep blocking the
+   * address after a soft delete. Accounts that somehow have properties are always kept.
+   */
+  private async deleteUnactivatedSignups(): Promise<void> {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - UNACTIVATED_SIGNUP_DAYS);
+
+    try {
+      const { items: signups } = await this.userDAO.list(
+        {
+          isActive: false,
+          'consent.acceptedOn': null,
+          createdAt: { $lt: cutoff },
+        },
+        { limit: 500, projection: { _id: 1, email: 1 } }
+      );
+
+      let removed = 0;
+      for (const user of signups) {
+        try {
+          const client = await this.clientDAO.findFirst({ accountAdmin: user._id });
+          if (client && (await this.propertyDAO.countDocuments({ cuid: client.cuid })) > 0) {
+            continue;
+          }
+          if (client?.subscription) {
+            await this.subscriptionDAO.deleteItem({ _id: client.subscription });
+          }
+          if (client) await this.clientDAO.deleteItem({ _id: client._id });
+          await this.profileDAO.deleteItem({ user: user._id });
+          // The user goes last, so a failure part-way is picked up again on the next run
+          await this.userDAO.deleteItem({ _id: user._id });
+          removed++;
+        } catch (error) {
+          this.log.error(
+            { error, userId: user._id.toString() },
+            'Failed to remove unactivated signup'
+          );
+        }
+      }
+
+      if (removed > 0) this.log.info({ removed }, 'Removed unactivated signups');
+    } catch (error) {
+      this.log.error({ error }, 'Error in deleteUnactivatedSignups cron');
+    }
+  }
+
   private async autoDeactivateStaleTenants(): Promise<void> {
     try {
       const thirtyDaysAgo = new Date();

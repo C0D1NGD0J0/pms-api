@@ -92,9 +92,12 @@ router.patch(
   })
 );
 
+// Manual override for platform support only. Customers are verified by Stripe Identity or by
+// adding their payout bank account — a client's own admin must never be able to self-verify.
 router.post(
   '/:cuid/verify-account',
   basicLimiter(),
+  requireRole([ROLES.ROOT_ADMIN]),
   requirePermission(PermissionResource.CLIENT, PermissionAction.UPDATE),
   idempotency,
   validateRequest({
@@ -108,7 +111,8 @@ router.post(
 
 router.post(
   '/:cuid/identity_verification/session',
-  basicLimiter(),
+  // Each call opens a new Stripe Identity session; a handful an hour covers real retries
+  basicLimiter({ max: 5, windowMs: 60 * 60 * 1000 }),
   requirePermission(PermissionResource.CLIENT, PermissionAction.UPDATE),
   idempotency,
   validateRequest({

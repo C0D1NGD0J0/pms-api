@@ -10,6 +10,7 @@ import { TwilioService } from '@services/external';
 import { NotFoundError } from '@shared/customErrors';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { calcPercentage, createLogger } from '@utils/index';
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { NotificationMessageKey } from '@services/notification';
@@ -18,6 +19,7 @@ import { NotificationCategory } from '@interfaces/notification.interface';
 import { shouldDeliver } from '@services/notification/notificationPolicy';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
+import { STRIPE_SUPPORTED_COUNTRY_CODES, OTP_DAILY_LIMIT_PER_USER } from '@utils/constants';
 import {
   NotificationPriorityEnum,
   NotificationTypeEnum,
@@ -194,6 +196,30 @@ export class SMSService implements ICronProvider {
       };
     }
 
+    // Each code costs money, so codes only go to countries we sign customers up in (stops SMS
+    // pumping to premium-rate numbers), and each user gets a few per day however often they
+    // change their profile phone
+    const phoneCountry = parsePhoneNumberFromString(phone)?.country;
+    if (!phoneCountry || !STRIPE_SUPPORTED_COUNTRY_CODES.includes(phoneCountry)) {
+      return {
+        success: false,
+        error: 'unsupported_country',
+        message: t('sms.errors.unsupportedCountry'),
+      };
+    }
+    const codesSentToday = await this.smsLogDAO.countDocuments({
+      sentBy: new Types.ObjectId(userId),
+      messageType: SMSMessageType.OTP,
+      sentAt: { $gte: dayjs().subtract(24, 'hours').toDate() },
+    });
+    if (codesSentToday >= OTP_DAILY_LIMIT_PER_USER) {
+      return {
+        success: false,
+        error: 'daily_limit',
+        message: t('sms.errors.dailyLimitReached'),
+      };
+    }
+
     // Cooldown: 60 seconds between OTP sends per user
     const recentOTP = await this.smsLogDAO.findFirst({
       cuid,
@@ -217,6 +243,7 @@ export class SMSService implements ICronProvider {
         messageType: SMSMessageType.OTP,
         status: SMSStatus.SENT,
         twilioSid: result.sid,
+        sentBy: userId,
       });
       return { success: true, twilioSid: result.sid };
     } catch (error: any) {
@@ -227,6 +254,7 @@ export class SMSService implements ICronProvider {
         messageType: SMSMessageType.OTP,
         status: SMSStatus.FAILED,
         errorCode: error.code?.toString(),
+        sentBy: userId,
       });
       return {
         success: false,

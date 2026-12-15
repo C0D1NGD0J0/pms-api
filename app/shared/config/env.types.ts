@@ -64,6 +64,11 @@ export interface BoldsignConfig {
   API_URL: string;
 }
 
+export interface CaptchaConfig {
+  // Cloudflare Turnstile secret; empty turns the check off (local dev, tests)
+  TURNSTILE_SECRET_KEY: string;
+}
+
 export interface EmailConfig {
   PROD: EmailProviderConfig;
   APP_EMAIL_ADDRESS: string;

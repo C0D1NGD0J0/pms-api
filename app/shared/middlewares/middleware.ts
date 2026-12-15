@@ -5,7 +5,7 @@ import { UAParser } from 'ua-parser-js';
 import ProfileDAO from '@dao/profileDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { AuthCache } from '@caching/auth.cache';
-import { ClamScannerService } from '@shared/config';
+import { ClamScannerService, envVariables } from '@shared/config';
 export { preventTenantConflict } from '@utils/helpers';
 import { NextFunction, Response, Request } from 'express';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
@@ -15,12 +15,6 @@ import { ITenantFeatureSettings } from '@interfaces/client.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { PermissionService } from '@services/permission/permission.service';
 import { extractMulterFiles, generateShortUID, JWT_KEY_NAMES, createLogger } from '@utils/index';
-import {
-  ServiceUnavailableError,
-  InvalidRequestError,
-  UnauthorizedError,
-  ForbiddenError,
-} from '@shared/customErrors';
 import {
   RateLimitOptions,
   IPermissionCheck,
@@ -35,6 +29,13 @@ import {
   AuthTokenService,
   DiskStorage,
 } from '@services/index';
+import {
+  ServiceUnavailableError,
+  InvalidRequestError,
+  UnauthorizedError,
+  BadRequestError,
+  ForbiddenError,
+} from '@shared/customErrors';
 import {
   ISubscriptionEntitlements,
   ISubscriptionStatus,
@@ -329,6 +330,40 @@ export const createSpeedLimit = (options: Partial<RateLimitOptions> = {}) => {
 
 export const basicLimiter = (options: Partial<RateLimitOptions> = {}) => {
   return rateLimiterFactory.getBasicLimiter(options);
+};
+
+const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+
+/**
+ * Stops bots on public forms (signup, resend activation, forgot password) with Cloudflare
+ * Turnstile. The browser sends its token in the `x-captcha-token` header.
+ * Off when no secret is configured. If Cloudflare itself can't be reached the request is let
+ * through and logged, so an outage on their side never blocks real signups.
+ */
+export const verifyCaptcha = async (req: Request, _res: Response, next: NextFunction) => {
+  const secret = envVariables.CAPTCHA.TURNSTILE_SECRET_KEY;
+  if (!secret) return next();
+
+  const token = req.get('x-captcha-token');
+  if (!token) {
+    return next(new BadRequestError({ message: t('auth.errors.captchaFailed') }));
+  }
+
+  try {
+    const response = await fetch(TURNSTILE_VERIFY_URL, {
+      method: 'POST',
+      body: new URLSearchParams({ secret, response: token, remoteip: req.ip ?? '' }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const result = (await response.json()) as { success: boolean };
+    if (!result.success) {
+      return next(new BadRequestError({ message: t('auth.errors.captchaFailed') }));
+    }
+    return next();
+  } catch (error) {
+    logger.warn({ error, url: req.originalUrl }, 'Captcha check unavailable, request allowed');
+    return next();
+  }
 };
 
 export const requestLogger =

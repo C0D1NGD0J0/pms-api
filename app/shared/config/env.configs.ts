@@ -11,6 +11,7 @@ import type {
   FrontendConfig,
   GeocoderConfig,
   WebAuthnConfig,
+  CaptchaConfig,
   ClamavConfig,
   ServerConfig,
   StripeConfig,
@@ -34,6 +35,7 @@ class EnvVariables {
   public CLAMAV: ClamavConfig;
   public AUTH_COOKIE: AuthCookieConfig;
   public FRONTEND: FrontendConfig;
+  public CAPTCHA: CaptchaConfig;
   public GEOCODER: GeocoderConfig;
   public STRIPE: StripeConfig;
   public BOLDSIGN: BoldsignConfig;
@@ -131,6 +133,9 @@ class EnvVariables {
     };
     this.FRONTEND = {
       URL: (process.env.FRONTEND_URL || '').split(',')[0].trim(),
+    };
+    this.CAPTCHA = {
+      TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY || '',
     };
     this.STRIPE = {
       SECRET_KEY: process.env.STRIPE_SECRET_KEY || '',

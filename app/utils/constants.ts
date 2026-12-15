@@ -454,3 +454,11 @@ export const INSTANT_PAYOUT_MAX_CENTS: Record<string, number> = {
   usd: 999900,
   cad: 999900,
 };
+
+// Phone verification codes (paid Twilio Verify sends) per user per rolling 24 hours
+export const OTP_DAILY_LIMIT_PER_USER = 5;
+
+// Signups not activated within this many days are removed by the nightly cleanup job
+export const UNACTIVATED_SIGNUP_DAYS = 7;
+// Most signups the cleanup job removes in one night
+export const UNACTIVATED_SIGNUP_BATCH_SIZE = 500;

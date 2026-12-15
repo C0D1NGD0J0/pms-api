@@ -42,6 +42,8 @@ export const UserSignupSchema = z
         message: 'Please enter a valid city or country',
       }),
     phoneNumber: z.string().optional(),
+    // Honeypot: the signup form hides this field from people, so only bots fill it in
+    website: z.string().max(0, 'Unable to complete signup.').optional(),
     // validateRequest replaces req.body with the parsed result, so every field signup reads
     // must be declared here or it is silently dropped
     displayName: z
@@ -270,27 +272,10 @@ export const ForgotPasswordSchema = z.object({
     ),
 });
 
+// No account lookup here: the service answers the same either way, so the form can't be used
+// to find out which emails have accounts
 export const ResendActivationSchema = z.object({
-  email: z
-    .string({ message: "Email can't be blank" })
-    .email({ message: 'Invalid email format.' })
-    .refine(
-      async (email) => {
-        try {
-          const user = await User.findOne({ email, isActive: false });
-          if (!user) {
-            return false;
-          }
-          return true;
-        } catch (error) {
-          console.error('Error validating resend activation email', error);
-          return false;
-        }
-      },
-      {
-        message: 'Invalid email address provided.',
-      }
-    ),
+  email: z.string({ message: "Email can't be blank" }).email({ message: 'Invalid email format.' }),
 });
 
 export const ResetPasswordSchema = z.object({

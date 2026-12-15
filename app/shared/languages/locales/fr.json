@@ -1,6 +1,7 @@
 {
   "auth": {
     "errors": {
+      "captchaFailed": "Nous n'avons pas pu confirmer que vous n'êtes pas un robot. Veuillez actualiser la page et réessayer.",
       "unauthorized": "Non autorisé",
       "invalidRefreshToken": "Jeton de rafraîchissement invalide",
       "tokenExpired": "jeton expiré.",
@@ -648,6 +649,8 @@
       "phoneNumberMismatch": "[FR] Please update your profile phone number before verifying.",
       "cooldownActive": "[FR] A verification code was recently sent. Please wait before requesting a new one.",
       "invalidCode": "[FR] The verification code entered is incorrect. Please try again.",
+      "unsupportedCountry": "Nous ne pouvons pas envoyer de codes de vérification aux numéros de ce pays.",
+      "dailyLimitReached": "Vous avez demandé trop de codes de vérification. Veuillez réessayer dans 24 heures.",
       "phoneNotVerified": "Vérifiez votre numéro de téléphone avant d’utiliser les SMS"
     },
     "success": {

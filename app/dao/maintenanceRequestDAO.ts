@@ -9,9 +9,9 @@ import {
 } from '@interfaces/maintenanceRequest.interface';
 
 import { BaseDAO } from './baseDAO';
+import { IMaintenanceRequestDAO } from './interfaces/maintenanceRequestDAO.interface';
 
 const DAY_MS = 1000 * 60 * 60 * 24;
-import { IMaintenanceRequestDAO } from './interfaces/maintenanceRequestDAO.interface';
 
 export class MaintenanceRequestDAO
   extends BaseDAO<IMaintenanceRequestDocument>

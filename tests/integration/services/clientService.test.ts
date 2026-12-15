@@ -673,6 +673,38 @@ describe('ClientService Integration Tests - Write Operations', () => {
           clientService.assignUserRole(contextFor(admin, client.cuid), admin.uid, ROLES.STAFF)
         ).rejects.toThrow(ForbiddenError);
       });
+
+      it('refuses to demote the last admin, so the account always keeps one', async () => {
+        const client = await createTestClient();
+        // The test client comes with its own admin; disconnect it so onlyAdmin really is the last
+        await userDAO.updateMany(
+          { cuids: { $elemMatch: { cuid: client.cuid, roles: ROLES.ADMIN } } },
+          { $set: { 'cuids.$.isConnected': false } }
+        );
+        // Made by a manager, so the only admin in the account is the one being demoted
+        const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+        const onlyAdmin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+
+        await expect(
+          clientService.assignUserRole(contextFor(manager, client.cuid), onlyAdmin.uid, ROLES.STAFF)
+        ).rejects.toThrow(/last administrator/);
+        expect((await connectionOf(onlyAdmin.uid, client.cuid))?.roles).toEqual([ROLES.ADMIN]);
+      });
+
+      it('demotes an admin when another admin remains', async () => {
+        const client = await createTestClient();
+        const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+
+        await clientService.assignUserRole(
+          contextFor(manager, client.cuid),
+          admin.uid,
+          ROLES.STAFF
+        );
+
+        expect((await connectionOf(admin.uid, client.cuid))?.roles).toEqual([ROLES.STAFF]);
+      });
     });
   });
 

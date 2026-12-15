@@ -24,6 +24,7 @@ import {
 } from '@interfaces/expense.interface';
 
 interface IPropertyRef {
+  fees?: { currency?: string };
   _id: Types.ObjectId;
   address?: unknown;
   name?: string;
@@ -199,6 +200,8 @@ export class ExpenseService implements IExpenseService {
 
       const expense = await this.expenseDAO.insert({
         ...expenseData,
+        // The form sends no currency, and the model's default is USD: use the property's
+        currency: expenseData.currency ?? property.fees?.currency,
         propertyId: property._id,
         ...(unit ? { unitId: unit._id } : {}),
         cuid,

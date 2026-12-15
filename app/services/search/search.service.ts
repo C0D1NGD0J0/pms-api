@@ -222,14 +222,18 @@ export class SearchService {
     );
 
     // Vendor pages are keyed by the vendor's vuid, not the account holder's uid
-    return (result.data?.items ?? [])
-      .filter((vendor) => !!vendor.vendorInfo?.vuid)
-      .map((vendor) => ({
-        type: 'vendor',
-        id: vendor.vendorInfo!.vuid,
-        title: vendor.vendorInfo?.companyName || vendor.fullName || vendor.email,
-        subtitle: vendor.vendorInfo?.contactPerson || vendor.email,
-      }));
+    return (result.data?.items ?? []).flatMap((vendor): IGlobalSearchResult[] => {
+      const vuid = vendor.vendorInfo?.vuid;
+      if (!vuid) return [];
+      return [
+        {
+          type: 'vendor',
+          id: vuid,
+          title: vendor.vendorInfo?.companyName || vendor.fullName || vendor.email,
+          subtitle: vendor.vendorInfo?.contactPerson || vendor.email,
+        },
+      ];
+    });
   }
 
   private async searchLeases(

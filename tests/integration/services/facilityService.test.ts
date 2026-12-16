@@ -633,7 +633,7 @@ describe('FacilityService (integration)', () => {
           { accountId: tenantA.lease.luid, amountInCents: 1000 },
           { accountId: outsider.lease.luid, amountInCents: 1000 },
         ])
-      ).rejects.toThrow(/service charge wallet/);
+      ).rejects.toThrow(BadRequestError);
       expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
     });
 

@@ -687,7 +687,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
 
         await expect(
           clientService.assignUserRole(contextFor(manager, client.cuid), onlyAdmin.uid, ROLES.STAFF)
-        ).rejects.toThrow(/last administrator/);
+        ).rejects.toThrow(ForbiddenError);
         expect((await connectionOf(onlyAdmin.uid, client.cuid))?.roles).toEqual([ROLES.ADMIN]);
       });
 

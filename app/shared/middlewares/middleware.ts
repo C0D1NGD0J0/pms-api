@@ -13,6 +13,7 @@ import { subscriptionPlanConfig } from '@services/subscription';
 import { LanguageService } from '@shared/languages/language.service';
 import { ITenantFeatureSettings } from '@interfaces/client.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
+import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { PermissionService } from '@services/permission/permission.service';
 import { extractMulterFiles, generateShortUID, JWT_KEY_NAMES, createLogger } from '@utils/index';
 import {
@@ -175,7 +176,8 @@ export const isAuthenticated = async (req: Request, res: Response, next: NextFun
       // separately in requireActiveTenant() and retain read-only access to their history.
       // Exception: /me and /logout are always allowed so the frontend can load the user's
       // identity, display the "portal suspended" screen, and let the tenant log out cleanly.
-      if (req.context.currentuser?.client?.role === ROLES.TENANT) {
+      const portalRole = req.context.currentuser?.client?.role;
+      if (portalRole === ROLES.TENANT || portalRole === ROLES.OWNER) {
         const tenantFeatures = req.context.currentuser.client?.tenantFeatures;
         const isPortalSuspended = tenantFeatures?.tenantPortalActive === false;
         const isIdentityOrExitRoute =
@@ -748,10 +750,10 @@ export const requireActiveSubscription = async (
   _res: Response,
   next: NextFunction
 ) => {
-  // Tenants and vendors are not gated by PM subscription status — they have
+  // Tenants, owners and vendors are not gated by PM subscription status — they have
   // their own access controlled by lease/connection status, not the PM's SaaS bill.
   const role = req.context?.currentuser?.client?.role;
-  if (role === 'tenant' || role === 'vendor') {
+  if (ROLE_GROUPS.EXTERNAL_ROLES.includes(role as any)) {
     return next();
   }
 
@@ -1044,6 +1046,35 @@ export const requirePropertyPermission = (action: PermissionAction | string) => 
 /**
  * User-specific middleware - validates user management permissions
  */
+/**
+ * Tenant directory routes (tenant list and tenant detail). Staff whose department holds tenant
+ * read/list only on :assigned (maintenance, security) get in with tenantDirectoryScope set, and
+ * the service then limits results to tenants on their assigned properties. Everyone else goes
+ * through the usual USER permission check, unchanged.
+ */
+export const requireTenantDirectoryPermission = (
+  action: PermissionAction.LIST | PermissionAction.READ
+) => {
+  const userPermissionCheck = requirePermission(PermissionResource.USER, action);
+  return (req: Request, res: Response, next: NextFunction) => {
+    const currentuser = (req as AppRequest).context?.currentuser;
+    if (currentuser?.client?.role === ROLES.STAFF) {
+      const grants = getStaffGrantSet(currentuser.employeeInfo?.department);
+      const hasFullUserAccess = (grants.user ?? []).includes(`${action}:any`);
+      const hasAssignedTenantAccess = (grants.tenant ?? []).includes(`${action}:assigned`);
+      if (!hasFullUserAccess && hasAssignedTenantAccess) {
+        const clientId = req.params.cuid;
+        if (clientId && currentuser.client.cuid !== clientId) {
+          return next(new ForbiddenError({ message: t('auth.errors.clientAccessDenied') }));
+        }
+        (req as AppRequest).context.tenantDirectoryScope = 'assigned';
+        return next();
+      }
+    }
+    return userPermissionCheck(req, res, next);
+  };
+};
+
 export const requireUserPermission = (action: PermissionAction | string) => {
   return requirePermissionWithContext(PermissionResource.USER, action, (req: Request) => ({
     resourceId: req.params.userId || req.params.uid,
@@ -1052,13 +1083,13 @@ export const requireUserPermission = (action: PermissionAction | string) => {
 };
 
 /**
- * Context extractor for routes that external roles (tenant, vendor) access via MINE scope.
- * Returns { ownerId } for tenants/vendors so the permission check resolves to MINE scope.
+ * Context extractor for routes that external roles (tenant, owner, vendor) access via MINE scope.
+ * Returns { ownerId } for external roles so the permission check resolves to MINE scope.
  * Admins/managers/staff return {} → defaults to ANY scope.
  */
 export const roleBasedContext = (req: AppRequest) => {
   const role = req.context?.currentuser?.client?.role;
-  if (role === 'vendor' || role === 'tenant') {
+  if (ROLE_GROUPS.EXTERNAL_ROLES.includes(role as any)) {
     return { ownerId: req.context?.currentuser?.sub ?? '' };
   }
   return {};
@@ -1076,8 +1107,9 @@ export const requireActiveTenant = (tenantFeature?: keyof ITenantFeatureSettings
       return next(new UnauthorizedError({ message: t('common.errors.unauthorized') }));
     }
 
-    // Only applies to tenant-role users; all other roles pass through
-    if (currentUser.client?.role !== ROLES.TENANT) {
+    // Only applies to tenant-portal users (tenants and owners); all other roles pass through
+    const role = currentUser.client?.role;
+    if (role !== ROLES.TENANT && role !== ROLES.OWNER) {
       return next();
     }
 

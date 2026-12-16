@@ -191,7 +191,8 @@ export class VendorSuggestionService {
     const result = await this.aiService.categorizeMaintenanceRequest(
       request.title,
       descriptionText,
-      planName
+      planName,
+      request.cuid
     );
 
     if (!result) return; // feature flag disabled or null result
@@ -408,7 +409,8 @@ export class VendorSuggestionService {
       const aiPick = await this.aiService.selectBestVendor(
         requestContext.title,
         requestContext.description,
-        shortlist
+        shortlist,
+        cuid
       );
       const winner = scored.find((v) => v.vendorId === aiPick.vendorId) ?? scored[0];
       return { ...winner, reasoning: aiPick.reasoning };

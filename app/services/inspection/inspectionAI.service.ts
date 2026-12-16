@@ -34,9 +34,6 @@ export type AIAnalysisResult =
         | 'analysis_error';
     };
 
-const INPUT_COST_PER_MTOK = 3;
-const OUTPUT_COST_PER_MTOK = 15;
-
 interface IConstructor {
   subscriptionPlanConfig: SubscriptionPlanConfig;
   featureFlagService: FeatureFlagService;
@@ -169,7 +166,7 @@ export class InspectionAIService {
       const result = await this.anthropicService.createVisionMessage(
         buildAnalysisSystemPrompt(),
         contentBlocks,
-        { temperature: 0.2, maxTokens: 2048 }
+        { temperature: 0.2, maxTokens: 2048, usage: { cuid, feature: 'inspectionAnalysis' } }
       );
 
       const rawJson = result.content
@@ -184,9 +181,7 @@ export class InspectionAIService {
         return { ok: false, reason: 'analysis_error' };
       }
 
-      const costUSD =
-        (result.inputTokens / 1_000_000) * INPUT_COST_PER_MTOK +
-        (result.outputTokens / 1_000_000) * OUTPUT_COST_PER_MTOK;
+      const costUSD = result.costUSD;
 
       const validFlags = (Array.isArray(parsed.riskFlags) ? parsed.riskFlags : []).filter(
         (f: any) => f && typeof f.type === 'string' && typeof f.description === 'string'
@@ -203,15 +198,6 @@ export class InspectionAIService {
         analyzedAt: new Date(),
         model: result.model,
       };
-
-      // fire-and-forget — cost recording is non-blocking (has internal try/catch)
-      this.costService.recordCost(
-        cuid,
-        'inspectionAnalysis',
-        costUSD,
-        result.inputTokens,
-        result.outputTokens
-      );
 
       await this.inspectionDAO.updateById(inspection._id.toString(), {
         $set: { aiAnalysis: analysis },

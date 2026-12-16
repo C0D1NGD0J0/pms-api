@@ -254,6 +254,20 @@ describe('CurrentUser.isTenant', () => {
   });
 });
 
+describe('CurrentUser.isOwner', () => {
+  const owner = () =>
+    makeUser({ client: { cuid: 'C1', displayname: 'x', role: 'owner', isVerified: true } });
+
+  it('returns true for a unit owner and treats them as external', () => {
+    expect(CurrentUser.isOwner(owner())).toBe(true);
+    expect(CurrentUser.isExternal(owner())).toBe(true);
+  });
+
+  it('does not treat a unit owner as a tenant', () => {
+    expect(CurrentUser.isTenant(owner())).toBe(false);
+  });
+});
+
 // ===========================================================================
 // isAdmin / isManager / isSuperAdmin
 // ===========================================================================

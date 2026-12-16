@@ -1442,3 +1442,30 @@ describe('MaintenanceRequestService - getRequest vendor vuid', () => {
     expect(result.data.vendorVuid).toBeNull();
   });
 });
+
+// ===========================================================================
+// Staff visibility by department (buildRoleFilter)
+// ===========================================================================
+
+describe('MaintenanceRequestService - staff visibility by department', () => {
+  const staffCtx = (department?: string) => {
+    const ctx = makeCtx('staff') as any;
+    ctx.currentuser.employeeInfo = department ? { department } : undefined;
+    return ctx as IRequestContext;
+  };
+
+  it.each(['accounting', 'operations', 'management'])(
+    'lets %s staff see every request in the client',
+    async (department) => {
+      await expect((service as any).buildRoleFilter(staffCtx(department))).resolves.toEqual({});
+    }
+  );
+
+  it.each([['maintenance'], ['security'], ['other'], [undefined]])(
+    'limits %s staff to requests they are assigned, dispatched or filed',
+    async (department) => {
+      const filter = await (service as any).buildRoleFilter(staffCtx(department));
+      expect(filter.$or).toHaveLength(3);
+    }
+  );
+});

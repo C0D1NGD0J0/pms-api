@@ -35,6 +35,7 @@ export const SERVICE_EVENT_LISTENERS: ReadonlyArray<{
   { service: 'assetService', processes: ['api', 'worker'] },
   { service: 'authService', processes: ['api', 'worker'] },
   { service: 'clientService', processes: ['api', 'worker'] },
+  { service: 'facilityService', processes: ['api', 'worker'] },
   { service: 'inspectionAIService', processes: ['api', 'worker'] },
   { service: 'inspectionService', processes: ['api', 'worker'] },
   { service: 'invitationService', processes: ['api', 'worker'] },

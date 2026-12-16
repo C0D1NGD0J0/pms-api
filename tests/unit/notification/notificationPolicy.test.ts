@@ -26,16 +26,21 @@ describe('notificationPolicy', () => {
       expect(getCategoriesForRole('vendor')).toEqual(['payments', 'maintenance', 'announcements']);
     });
 
+    it('gives unit owners payments, maintenance and announcements only', () => {
+      expect(getCategoriesForRole('owner')).toEqual(['payments', 'maintenance', 'announcements']);
+    });
+
     it.each(['manager', 'admin', 'super-admin'])('gives %s every category', (role) => {
       expect(getCategoriesForRole(role)).toHaveLength(7);
     });
 
     it.each([
-      [undefined, ['maintenance', 'propertyUpdates', 'announcements']],
+      // No department / 'other' get the minimal base grants: properties only
+      [undefined, ['propertyUpdates', 'announcements']],
       ['maintenance', ['maintenance', 'propertyUpdates', 'announcements']],
-      ['other', ['maintenance', 'propertyUpdates', 'announcements']],
-      // accounting and security can't open maintenance requests
-      ['accounting', ['payments', 'propertyUpdates', 'announcements']],
+      ['other', ['propertyUpdates', 'announcements']],
+      // accounting can view maintenance requests (to see jobs they pay for); security can't
+      ['accounting', ['payments', 'maintenance', 'propertyUpdates', 'announcements']],
       ['security', ['propertyUpdates', 'guestPasses', 'announcements']],
       ['operations', ['payments', 'maintenance', 'leases', 'propertyUpdates', 'announcements']],
       [
@@ -135,23 +140,22 @@ describe('notificationPolicy', () => {
 
   describe('getDisabledCategories — staff departments', () => {
     it('hides maintenance from staff whose department cannot open maintenance requests', () => {
-      expect(getDisabledCategories(null, { roles: ['staff'], department: 'accounting' })).toEqual([
-        'maintenance',
-      ]);
-      expect(getDisabledCategories(null, { roles: ['staff'], department: 'security' })).toEqual([
-        'maintenance',
-      ]);
+      for (const department of ['security', 'other', undefined]) {
+        expect(getDisabledCategories(null, { roles: ['staff'], department })).toEqual([
+          'maintenance',
+        ]);
+      }
     });
 
     it('keeps record categories for departments that can open them', () => {
-      for (const department of ['maintenance', 'operations', 'management', undefined]) {
+      for (const department of ['maintenance', 'operations', 'management', 'accounting']) {
         expect(getDisabledCategories(null, { roles: ['staff'], department })).toEqual([]);
       }
     });
 
     it('merges with the categories the user switched off', () => {
       expect(
-        getDisabledCategories({ payments: false }, { roles: ['staff'], department: 'accounting' })
+        getDisabledCategories({ payments: false }, { roles: ['staff'], department: 'security' })
       ).toEqual(['payments', 'maintenance']);
     });
 

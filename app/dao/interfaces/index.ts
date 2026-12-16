@@ -1,4 +1,5 @@
 export type { IUserBasicInfo, IProfileDAO } from './profileDAO.interface';
+export type { IFacilityLedgerDAO } from './facilityLedgerDAO.interface';
 export type { IPropertyUnitDAO } from './propertyUnitDAO.interface';
 export type { ISubscriptionDAO } from './subscriptionDAO.interface';
 export type { INotificationDAO } from './notificationDAO.interface';

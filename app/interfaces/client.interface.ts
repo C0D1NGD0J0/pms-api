@@ -30,6 +30,8 @@ export interface IClientSettings {
   vendorPayoutMode?: 'express' | 'platform_hold';
   tenantFeatures?: ITenantFeatureSettings;
   requireDepositRefundApproval?: boolean; // When true, deposit refunds queue as PENDING_REFUND and require explicit PM/admin release
+  // PM's own on/off for the facility wallet; missing means on
+  facilityWallet?: { enabled: boolean };
   defaultCurrency?: string; // ISO 4217 — set from the signup country; every property is priced in it
   timeZone: string;
   lang: string;

@@ -16,6 +16,7 @@ export enum IUserRole {
   MANAGER = 'manager',
   TENANT = 'tenant',
   VENDOR = 'vendor',
+  OWNER = 'owner',
   ADMIN = 'admin',
   STAFF = 'staff',
 }
@@ -31,6 +32,7 @@ export const ROLES = {
   MANAGER: 'manager',
   STAFF: 'staff',
   TENANT: 'tenant',
+  OWNER: 'owner',
   VENDOR: 'vendor',
 } as const;
 
@@ -42,6 +44,7 @@ export type IUserRoleType =
   | 'super-admin'
   | 'admin'
   | 'tenant'
+  | 'owner'
   | 'manager'
   | 'staff'
   | 'landlord'
@@ -63,7 +66,7 @@ export const ROLE_GROUPS = {
   PROPERTY_VERIFICATION_ROLES: [ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.MANAGER],
   PROPERTY_STAFF_ROLES: [ROLES.STAFF],
   BILLING_ROLES: [ROLES.ROOT_ADMIN, ROLES.SUPER_ADMIN],
-  EXTERNAL_ROLES: [ROLES.TENANT, ROLES.VENDOR],
+  EXTERNAL_ROLES: [ROLES.TENANT, ROLES.OWNER, ROLES.VENDOR],
 } as const;
 
 /**
@@ -99,7 +102,7 @@ export const RoleHelpers = {
   },
 
   /**
-   * Check if a role is an external role (tenant/vendor)
+   * Check if a role is an external role (tenant/owner/vendor)
    */
   isExternalRole: (role: string): boolean => {
     return ROLE_GROUPS.EXTERNAL_ROLES.includes(role as any);
@@ -131,6 +134,7 @@ export const ROLE_PRIORITY: IUserRoleType[] = [
   'manager',
   'staff',
   'tenant',
+  'owner',
   'vendor',
 ];
 
@@ -154,10 +158,14 @@ export const ROLE_VALIDATION = {
   EXTERNAL_ROLES: [...ROLE_GROUPS.EXTERNAL_ROLES] as [string, ...string[]],
   // Roles that can be granted by invitation. Account-owner roles (super-admin,
   // root-admin) are never invitable.
-  INVITABLE_ROLES: [ROLES.ADMIN, ROLES.MANAGER, ROLES.STAFF, ROLES.TENANT, ROLES.VENDOR] as [
-    string,
-    ...string[],
-  ],
+  INVITABLE_ROLES: [
+    ROLES.ADMIN,
+    ROLES.MANAGER,
+    ROLES.STAFF,
+    ROLES.TENANT,
+    ROLES.OWNER,
+    ROLES.VENDOR,
+  ] as [string, ...string[]],
 } as const;
 
 export default ROLES;

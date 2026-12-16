@@ -229,10 +229,8 @@ export class ClientDAO extends BaseDAO<IClientDocument> implements IClientDAO {
       }
 
       const baseQuery: QueryFilter<IUserDocument> = {
-        'cuids.cuid': cuid,
-        'cuids.isConnected': true,
+        cuids: { $elemMatch: { cuid, isConnected: true, roles: { $in: rolesToQuery } } } as any,
         deletedAt: null,
-        'cuids.roles': { $in: rolesToQuery } as any,
         ...(status && { isActive: status === 'active' }),
       };
 

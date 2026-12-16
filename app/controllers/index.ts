@@ -6,6 +6,7 @@ export * from './OffboardingController';
 export * from './InvitationController';
 export * from './InspectionController';
 export * from './PropertyController';
+export * from './FacilityController';
 export * from './MetricsController';
 export * from './PaymentController';
 export * from './WebhookController';

@@ -1,4 +1,4 @@
-import { sendInvitationSchema } from '@shared/validations/InvitationValidation/schemas';
+import { invitationDataSchema as sendInvitationSchema } from '@shared/validations/InvitationValidation/schemas';
 
 describe('sendInvitationSchema — linkedVendorUid', () => {
   it('flags a malformed vendor id as corrupted data and names the value', () => {

@@ -9,13 +9,34 @@ import {
   PropertyUnitTypeEnum,
 } from '@interfaces/propertyUnit.interface';
 
-// Unit Owner Schema - for condo ownership tracking
+// Unit Owner Schema - for condo ownership tracking. When the owner is a platform user
+// (role `owner`), `user` links them and `facility` bills them for the building's services.
 const UnitOwnerSchema = new Schema(
   {
     name: { type: String, trim: true },
     email: { type: String, trim: true, lowercase: true },
     phone: { type: String, trim: true },
     notes: { type: String, trim: true, maxlength: 500 },
+    user: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    facility: {
+      enabled: { type: Boolean, default: false },
+      // This owner's wallet id; a new owner (or re-enrolment after settling) gets a new one
+      accountId: { type: String, default: null },
+      overrides: [
+        {
+          itemKey: { type: String, required: true },
+          amountInCents: { type: Number, min: 0, required: true },
+          _id: false,
+        },
+      ],
+      acceptedPaymentMethod: {
+        type: String,
+        enum: ['auto-debit', 'cash', 'e-transfer', 'check', 'bank-transfer'],
+      },
+      paymentInstructions: { type: String, trim: true, maxlength: 1000 },
+      enrolledAt: { type: Date, default: null },
+      settledAt: { type: Date, default: null },
+    },
   },
   { _id: false }
 );
@@ -80,9 +101,10 @@ const PropertyUnitSchema = new Schema<IPropertyUnitDocument>(
         enum: Object.values(CURRENCIES),
         default: 'USD',
       },
+      // Missing for units owned by someone else, which the PM never rents out
       rentAmount: {
         type: Number,
-        required: true,
+        default: 0,
         min: 0,
       },
       securityDeposit: {
@@ -254,6 +276,8 @@ PropertyUnitSchema.index(
   { unique: true, partialFilterExpression: { deletedAt: null } }
 );
 PropertyUnitSchema.index({ cuid: 1, status: 1 });
+PropertyUnitSchema.index({ cuid: 1, 'unitOwner.user': 1 }, { sparse: true });
+PropertyUnitSchema.index({ propertyId: 1, 'unitOwner.facility.enabled': 1 });
 PropertyUnitSchema.index({ propertyId: 1, floor: 1, unitNumber: 1 }); // For sorted unit queries
 
 PropertyUnitSchema.virtual('leases', {

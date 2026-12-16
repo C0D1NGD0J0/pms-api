@@ -56,6 +56,8 @@ export interface ICurrentUser {
   client: {
     clientSettings?: any;
     tenantFeatures?: import('@interfaces/client.interface').ITenantFeatureSettings;
+    // PM's facility wallet on/off (plan entitlement is separate, in clientEntitlements)
+    facilityWalletEnabled?: boolean;
     suspension?: import('@interfaces/client.interface').IClientSuspension;
     cuid: string;
     displayname: string;
@@ -296,6 +298,17 @@ export interface ITenantStats {
   total: number;
 }
 
+export interface ITenantFilterOptions extends IUserFilterOptions {
+  connectionStatus?: 'connected' | 'disconnected' | 'all'; // Filter by connection status
+  backgroundCheckStatus?: BackgroundCheckStatus;
+  moveInDateRange?: { start: Date; end: Date };
+  leaseStatus?: LeaseStatusType;
+  rentStatus?: RentStatus;
+  propertyId?: string;
+  userIds?: string[]; // Restrict to these tenant user ids (staff limited to assigned properties)
+  unitType?: string;
+}
+
 export interface IUser {
   passwordResetTokenExpiresAt: Date | number | null;
   activationTokenExpiresAt: Date | number | null;
@@ -355,16 +368,6 @@ export interface FilteredUserVendorInfo
   serviceType?: string;
   rating?: number;
   vuid?: string;
-}
-
-export interface ITenantFilterOptions extends IUserFilterOptions {
-  connectionStatus?: 'connected' | 'disconnected' | 'all'; // Filter by connection status
-  backgroundCheckStatus?: BackgroundCheckStatus;
-  moveInDateRange?: { start: Date; end: Date };
-  leaseStatus?: LeaseStatusType;
-  rentStatus?: RentStatus;
-  propertyId?: string;
-  unitType?: string;
 }
 
 export interface FilteredUserTableData extends Pick<IUser, 'email'> {

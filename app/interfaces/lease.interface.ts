@@ -2,6 +2,7 @@ import { Document, Types } from 'mongoose';
 
 import { AddressDetails } from './property.interface';
 import { IPaymentListItem } from './payments.interface';
+import { ILeaseFacilitySettings } from './facility.interface';
 
 export enum LeaseStatus {
   READY_FOR_SIGNATURE = 'ready_for_signature',
@@ -252,6 +253,27 @@ export interface ILeaseDocument extends Document, ILease {
   id: string;
 }
 
+export interface ILeaseFees {
+  acceptedPaymentMethod?: PaymentMethodType;
+  // Who pays the bank (ACH/PAD) processing fee; only applies to auto-debit leases
+  processingFeePayer?: ProcessingFeePayer;
+  paymentFrequency?: RentPaymentFrequency; // missing = monthly
+  // Prepaid facility wallet (diesel, security, water…). Billed separately from rent.
+  facility?: ILeaseFacilitySettings;
+  // Shown to the tenant for offline payments (e.g. the landlord's bank details for a wire)
+  paymentInstructions?: string;
+  lateFeePercentage?: number;
+  // Annual leases: the amount billed once per lease-year. rentAmount is then annual / 12.
+  annualRentAmount?: number;
+  lateFeeType?: LateFeeType;
+  securityDeposit: number;
+  lateFeeAmount?: number;
+  lateFeeDays?: number;
+  rentAmount: number; // always the monthly amount
+  rentDueDay: number; // 1-31; annual leases are due on the start-date anniversary instead
+  currency: string;
+}
+
 /**
  * Pre-calculated renewal information for active/draft_renewal leases.
  * Only included in lease response when status is 'active' or 'draft_renewal'.
@@ -277,25 +299,6 @@ export interface IRenewalMetadata {
   daysUntilExpiry: number;
   isEligible: boolean;
   canRenew: boolean;
-}
-
-export interface ILeaseFees {
-  acceptedPaymentMethod?: PaymentMethodType;
-  // Who pays the bank (ACH/PAD) processing fee; only applies to auto-debit leases
-  processingFeePayer?: ProcessingFeePayer;
-  paymentFrequency?: RentPaymentFrequency; // missing = monthly
-  // Shown to the tenant for offline payments (e.g. the landlord's bank details for a wire)
-  paymentInstructions?: string;
-  lateFeePercentage?: number;
-  // Annual leases: the amount billed once per lease-year. rentAmount is then annual / 12.
-  annualRentAmount?: number;
-  lateFeeType?: LateFeeType;
-  securityDeposit: number;
-  lateFeeAmount?: number;
-  lateFeeDays?: number;
-  rentAmount: number; // always the monthly amount
-  rentDueDay: number; // 1-31; annual leases are due on the start-date anniversary instead
-  currency: string;
 }
 
 /**

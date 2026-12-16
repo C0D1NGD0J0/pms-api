@@ -137,9 +137,12 @@ export class MaintenanceRequestDAO
       vendorUserId?: string;
       assignedTechnicianUserId?: string;
       managedByUserId?: string;
+      // Unit owners: only requests for the units they own
+      unitIds?: Types.ObjectId[];
     }
   ): Promise<IMaintenanceStats> {
     const matchStage: QueryFilter<IMaintenanceRequestDocument> = { cuid, deletedAt: null };
+    if (opts?.unitIds) matchStage.propertyUnitId = { $in: opts.unitIds };
     if (opts?.propertyId) matchStage.propertyId = new Types.ObjectId(opts.propertyId);
     if (opts?.tenantUserId) matchStage.tenantId = new Types.ObjectId(opts.tenantUserId);
     if (opts?.vendorUserId) matchStage.vendorId = new Types.ObjectId(opts.vendorUserId);

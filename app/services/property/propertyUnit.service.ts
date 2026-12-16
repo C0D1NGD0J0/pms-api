@@ -453,7 +453,12 @@ export class PropertyUnitService {
         );
       }
       if (!unit.fees?.rentAmount && changes.fees?.rentAmount === undefined) {
-        addError('status', 'Occupied units must have a rental amount');
+        // An owner living in (or using) their own unit pays no rent
+        const isOwnerHeld = await this.propertyUnitDAO.findFirst({
+          _id: unit._id,
+          unitOwner: { $exists: true, $ne: null },
+        });
+        if (!isOwnerHeld) addError('status', 'Occupied units must have a rental amount');
       }
     }
 

@@ -72,9 +72,14 @@ export const CurrentUser = {
     return u.client.role === ROLES.TENANT;
   },
 
+  /** External unit owner billed for facility services (no lease). */
+  isOwner(u: ICurrentUser): boolean {
+    return u.client.role === ROLES.OWNER;
+  },
+
   // ── Generic ────────────────────────────────────────────────────────────────
 
-  /** Vendor or tenant (external portal users). */
+  /** Tenant, owner or vendor (external portal users). */
   isExternal(u: ICurrentUser): boolean {
     return ROLE_GROUPS.EXTERNAL_ROLES.includes(u.client.role as any);
   },

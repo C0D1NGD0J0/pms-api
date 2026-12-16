@@ -673,6 +673,48 @@ describe('UserDAO Integration Tests', () => {
       expect(result.items).toHaveLength(2);
     });
 
+    it('should not list a user who is a tenant only in another client', async () => {
+      // Erin is staff here but a tenant elsewhere — the tenant role must belong to THIS client
+      await User.create({
+        uid: 'uid-staff-erin',
+        email: 'erin.staff@example.com',
+        password: 'hashed',
+        isActive: true,
+        activecuid: cuid,
+        cuids: [
+          { cuid, roles: [ROLES.STAFF], isConnected: true, clientDisplayName: 'Test Client' },
+          {
+            cuid: 'OTHER_CLIENT',
+            roles: [ROLES.TENANT],
+            isConnected: true,
+            clientDisplayName: 'Other Client',
+          },
+        ],
+      });
+
+      const result = await userDAO.getTenantsByClient(cuid, {}, { limit: 10 });
+
+      expect(result.items.map((u: any) => u.email)).not.toContain('erin.staff@example.com');
+      expect(result.items).toHaveLength(2);
+    });
+
+    it('should not list unit owners as tenants', async () => {
+      await User.create({
+        uid: 'uid-owner-olu',
+        email: 'olu.owner@example.com',
+        password: 'hashed',
+        isActive: true,
+        activecuid: cuid,
+        cuids: [
+          { cuid, roles: [ROLES.OWNER], isConnected: true, clientDisplayName: 'Test Client' },
+        ],
+      });
+
+      const result = await userDAO.getTenantsByClient(cuid, {}, { limit: 10 });
+
+      expect(result.items).toHaveLength(2);
+    });
+
     it('should return no results for a non-matching search term', async () => {
       const result = await userDAO.getTenantsByClient(
         cuid,

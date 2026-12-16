@@ -9,6 +9,7 @@ export * from './InvitationValidation';
 export * from './GuestPassValidation';
 export * from './PropertyValidation';
 export * from './PaymentsValidation';
+export * from './FacilityValidation';
 export * from './MetricsValidation';
 export * from './ProfileValidation';
 export * from './ExpenseValidation';

@@ -18,10 +18,12 @@ import { MetricsSnapshot } from '@models/metrics/metrics.model';
 import Subscription from '@models/subscription/subscription.model';
 import Notification from '@models/notification/notification.model';
 import PropertyUnit from '@models/property-unit/propertyUnit.model';
+import FacilityLedgerEntry from '@models/facility/facilityLedgerEntry.model';
 import { PaymentProcessor } from '@models/paymentProcessor/paymentProcessor.model';
 import MaintenanceRequest from '@models/maintenanceRequest/maintenanceRequest.model';
 
 export {
+  FacilityLedgerEntry,
   MaintenanceRequest,
   PaymentProcessor,
   MetricsSnapshot,

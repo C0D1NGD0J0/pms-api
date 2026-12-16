@@ -7,6 +7,7 @@ import { VendorDAO } from '@dao/vendorDAO';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
+import { ForbiddenError } from '@shared/customErrors';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import InvoiceModel from '@models/invoice/invoice.model';
 import { ROLES } from '@shared/constants/roles.constants';
@@ -724,6 +725,127 @@ describe('MaintenanceRequestService', () => {
       expect(result.success).toBe(true);
       expect(result.data.items.length).toBe(1);
       expect((result.data.items[0].tenantId as any)?._id.toString()).toBe(tenant1._id.toString());
+    });
+  });
+
+  describe('unit owners (no lease)', () => {
+    /** A building with two units: the owner owns one, the other belongs to someone else. */
+    const setupOwnedUnit = async () => {
+      const client = await createTestClient();
+      const property = await createTestProperty(client.cuid, client._id);
+      const owner = await createTestUser(client.cuid, { roles: [ROLES.OWNER] });
+      const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+      const ownedUnit = await createTestPropertyUnit(client.cuid, property._id, {
+        unitNumber: '5',
+      });
+      const otherUnit = await createTestPropertyUnit(client.cuid, property._id, {
+        unitNumber: '6',
+      });
+      await PropertyUnit.updateOne(
+        { _id: ownedUnit._id },
+        { $set: { unitOwner: { name: 'Ada Okafor', user: owner._id } } }
+      );
+      return {
+        client,
+        property,
+        owner,
+        ownedUnit,
+        otherUnit,
+        ownerCtx: mockRequestContext(owner, client.cuid) as any,
+        managerCtx: mockRequestContext(manager, client.cuid) as any,
+      };
+    };
+
+    const requestFor = (pid: string, puid?: string, title = 'Leaking kitchen tap') => ({
+      pid,
+      ...(puid ? { puid } : {}),
+      title,
+      description: { text: 'Water drips from the kitchen tap all night' },
+      category: MaintenanceCategory.PLUMBING,
+      permissionToEnter: true,
+      media: [],
+    });
+
+    it('lets an owner report an issue with their own unit, and records them as the resident', async () => {
+      const { property, ownedUnit, owner, ownerCtx } = await setupOwnedUnit();
+      const service = setupService();
+
+      const result = await service.createRequest(
+        ownerCtx,
+        requestFor(property.pid, ownedUnit.puid)
+      );
+
+      expect(result.data.tenantId?.toString()).toBe(owner._id.toString());
+      expect(result.data.propertyUnitId?.toString()).toBe(ownedUnit._id.toString());
+    });
+
+    it("refuses an owner's request for a unit they don't own, or with no unit", async () => {
+      const { property, otherUnit, ownerCtx } = await setupOwnedUnit();
+      const service = setupService();
+
+      await expect(
+        service.createRequest(ownerCtx, requestFor(property.pid, otherUnit.puid))
+      ).rejects.toThrow(ForbiddenError);
+      await expect(service.createRequest(ownerCtx, requestFor(property.pid))).rejects.toThrow(
+        ForbiddenError
+      );
+    });
+
+    it('shows an owner only the requests for their units, including ones staff filed', async () => {
+      const { property, ownedUnit, otherUnit, ownerCtx, managerCtx } = await setupOwnedUnit();
+      const service = setupService();
+      await service.createRequest(
+        managerCtx,
+        requestFor(property.pid, ownedUnit.puid, 'Staff: roof leak above unit 5')
+      );
+      await service.createRequest(
+        managerCtx,
+        requestFor(property.pid, otherUnit.puid, 'Staff: unit 6 door')
+      );
+
+      const mine = await service.listRequests(ownerCtx, {}, { page: 1, limit: 10 });
+      expect(mine.data.items.map((item: any) => item.title)).toEqual([
+        'Staff: roof leak above unit 5',
+      ]);
+
+      // Asking for another unit narrows the list; it never widens it
+      const other = await service.listRequests(
+        ownerCtx,
+        { puid: otherUnit.puid },
+        { page: 1, limit: 10 }
+      );
+      expect(other.data.items).toHaveLength(0);
+    });
+
+    it("refuses to show or cancel a request for someone else's unit", async () => {
+      const { property, otherUnit, ownerCtx, managerCtx } = await setupOwnedUnit();
+      const service = setupService();
+      const created = await service.createRequest(
+        managerCtx,
+        requestFor(property.pid, otherUnit.puid)
+      );
+
+      await expect(service.getRequest(ownerCtx, created.data.mruid)).rejects.toThrow();
+      await expect(service.cancelRequest(ownerCtx, created.data.mruid, {})).rejects.toThrow(
+        ForbiddenError
+      );
+    });
+
+    it('lets an owner cancel their own request but not change its status', async () => {
+      const { property, ownedUnit, ownerCtx } = await setupOwnedUnit();
+      const service = setupService();
+      const created = await service.createRequest(
+        ownerCtx,
+        requestFor(property.pid, ownedUnit.puid)
+      );
+
+      await expect(
+        service.updateStatus(ownerCtx, created.data.mruid, {
+          status: MaintenanceRequestStatus.IN_PROGRESS,
+        } as any)
+      ).rejects.toThrow(ForbiddenError);
+      const cancelled = await service.cancelRequest(ownerCtx, created.data.mruid, {});
+      expect(cancelled.success).toBe(true);
     });
   });
 

@@ -430,6 +430,11 @@ export class SubscriptionPlanConfig {
     };
   }
 
+  /** Estimated Anthropic spend (USD) a client on this plan may use per calendar month. */
+  public getAIMonthlyBudgetUSD(planName: PlanName): number {
+    return this.getConfig(planName).limits.aiMonthlyBudgetUSD ?? 0;
+  }
+
   public getManualRecordQuota(planName: PlanName): number {
     const config = this.getConfig(planName);
     return (

@@ -190,6 +190,81 @@ describe('Subscription Entitlements', () => {
     });
   });
 
+  // ── Facility wallet plan gating + platform flag ────────────────────────
+
+  describe('facilityWallet entitlement', () => {
+    const buildService = (facilityFlagEnabled?: boolean) =>
+      new SubscriptionService({
+        subscriptionDAO: mockSubscriptionDAO,
+        subscriptionCache: mockSubscriptionCache,
+        clientDAO: mockClientDAO,
+        authCache: mockAuthCache,
+        sseService: mockSSEService,
+        userDAO: {} as any,
+        emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() } as any,
+        propertyDAO: {} as any,
+        propertyUnitDAO: {} as any,
+        paymentProcessorDAO: {} as any,
+        paymentGatewayService: {} as any,
+        emailQueue: {} as any,
+        subscriptionWebhookService: {} as any,
+        ...(facilityFlagEnabled !== undefined && {
+          featureFlagService: { isEnabled: jest.fn().mockReturnValue(facilityFlagEnabled) } as any,
+        }),
+      });
+
+    const portfolioSubscription = { ...mockSubscription, planName: 'portfolio' as const };
+
+    it('is included on portfolio and enterprise only', () => {
+      expect(subscriptionPlanConfig.getConfig('essential').features.facilityWallet).toBe(false);
+      expect(subscriptionPlanConfig.getConfig('growth').features.facilityWallet).toBe(false);
+      expect(subscriptionPlanConfig.getConfig('portfolio').features.facilityWallet).toBe(true);
+      expect(subscriptionPlanConfig.getConfig('enterprise').features.facilityWallet).toBe(true);
+    });
+
+    it('stays enabled for a portfolio client when the platform flag is on', async () => {
+      mockSubscriptionCache.getEntitlements.mockResolvedValue({ success: false, data: null });
+      mockSubscriptionDAO.findFirst.mockResolvedValue(portfolioSubscription as any);
+      mockSubscriptionCache.cacheEntitlements.mockResolvedValue({ success: true } as any);
+
+      const result = await buildService(true).getSubscriptionEntitlements(testCuid, 'admin');
+
+      expect(result.data?.entitlements.facilityWallet).toBe(true);
+    });
+
+    it('is switched off for a portfolio client when the platform flag is off', async () => {
+      mockSubscriptionCache.getEntitlements.mockResolvedValue({ success: false, data: null });
+      mockSubscriptionDAO.findFirst.mockResolvedValue(portfolioSubscription as any);
+      mockSubscriptionCache.cacheEntitlements.mockResolvedValue({ success: true } as any);
+
+      const result = await buildService(false).getSubscriptionEntitlements(testCuid, 'admin');
+
+      expect(result.data?.entitlements.facilityWallet).toBe(false);
+      // The plan's real entitlements are cached so turning the flag back on needs no cache clear
+      expect(mockSubscriptionCache.cacheEntitlements).toHaveBeenCalledWith(
+        testCuid,
+        expect.objectContaining({
+          entitlements: expect.objectContaining({ facilityWallet: true }),
+        })
+      );
+    });
+
+    it('applies the platform flag to cached entitlements too', async () => {
+      mockSubscriptionCache.getEntitlements.mockResolvedValue({
+        success: true,
+        data: {
+          ...expectedEntitlements,
+          entitlements: { ...growthFeatures, facilityWallet: true },
+        } as any,
+      });
+
+      const result = await buildService(false).getSubscriptionEntitlements(testCuid, 'admin');
+
+      expect(result.data?.entitlements.facilityWallet).toBe(false);
+      expect(mockSubscriptionDAO.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
   // ── Webhook cache invalidation ────────────────────────
 
   describe('Webhook cache invalidation', () => {

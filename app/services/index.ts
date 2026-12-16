@@ -32,6 +32,13 @@ export {
   StripeService,
 } from './external/index';
 export {
+  ReportAnalysisAIService,
+  MeterReadingAIService,
+  InvoiceAIService,
+  AICostService,
+  AIService,
+} from './ai';
+export {
   MaintenanceInvoiceService,
   MaintenanceRequestService,
   VendorSuggestionService,
@@ -41,7 +48,6 @@ export {
   subscriptionPlanConfig,
   SubscriptionService,
 } from './subscription';
-export { ReportAnalysisAIService, InvoiceAIService, AICostService, AIService } from './ai';
 export { InspectionReportService } from './inspection/inspectionReport.service';
 export { InspectionAIService } from './inspection/inspectionAI.service';
 export { OffboardingService } from './offboarding/offboarding.service';
@@ -63,6 +69,7 @@ export { MediaUploadService } from './mediaUpload';
 export { InvitationService } from './invitation';
 export { PermissionService } from './permission';
 export { GuestPassService } from './guestpass';
+export { FacilityService } from './facility';
 export { PushService } from './pushService';
 export { ProfileService } from './profile';
 export { SMSService } from './smsService';

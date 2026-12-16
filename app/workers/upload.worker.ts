@@ -27,6 +27,7 @@ type FileUpdater = { updateMany(filter: object, update: object): Promise<unknown
  */
 const FILE_REFERENCES: Record<string, { dao: string; arrays?: string[]; singles?: string[] }> = {
   expense: { dao: 'expenseDAO', singles: ['receipt'] },
+  facility: { dao: 'facilityLedgerDAO', singles: ['meterReading.photo'] },
   payment: { dao: 'paymentDAO', singles: ['receipt'] },
   profile: { dao: 'profileDAO', singles: ['personalInfo.avatar'] },
   'property-unit': { dao: 'propertyUnitDAO', arrays: ['media.photos'] },

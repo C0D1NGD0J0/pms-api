@@ -1,3 +1,4 @@
+import { ForbiddenError } from '@shared/customErrors';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { InvoiceAIService } from '@services/ai/invoiceAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
@@ -118,6 +119,26 @@ describe('InvoiceAIService', () => {
       expect(result.success).toBe(false);
       expect(result.data).toBeNull();
       expect(result.message).toBeDefined();
+    });
+
+    it('returns the budget message when the monthly AI budget is used up', async () => {
+      (mockFeatureFlagService.isEnabled as jest.Mock).mockReturnValue(true);
+      (mockAnthropicService.createVisionMessage as jest.Mock).mockReturnValue(
+        Promise.reject(new ForbiddenError({ message: 'AI budget reached' }))
+      );
+
+      const result = await service.extractInvoiceData(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'test-cuid'
+      );
+
+      expect(result).toEqual({ success: false, data: null, message: 'AI budget reached' });
+      expect(mockAnthropicService.createVisionMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ usage: { cuid: 'test-cuid', feature: 'invoiceScanning' } })
+      );
     });
 
     it('returns failure when confidence is below threshold', async () => {
@@ -370,5 +391,43 @@ describe('InvoiceAIService', () => {
         expect(result.data!.currency).toBe('EUR');
       });
     });
+  });
+});
+
+describe('InvoiceAIService.stripJpegExif', () => {
+  const jpeg = (...bytes: number[]) => Buffer.from(bytes);
+
+  it('removes an APP1 (EXIF) segment and keeps the rest', () => {
+    const input = jpeg(
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xe1,
+      0x00,
+      0x04,
+      0xaa,
+      0xbb, // APP1 (EXIF), length 4
+      0xff,
+      0xda,
+      0x01,
+      0x02, // SOS + image data
+      0xff,
+      0xd9 // EOI
+    );
+    expect(InvoiceAIService.stripJpegExif(input, 'image/jpeg')).toEqual(
+      jpeg(0xff, 0xd8, 0xff, 0xda, 0x01, 0x02, 0xff, 0xd9)
+    );
+  });
+
+  it.each([
+    ['start marker straight to end marker', jpeg(0xff, 0xd8, 0xff, 0xd9)],
+    ['a truncated segment header', jpeg(0xff, 0xd8, 0xff, 0xe1, 0x00)],
+  ])('does not throw on %s', (_label, input) => {
+    expect(() => InvoiceAIService.stripJpegExif(input, 'image/jpeg')).not.toThrow();
+  });
+
+  it('leaves non-JPEG files untouched', () => {
+    const png = jpeg(0x89, 0x50, 0x4e, 0x47);
+    expect(InvoiceAIService.stripJpegExif(png, 'image/png')).toBe(png);
   });
 });

@@ -945,7 +945,13 @@ describe('PaymentService - getPaymentStats', () => {
     expect(mockPaymentDAO.list).toHaveBeenLastCalledWith(
       {
         $and: [
-          { cuid: CUID, deletedAt: null, vendorId: { $exists: false } },
+          {
+            cuid: CUID,
+            deletedAt: null,
+            vendorId: { $exists: false },
+            // Facility wallet top-ups are prepaid tenant money, not revenue
+            paymentType: { $ne: PaymentRecordType.FACILITY_TOPUP },
+          },
           { _id: { $gt: fullPage[999]._id } },
         ],
       },
@@ -1161,6 +1167,19 @@ describe('PaymentService - listPayments (tenant scope)', () => {
     } as any;
 
     await paymentService.listPayments(CUID, { tenantUid: 'SOMEONE-ELSE' }, tenantContext);
+
+    expect(mockUserDAO.findFirst).not.toHaveBeenCalled();
+    expect(mockPaymentDAO.list.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ tenant: TENANT_PROFILE_ID })
+    );
+  });
+
+  it('scopes a unit owner to their own payments, ignoring a requested tenant', async () => {
+    const ownerContext = {
+      currentuser: { sub: TENANT_USER_ID.toString(), client: { role: 'owner' } },
+    } as any;
+
+    await paymentService.listPayments(CUID, { tenantUid: 'SOMEONE-ELSE' }, ownerContext);
 
     expect(mockUserDAO.findFirst).not.toHaveBeenCalled();
     expect(mockPaymentDAO.list.mock.calls[0][0]).toEqual(
@@ -4364,7 +4383,7 @@ describe('PaymentService - autoChargeOverdueMaintenancePayments', () => {
     await (paymentService as any).paymentCronService.autoChargeOverdueMaintenancePayments();
 
     const [query] = mockPaymentDAO.list.mock.calls[0] as [any];
-    expect(query.paymentType.$in).toEqual(
+    expect(query.$or[0].paymentType.$in).toEqual(
       expect.arrayContaining([PaymentRecordType.MAINTENANCE, PaymentRecordType.LATE_FEE])
     );
     expect(query.gatewayPaymentId).toBeUndefined();

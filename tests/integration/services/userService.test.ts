@@ -1,11 +1,16 @@
+import { Types } from 'mongoose';
 import { UserService } from '@services/user/user.service';
 import { ROLES } from '@shared/constants/roles.constants';
 import { IBaseUserProfile } from '@interfaces/user.interface';
 import { mockQueueFactory } from '@tests/setup/externalMocks';
 import { VendorService } from '@services/vendor/vendor.service';
 import { beforeAll, describe, expect, it } from '@jest/globals';
-import { createTestTenantUser } from '@tests/setup/testFactories';
 import { PermissionService } from '@services/permission/permission.service';
+import {
+  createTestTenantUser,
+  createTestProperty,
+  createTestLease,
+} from '@tests/setup/testFactories';
 import {
   MaintenanceRequest,
   PropertyUnit,
@@ -14,6 +19,7 @@ import {
   Profile,
   Client,
   Vendor,
+  Lease,
   User,
 } from '@models/index';
 import {
@@ -24,11 +30,13 @@ import {
   ProfileDAO,
   ClientDAO,
   VendorDAO,
+  LeaseDAO,
   UserDAO,
 } from '@dao/index';
 
 import {
   setupAllExternalMocks,
+  clearTestDatabase,
   createTestClient,
   SeededTestData,
   seedTestData,
@@ -423,5 +431,58 @@ describe('UserService Integration Tests - Read Operations', () => {
 
       expect(result).toBeNull();
     });
+  });
+});
+
+describe('UserService Integration Tests - tenants on assigned properties', () => {
+  let seededData: SeededTestData;
+  let userService: UserService;
+
+  beforeAll(async () => {
+    setupAllExternalMocks();
+    await clearTestDatabase();
+    seededData = await seedTestData();
+    const services = setupServices();
+    userService = services.userService;
+    // Real lease lookups for this suite (the shared setup mocks leaseDAO)
+    (userService as any).leaseDAO = new LeaseDAO({ leaseModel: Lease });
+  });
+
+  it('returns only tenants with an active lease on properties the staff member is assigned to', async () => {
+    const { cuid, _id: clientId } = seededData.clients.client1;
+    const staffId = new Types.ObjectId();
+    const assignedProperty = await createTestProperty(cuid, clientId);
+    const otherProperty = await createTestProperty(cuid, clientId);
+    await Property.updateOne({ _id: assignedProperty._id }, { $set: { assignedStaff: [staffId] } });
+
+    const leaseOn = async (propertyId: Types.ObjectId, status: string) => {
+      const tenant = await createTestTenantUser(cuid, clientId);
+      const lease = await createTestLease(propertyId, tenant._id, cuid);
+      await Lease.collection.updateOne({ _id: lease._id }, { $set: { status } });
+      return tenant;
+    };
+    const visible = await leaseOn(assignedProperty._id as Types.ObjectId, 'active');
+    const otherBuilding = await leaseOn(otherProperty._id as Types.ObjectId, 'active');
+    const movedOut = await leaseOn(assignedProperty._id as Types.ObjectId, 'terminated');
+
+    const ids = await userService.getTenantIdsOnAssignedProperties(cuid, staffId.toString());
+
+    expect(ids).toEqual([visible._id.toString()]);
+    expect(ids).not.toContain(otherBuilding._id.toString());
+    expect(ids).not.toContain(movedOut._id.toString());
+
+    const list = await userService.getTenantsByClient(cuid, { userIds: ids }, {
+      limit: 50,
+      skip: 0,
+    } as any);
+    expect(list.data.items.map((item: any) => item.uid)).toEqual([visible.uid]);
+  });
+
+  it('returns nothing for staff with no assigned properties', async () => {
+    const ids = await userService.getTenantIdsOnAssignedProperties(
+      seededData.clients.client1.cuid,
+      new Types.ObjectId().toString()
+    );
+    expect(ids).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { Document, Types } from 'mongoose';
 
 import { CURRENCIES } from './utils.interface';
+import { IUnitOwnerFacilitySettings } from './facility.interface';
 
 export enum PropertyUnitStatusEnum {
   MAINTENANCE = 'maintenance',
@@ -142,6 +143,16 @@ export type PropertyUnitDocument = {
   url: string;
 };
 
+export interface IUnitOwner {
+  facility?: IUnitOwnerFacilitySettings;
+  // Set when the owner is a platform user (role `owner`) who can log in and be billed
+  user?: Types.ObjectId | null;
+  email?: string;
+  phone?: string;
+  notes?: string;
+  name?: string;
+}
+
 export type PropertyUnitInspection = {
   inspector: {
     name: string;
@@ -264,13 +275,6 @@ export interface IPropertyUnitFees {
   securityDeposit?: number;
   currency: CURRENCIES;
   rentAmount: number;
-}
-
-export interface IUnitOwner {
-  email?: string;
-  phone?: string;
-  notes?: string;
-  name?: string;
 }
 
 export type PropertyUnitStatus = 'available' | 'occupied' | 'reserved' | 'maintenance' | 'inactive';

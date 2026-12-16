@@ -51,7 +51,7 @@ const COMMON_FIELDS = [
  * Role allow-lists:
  *   - Employee (PM / admin / staff): full response
  *   - Vendor: own work + financials, no tenant PII or PM-internal fields
- *   - Tenant: minimal — status / scheduling / their invoice summary, no cost or PII
+ *   - Tenant / unit owner: minimal — status / scheduling / their invoice summary, no cost or PII
  */
 export function serializeMaintenanceRequest(
   data: Record<string, any>,
@@ -104,7 +104,8 @@ export function serializeMaintenanceRequest(
     return out;
   }
 
-  if (role === ROLES.TENANT) {
+  // Unit owners see the same trimmed view as tenants
+  if (role === ROLES.TENANT || role === ROLES.OWNER) {
     const out = pick(data, [...COMMON_FIELDS, 'assignedAt']);
 
     // Work order — tenant sees scope + status for context; estimated cost is hidden
@@ -180,7 +181,8 @@ export function serializeMaintenanceRequestListItem(
     return withPublicTechnician(rest);
   }
 
-  if (role === ROLES.TENANT) {
+  // Unit owners see the same trimmed view as tenants
+  if (role === ROLES.TENANT || role === ROLES.OWNER) {
     // Tenant list — strip all cost, PM-internal, and PII fields
     const {
       estimatedCost,

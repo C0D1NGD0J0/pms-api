@@ -1513,6 +1513,7 @@ export class RentPaymentService {
 
   private static readonly TENANT_PAYABLE_TYPES = new Set<PaymentRecordType>([
     PaymentRecordType.SECURITY_DEPOSIT,
+    PaymentRecordType.FACILITY_TOPUP,
     PaymentRecordType.MAINTENANCE,
     PaymentRecordType.LATE_FEE,
     PaymentRecordType.RENT,
@@ -1781,8 +1782,11 @@ export class RentPaymentService {
       const propertyAddress =
         (typeof addr === 'string' ? addr : addr?.fullAddress) ?? 'your property';
       const unitNumber = opts.lease.property?.unitNumber ?? '';
-      const paymentTypeLabel =
-        opts.paymentType === PaymentRecordType.LATE_FEE ? 'Late Fee' : 'Rent';
+      const paymentTypeLabels: Partial<Record<PaymentRecordType, string>> = {
+        [PaymentRecordType.FACILITY_TOPUP]: 'Facility Top-up',
+        [PaymentRecordType.LATE_FEE]: 'Late Fee',
+      };
+      const paymentTypeLabel = paymentTypeLabels[opts.paymentType] ?? 'Rent';
 
       const emailQueue = this.queueFactory.getQueue('emailQueue');
       await emailQueue.addJobToQueue(JOB_NAME.PAYMENT_REQUEST_EMAIL_JOB, {

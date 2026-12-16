@@ -11,6 +11,7 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { FacilityService } from '@services/facility/facility.service';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { StripeService } from '@services/external/stripe/stripe.service';
@@ -98,6 +99,8 @@ interface IConstructor {
   paymentCronService: PaymentCronService;
   rentPaymentService: RentPaymentService;
   emitterService: EventEmitterService;
+  // Credits the facility wallet when a manual top-up is verified; optional for tests
+  facilityService?: FacilityService;
   subscriptionDAO: SubscriptionDAO;
   propertyUnitDAO: PropertyUnitDAO;
   stripeService: StripeService;
@@ -152,6 +155,7 @@ export class PaymentService implements ICronProvider {
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly vendorDAO: VendorDAO;
   private readonly s3Service?: S3Service;
+  private readonly facilityService?: FacilityService;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
@@ -177,6 +181,7 @@ export class PaymentService implements ICronProvider {
     propertyDAO,
     vendorDAO,
     s3Service,
+    facilityService,
     invoiceDAO,
     paymentDAO,
     profileDAO,
@@ -201,6 +206,7 @@ export class PaymentService implements ICronProvider {
     this.propertyUnitDAO = propertyUnitDAO;
     this.vendorDAO = vendorDAO;
     this.s3Service = s3Service;
+    this.facilityService = facilityService;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
@@ -352,9 +358,11 @@ export class PaymentService implements ICronProvider {
               select: 'propertyId',
               populate: { path: 'propertyId', select: 'address name' },
             },
+            // Bills with no lease (e.g. an external owner's facility top-up)
+            { path: 'propertyId', select: 'address name' },
           ],
           projection:
-            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee tenantFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired',
+            'pytuid paymentMethod paymentType baseAmount processingFee applicationFee tenantFee platformRevenue status dueDate paidAt period failure receipt lineItems currency maintenanceRequestUid refund managerReviewRequired propertyId',
           skip,
           limit,
         },
@@ -389,6 +397,8 @@ export class PaymentService implements ICronProvider {
                 typeof mrProp.address === 'string' ? mrProp.address : mrProp.address?.fullAddress;
               return mrAddr || mrProp.name || 'Unknown Property';
             }
+            const directProperty = (payment as any).propertyId;
+            if (directProperty?.name) return directProperty.name;
             return 'Unknown Property';
           })(),
           amount: payment.baseAmount,
@@ -505,7 +515,7 @@ export class PaymentService implements ICronProvider {
 
       // Role-based ownership enforcement — external roles may only read their own records
       const callerRole = context?.currentuser?.client?.role;
-      if (callerRole === 'tenant') {
+      if (callerRole === ROLES.TENANT || callerRole === ROLES.OWNER) {
         const callerProfile = await this.profileDAO.findFirst({
           user: new Types.ObjectId(context!.currentuser.sub),
         });
@@ -672,6 +682,11 @@ export class PaymentService implements ICronProvider {
           },
           property: propertyInfo,
           leaseInfo,
+          // An external owner's facility bill has no lease: their unit and how to pay instead
+          ownerUnitInfo:
+            !payment.lease && payment.unitId
+              ? await this.getOwnerUnitInfo(cuid, payment.unitId)
+              : null,
           vendorPayout,
         },
         message: 'Payment retrieved successfully',
@@ -680,6 +695,24 @@ export class PaymentService implements ICronProvider {
       this.log.error('Error getting payment', error);
       throw error;
     }
+  }
+
+  /** Unit, property and payment instructions for a bill sent to an external unit owner. */
+  private async getOwnerUnitInfo(cuid: string, unitId: Types.ObjectId) {
+    const unit = await this.propertyUnitDAO.findFirst(
+      { _id: unitId, cuid },
+      { select: '+unitOwner' }
+    );
+    if (!unit?.unitOwner?.user) return null;
+    const property = await this.propertyDAO.findFirst({ _id: unit.propertyId, cuid });
+    return {
+      puid: unit.puid,
+      unitNumber: unit.unitNumber,
+      propertyName: property?.name ?? null,
+      address: property?.address?.fullAddress ?? null,
+      acceptedPaymentMethod: unit.unitOwner.facility?.acceptedPaymentMethod ?? null,
+      paymentInstructions: unit.unitOwner.facility?.paymentInstructions ?? null,
+    };
   }
 
   async getPaymentStats(
@@ -860,8 +893,14 @@ export class PaymentService implements ICronProvider {
     cuid: string,
     daoFilters: Record<string, any>
   ): Promise<IPaymentDocument[]> {
-    // Same exclusions as paymentDAO.findByCuid: soft-deleted and vendor expense records
-    const filter: Record<string, any> = { cuid, deletedAt: null, vendorId: { $exists: false } };
+    // Same exclusions as paymentDAO.findByCuid: soft-deleted and vendor expense records.
+    // Facility top-ups are prepaid wallet money, not revenue, so they stay out of these totals.
+    const filter: Record<string, any> = {
+      cuid,
+      deletedAt: null,
+      vendorId: { $exists: false },
+      paymentType: { $ne: PaymentRecordType.FACILITY_TOPUP },
+    };
     if (daoFilters.tenantId) filter.tenant = daoFilters.tenantId;
 
     const allPayments: IPaymentDocument[] = [];
@@ -1118,7 +1157,13 @@ export class PaymentService implements ICronProvider {
 
       const chargeToSettle = data.pytuid
         ? await this.getChargeToSettleOrThrow(cuid, data, tenantProfile._id, target.lease?._id)
-        : await this.findOpenChargeToSettle(cuid, data, tenantProfile._id, target.lease?._id);
+        : await this.findOpenChargeToSettle(
+            cuid,
+            data,
+            tenantProfile._id,
+            target.lease?._id,
+            target.unitObjectId
+          );
 
       let payment: IPaymentDocument;
       let manualEntryOutcome: ManualEntryOutcome;
@@ -1180,6 +1225,8 @@ export class PaymentService implements ICronProvider {
         );
       });
 
+      await this.creditFacilityWallet(payment);
+
       const paymentData = typeof payment.toObject === 'function' ? payment.toObject() : payment;
       return {
         success: true,
@@ -1193,6 +1240,20 @@ export class PaymentService implements ICronProvider {
       this.log.error('Error recording manual payment:', error);
       throw error;
     }
+  }
+
+  /**
+   * A verified manual facility top-up goes into the tenant's wallet. Unreviewed staff entries
+   * are skipped here and credited when a manager confirms them (reviewManualPayment).
+   */
+  private async creditFacilityWallet(payment: IPaymentDocument): Promise<void> {
+    if (!this.facilityService || payment.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    await this.facilityService.creditTopUp(payment).catch((err) => {
+      this.log.error(
+        { err, cuid: payment.cuid, pytuid: payment.pytuid },
+        'Could not credit the facility wallet for a manual top-up'
+      );
+    });
   }
 
   /**
@@ -1228,17 +1289,18 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * Profile._id that payment queries are scoped to. A tenant only ever sees their own payments
-   * (any requested tenant is ignored); staff may narrow to one tenant of this client by uid.
+   * Profile._id that payment queries are scoped to. A tenant or unit owner only ever sees their
+   * own payments (any requested tenant is ignored); staff may narrow to one tenant by uid.
    */
   private async resolveTenantProfileScope(
     cuid: string,
     context?: IRequestContext,
     tenantUid?: string
   ): Promise<Types.ObjectId | undefined> {
-    if (context?.currentuser?.client?.role === 'tenant') {
+    const callerRole = context?.currentuser?.client?.role;
+    if (callerRole === ROLES.TENANT || callerRole === ROLES.OWNER) {
       const profile = await this.getProfileOrThrow(
-        context.currentuser.sub,
+        context!.currentuser.sub,
         'Tenant profile not found'
       );
       return profile._id;
@@ -1364,7 +1426,8 @@ export class PaymentService implements ICronProvider {
     cuid: string,
     data: IManualPaymentFormData,
     tenantProfileId: Types.ObjectId,
-    leaseObjectId?: Types.ObjectId
+    leaseObjectId?: Types.ObjectId,
+    unitObjectId?: Types.ObjectId
   ): Promise<IPaymentDocument | null> {
     const baseFilter: QueryFilter<IPaymentDocument> = {
       cuid,
@@ -1385,6 +1448,17 @@ export class PaymentService implements ICronProvider {
         if (!leaseObjectId) return null;
         scope = { lease: leaseObjectId };
         isExactMatch = true;
+        break;
+      case PaymentRecordType.FACILITY_TOPUP:
+        if (leaseObjectId) {
+          scope = { lease: leaseObjectId, ...periodFilter };
+        } else if (unitObjectId) {
+          // An external owner's top-up has no lease: settle their open bill for the unit
+          scope = { lease: null, unitId: unitObjectId, tenant: tenantProfileId, ...periodFilter };
+        } else {
+          return null;
+        }
+        isExactMatch = hasPeriod;
         break;
       case PaymentRecordType.MAINTENANCE:
         scope = data.mruid
@@ -2261,6 +2335,7 @@ export class PaymentService implements ICronProvider {
       });
 
       this.log.info({ pytuid, cuid, reviewerId }, 'Manual payment reviewed and confirmed');
+      if (updated) await this.creditFacilityWallet(updated as IPaymentDocument);
       return {
         success: true,
         data: updated as IPaymentDocument,
@@ -2431,6 +2506,7 @@ export class PaymentService implements ICronProvider {
         PaymentRecordType.RENT,
         PaymentRecordType.MAINTENANCE,
         PaymentRecordType.LATE_FEE,
+        PaymentRecordType.FACILITY_TOPUP,
         PaymentRecordType.SECURITY_DEPOSIT, // Paystack accounts only — checked below
       ];
       if (!CARD_CHECKOUT_ALLOWED_TYPES.includes(payment.paymentType)) {
@@ -2483,6 +2559,7 @@ export class PaymentService implements ICronProvider {
         rent: 'Rent',
         maintenance: 'Maintenance',
         late_fee: 'Late Fee',
+        facility_topup: 'Facility Top-up',
       };
       const typeLabel = paymentTypeLabelMap[payment.paymentType] ?? 'Payment';
       const itemName = periodLabel ? `${typeLabel} — ${periodLabel}` : typeLabel;
@@ -2495,8 +2572,13 @@ export class PaymentService implements ICronProvider {
       // but card payments incur higher Stripe fees (2.9% + $0.30). We must
       // use the plan's card transaction fee (3.5-4.5%) to ensure the platform
       // covers Stripe's card processing cost from the application fee.
-      let cardApplicationFee = payment.applicationFee ?? 0;
-      if (!payment.paymentType || payment.paymentType !== PaymentRecordType.MAINTENANCE) {
+      // Facility wallet money is the tenant's prepaid funds — the platform takes no fee on it
+      const isFacilityTopUp = payment.paymentType === PaymentRecordType.FACILITY_TOPUP;
+      let cardApplicationFee = isFacilityTopUp ? 0 : (payment.applicationFee ?? 0);
+      if (
+        !isFacilityTopUp &&
+        (!payment.paymentType || payment.paymentType !== PaymentRecordType.MAINTENANCE)
+      ) {
         try {
           const subscription = await this.subscriptionDAO.findFirst({ cuid });
           if (subscription?.planName) {

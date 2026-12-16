@@ -55,14 +55,20 @@ describe('LeaseService - charges after a lease termination', () => {
     expect(cancelledIds()).toEqual([charge._id.toString()]);
   });
 
-  it('only looks at rent and late-fee charges due after the termination date', async () => {
+  it('only looks at rent, late-fee and facility top-up charges due after the termination date', async () => {
     await cancelCharges();
 
     expect(mockPaymentDAO.list).toHaveBeenCalledWith(
       expect.objectContaining({
         cuid: CUID,
         lease: leaseId,
-        paymentType: { $in: [PaymentRecordType.RENT, PaymentRecordType.LATE_FEE] },
+        paymentType: {
+          $in: [
+            PaymentRecordType.RENT,
+            PaymentRecordType.LATE_FEE,
+            PaymentRecordType.FACILITY_TOPUP,
+          ],
+        },
         dueDate: { $gt: terminationDate },
       }),
       expect.anything()

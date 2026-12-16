@@ -16,6 +16,7 @@ import {
   SMSValidations,
 } from '@shared/validations';
 import {
+  requireTenantDirectoryPermission,
   requirePermissionWithContext,
   requireUserManagement,
   requireUserPermission,
@@ -281,7 +282,7 @@ router.get(
   '/:cuid/filtered-tenants',
   basicLimiter(),
   isAuthenticated,
-  requirePermission(PermissionResource.USER, PermissionAction.LIST),
+  requireTenantDirectoryPermission(PermissionAction.LIST),
   validateRequest({
     params: ClientValidations.clientIdParam,
     query: UserValidations.userFilterQuery,
@@ -340,7 +341,7 @@ router
   .get(
     basicLimiter(),
     isAuthenticated,
-    requirePermission(PermissionResource.USER, PermissionAction.READ),
+    requireTenantDirectoryPermission(PermissionAction.READ),
     validateRequest({
       params: ClientValidations.clientIdParam.merge(ClientValidations.userIdParam),
     }),

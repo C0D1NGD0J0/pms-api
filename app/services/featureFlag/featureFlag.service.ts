@@ -24,8 +24,12 @@ export class FeatureFlagService {
         return envVariables.FEATURES.AI_ENABLED && envVariables.FEATURES.AI_REPORT_ANALYSIS_ENABLED;
       case FeatureFlag.PUSH_NOTIFICATIONS:
         return envVariables.FEATURES.PUSH_NOTIFICATIONS_ENABLED;
+      case FeatureFlag.AI_METER_READING:
+        return envVariables.FEATURES.AI_ENABLED && envVariables.FEATURES.AI_METER_READING_ENABLED;
       case FeatureFlag.INVOICE_WEBHOOK:
         return envVariables.FEATURES.INVOICE_WEBHOOK_ENABLED;
+      case FeatureFlag.FACILITY_WALLET:
+        return envVariables.FEATURES.FACILITY_WALLET_ENABLED;
       case FeatureFlag.INSPECTION:
         return envVariables.FEATURES.INSPECTION_ENABLED;
       case FeatureFlag.ESIGNATURE:

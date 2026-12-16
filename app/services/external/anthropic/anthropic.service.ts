@@ -1,16 +1,21 @@
 import Logger from 'bunyan';
+import { t } from '@shared/languages';
 import Anthropic from '@anthropic-ai/sdk';
 import { envVariables } from '@shared/config';
-import { createLogger, containsPII, redactPII } from '@utils/index';
+import { ForbiddenError } from '@shared/customErrors';
+import { AICostService } from '@services/ai/aiCost.service';
+import { estimateAICostUSD, createLogger, containsPII, redactPII } from '@utils/index';
 
 export interface AnthropicMessageResult {
   outputTokens: number;
   inputTokens: number;
   content: string;
+  costUSD: number;
   model: string;
 }
 
 export interface AnthropicMessageOptions {
+  usage?: AIUsageContext;
   temperature?: number;
   maxTokens?: number;
   model?: string;
@@ -18,14 +23,22 @@ export interface AnthropicMessageOptions {
 
 export type AnthropicContentBlock = Anthropic.Messages.ContentBlockParam;
 
+/** When passed, the call is checked against the client's monthly AI budget and its cost recorded. */
+export interface AIUsageContext {
+  feature: string;
+  cuid: string;
+}
+
 export class AnthropicService {
   private readonly log: Logger;
   private readonly client: Anthropic;
   private readonly defaultModel: string;
   private readonly defaultMaxTokens: number;
+  private readonly aiCostService: AICostService;
 
-  constructor() {
+  constructor({ aiCostService }: { aiCostService: AICostService }) {
     this.log = createLogger('AnthropicService');
+    this.aiCostService = aiCostService;
 
     if (!envVariables.ANTHROPIC.API_KEY) {
       this.log.warn('ANTHROPIC_API_KEY is not set — AI features will be unavailable');
@@ -51,6 +64,8 @@ export class AnthropicService {
       this.log.warn('PII patterns detected in AI input — redacted before sending');
     }
 
+    await this.ensureWithinBudget(opts?.usage);
+
     const model = opts?.model ?? this.defaultModel;
     const maxTokens = opts?.maxTokens ?? this.defaultMaxTokens;
 
@@ -62,15 +77,7 @@ export class AnthropicService {
       messages: [{ role: 'user', content: safeUser }],
     });
 
-    const textBlock = response.content.find((b) => b.type === 'text');
-    const content = textBlock?.type === 'text' ? textBlock.text : '';
-
-    return {
-      content,
-      inputTokens: response.usage.input_tokens,
-      outputTokens: response.usage.output_tokens,
-      model: response.model,
-    };
+    return this.buildResult(response, opts?.usage);
   }
 
   /**
@@ -101,6 +108,8 @@ export class AnthropicService {
       'Sending binary content to Anthropic vision API — caller asserts consent and data-handling compliance'
     );
 
+    await this.ensureWithinBudget(opts?.usage);
+
     const model = opts?.model ?? this.defaultModel;
     const maxTokens = opts?.maxTokens ?? this.defaultMaxTokens;
 
@@ -112,14 +121,49 @@ export class AnthropicService {
       messages: [{ role: 'user', content: contentBlocks as any }],
     });
 
+    return this.buildResult(response, opts?.usage);
+  }
+
+  private async ensureWithinBudget(usage?: AIUsageContext): Promise<void> {
+    if (!usage) return;
+
+    let allowed = true;
+    try {
+      ({ allowed } = await this.aiCostService.canAnalyze(usage.cuid));
+    } catch (error) {
+      // A budget-tracking outage must not take the AI features down with it
+      this.log.error({ error, cuid: usage.cuid }, 'AI budget check failed — allowing the call');
+    }
+
+    if (!allowed) {
+      this.log.warn(
+        { cuid: usage.cuid, feature: usage.feature },
+        'AI call blocked — budget used up'
+      );
+      throw new ForbiddenError({ message: t('common.errors.aiBudgetExceeded') });
+    }
+  }
+
+  private buildResult(
+    response: Anthropic.Messages.Message,
+    usage?: AIUsageContext
+  ): AnthropicMessageResult {
     const textBlock = response.content.find((b) => b.type === 'text');
-    const content = textBlock?.type === 'text' ? textBlock.text : '';
+    const inputTokens = response.usage.input_tokens;
+    const outputTokens = response.usage.output_tokens;
+    const costUSD = estimateAICostUSD(response.model, inputTokens, outputTokens);
+
+    if (usage) {
+      // fire-and-forget — recordCost has its own try/catch
+      this.aiCostService.recordCost(usage.cuid, usage.feature, costUSD, inputTokens, outputTokens);
+    }
 
     return {
-      content,
-      inputTokens: response.usage.input_tokens,
-      outputTokens: response.usage.output_tokens,
+      content: textBlock?.type === 'text' ? textBlock.text : '',
       model: response.model,
+      outputTokens,
+      inputTokens,
+      costUSD,
     };
   }
 }

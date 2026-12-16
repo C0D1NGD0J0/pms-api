@@ -107,7 +107,8 @@ const SpecificationsSchema = z.object({
 
 const FeesSchema = z.object({
   currency: z.enum(['USD', 'CAD', 'EUR', 'GBP', 'AUD', 'JPY', 'NGN']).default('USD'),
-  rentAmount: z.coerce.number().min(0, 'Rent amount must be a non-negative number'),
+  // Optional only for units owned by someone else (see requireRentUnlessOwnedExternally)
+  rentAmount: z.coerce.number().min(0, 'Rent amount must be a non-negative number').optional(),
   securityDeposit: z.coerce
     .number()
     .min(0, 'Security deposit must be a non-negative number')
@@ -203,6 +204,30 @@ const UnitFloorSchema = z
   .min(UNIT_FLOOR_RANGE.min, `Floor cannot be less than ${UNIT_FLOOR_RANGE.min}`)
   .max(UNIT_FLOOR_RANGE.max, `Floor cannot be greater than ${UNIT_FLOOR_RANGE.max}`);
 
+// Contact details of an outside owner (e.g. a flat in a building the PM manages but doesn't own).
+// The owner is linked as a platform user later, through an owner invitation.
+const UnitOwnerContactSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().email().optional(),
+  phone: z.string().trim().max(30).optional(),
+  notes: z.string().trim().max(500).optional(),
+});
+
+/** Rent is required, except for a unit owned by someone else — the PM never rents it out. */
+const requireRentUnlessOwnedExternally = (
+  unit: { fees?: { rentAmount?: number }; unitOwner?: unknown },
+  ctx: z.RefinementCtx,
+  path: (string | number)[]
+) => {
+  if (unit.fees?.rentAmount === undefined && !unit.unitOwner) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Rent amount is required unless the unit is owned by someone else',
+      path: [...path, 'fees', 'rentAmount'],
+    });
+  }
+};
+
 const BaseUnitSchema = z.object({
   unitNumber: UnitNumberSchema,
   unitType: UnitTypeZodEnum,
@@ -225,6 +250,7 @@ const BaseUnitSchema = z.object({
   inspections: z.array(UnitInspectionSchema).optional(),
   notes: z.array(PropertyUnitNoteSchema).optional(),
   puid: z.string().optional(),
+  unitOwner: UnitOwnerContactSchema.optional(),
 });
 
 export const CreateUnitSchema = BaseUnitSchema.extend({
@@ -233,6 +259,7 @@ export const CreateUnitSchema = BaseUnitSchema.extend({
   }),
   cuid: z.string(),
 }).superRefine(async (data, ctx) => {
+  requireRentUnlessOwnedExternally(data, ctx, []);
   const isUnique = await isUniqueUnitNumber(data.pid, data.unitNumber);
   if (!isUnique) {
     ctx.addIssue({
@@ -271,6 +298,7 @@ export const CreateUnitsSchemaRefined = CreateUnitsSchema.superRefine(async (dat
     // Check for existing units in the property
     for (let i = 0; i < data.units.length; i++) {
       const unit = data.units[i];
+      requireRentUnlessOwnedExternally(unit, ctx, ['units', i]);
 
       // Check uniqueness
       const isUnique = await isUniqueUnitNumber(data.pid, unit.unitNumber);

@@ -48,7 +48,7 @@ describe('employeeInfo.reportsTo — supervisor uid contract', () => {
     ])('%s accepts a supervisor uid and rejects an ObjectId or a name', async (_name, schema) => {
       const withReportsTo = (reportsTo: string) => ({
         ...baseInvitation,
-        employeeInfo: { jobTitle: 'Agent', reportsTo },
+        employeeInfo: { department: 'operations', jobTitle: 'Agent', reportsTo },
       });
 
       const parsed = await schema.parseAsync(withReportsTo(SUPERVISOR_UID));
@@ -75,6 +75,7 @@ describe('employeeInfo.reportsTo — supervisor uid contract', () => {
         lastName: 'User',
         status: 'pending',
         employeeInfo_jobTitle: 'Agent',
+        employeeInfo_department: 'operations',
         employeeInfo_reportsTo,
         cuid: CUID,
       });

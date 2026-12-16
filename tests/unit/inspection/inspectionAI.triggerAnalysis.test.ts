@@ -87,6 +87,7 @@ const makeAnthropicResult = (overrides: Record<string, any> = {}) => ({
     ],
   }),
   inputTokens: 1200,
+  costUSD: 0.00295,
   outputTokens: 350,
   model: 'claude-haiku-4-5-20251001',
   ...overrides,
@@ -171,7 +172,7 @@ describe('InspectionAIService', () => {
       expect(mockInspectionDAO.getByIuid).toHaveBeenCalledWith(IUID, CUID);
     });
 
-    it('should call Anthropic, parse response, save to DB, record cost, and emit event on success', async () => {
+    it('should call Anthropic, parse response, save to DB, pass usage for cost tracking, and emit event on success', async () => {
       const inspection = makeInspection();
       const anthropicResult = makeAnthropicResult();
 
@@ -191,6 +192,7 @@ describe('InspectionAIService', () => {
         expect(result.analysis.riskFlags[0].type).toBe('damage_detected');
         expect(result.analysis.costInfo.inputTokens).toBe(1200);
         expect(result.analysis.costInfo.outputTokens).toBe(350);
+        expect(result.analysis.costInfo.estimatedCostUSD).toBe(0.00295);
         expect(result.analysis.model).toBe('claude-haiku-4-5-20251001');
         expect(result.analysis.analyzedAt).toBeInstanceOf(Date);
       }
@@ -199,7 +201,11 @@ describe('InspectionAIService', () => {
       expect(mockAnthropicService.createVisionMessage).toHaveBeenCalledWith(
         expect.any(String),
         expect.arrayContaining([expect.objectContaining({ type: 'text' })]),
-        expect.objectContaining({ temperature: 0.2, maxTokens: 2048 })
+        expect.objectContaining({
+          temperature: 0.2,
+          maxTokens: 2048,
+          usage: { cuid: CUID, feature: 'inspectionAnalysis' },
+        })
       );
 
       // Verify DB update
@@ -217,14 +223,8 @@ describe('InspectionAIService', () => {
         })
       );
 
-      // Verify cost recording
-      expect(mockAiCostService.recordCost).toHaveBeenCalledWith(
-        CUID,
-        'inspectionAnalysis',
-        expect.any(Number),
-        1200,
-        350
-      );
+      // Cost is recorded by AnthropicService, not here
+      expect(mockAiCostService.recordCost).not.toHaveBeenCalled();
 
       // Verify event emission
       expect(mockEmitterService.emit).toHaveBeenCalledWith(

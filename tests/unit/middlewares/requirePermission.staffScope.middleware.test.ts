@@ -42,6 +42,7 @@ jest.mock('@shared/languages/language.service', () => ({
 
 import { PermissionService } from '@services/permission/permission.service';
 import {
+  requireTenantDirectoryPermission,
   requirePermissionWithContext,
   requirePropertyPermission,
   requirePermission,
@@ -168,13 +169,21 @@ describe('staff scope fallback — requirePermissionWithContext', () => {
   });
 
   it('keeps the :any check for staff without a department', async () => {
-    const middleware = requirePermissionWithContext(
+    // Staff without a department keep only the minimal base grants (properties)
+    const propertyRead = requirePermissionWithContext(
+      PermissionResource.PROPERTY,
+      PermissionAction.READ,
+      () => ({})
+    );
+    allowed(await run(propertyRead, makeReq()));
+
+    const leaseRead = requirePermissionWithContext(
       PermissionResource.LEASE,
       PermissionAction.READ,
       () => ({})
     );
-    allowed(await run(middleware, makeReq()));
-    denied(await run(middleware, makeReq('security')));
+    denied(await run(leaseRead, makeReq()));
+    denied(await run(leaseRead, makeReq('security')));
   });
 });
 
@@ -248,5 +257,38 @@ describe('requirePropertyPermission — staff property edits', () => {
         )
       );
     }
+  });
+});
+
+describe('requireTenantDirectoryPermission — tenant lookups', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each(['maintenance', 'security'])(
+    'lets %s staff in, limited to tenants on their assigned properties',
+    async (department) => {
+      for (const action of [PermissionAction.LIST, PermissionAction.READ] as const) {
+        const req = makeReq(department);
+        allowed(await run(requireTenantDirectoryPermission(action) as any, req));
+        expect((req as any).context.tenantDirectoryScope).toBe('assigned');
+      }
+    }
+  );
+
+  it('keeps the full tenant directory for departments with user access (no scope set)', async () => {
+    for (const department of ['accounting', 'operations', 'management']) {
+      const req = makeReq(department);
+      allowed(await run(requireTenantDirectoryPermission(PermissionAction.LIST) as any, req));
+      expect((req as any).context.tenantDirectoryScope).toBeUndefined();
+    }
+  });
+
+  it('blocks staff without a department (minimal grants only)', async () => {
+    denied(await run(requireTenantDirectoryPermission(PermissionAction.LIST) as any, makeReq()));
+  });
+
+  it("blocks another client's tenant directory", async () => {
+    const req = makeReq('maintenance');
+    (req as any).params = { cuid: 'other-client-999' };
+    denied(await run(requireTenantDirectoryPermission(PermissionAction.LIST) as any, req));
   });
 });

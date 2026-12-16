@@ -539,12 +539,11 @@ export class ReportService implements ICronProvider {
       const subscription = await this.subscriptionDAO.findFirst({ cuid });
       const planName = (subscription?.planName ?? 'essential') as PlanName;
 
-      const aiResult = await this.reportAnalysisAIService.analyzeReport(planName, {
-        ...currentData,
-        trends,
-        period,
-        sections,
-      });
+      const aiResult = await this.reportAnalysisAIService.analyzeReport(
+        planName,
+        { ...currentData, trends, period, sections },
+        cuid
+      );
       if (aiResult.ok) {
         aiSummary = aiResult.summary;
         aiGenerated = true;

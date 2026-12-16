@@ -63,6 +63,7 @@ import {
   PdfQueue,
 } from '@queues/index';
 import {
+  FacilityLedgerEntry,
   MaintenanceRequest,
   PaymentProcessor,
   MetricsSnapshot,
@@ -89,6 +90,7 @@ import {
 import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
+  FacilityLedgerDAO,
   ReportScheduleDAO,
   PropertyUnitDAO,
   NotificationDAO,
@@ -116,6 +118,7 @@ import {
   InvitationController,
   InspectionController,
   PropertyController,
+  FacilityController,
   MetricsController,
   WebhookController,
   PaymentController,
@@ -147,6 +150,7 @@ import {
   LeaseSignatureService,
   PaymentGatewayService,
   PaymentWebhookService,
+  MeterReadingAIService,
   PropertyCsvProcessor,
   PropertyStatsService,
   PropertyMediaService,
@@ -170,6 +174,7 @@ import {
   AnthropicService,
   AuthTokenService,
   InvoiceAIService,
+  FacilityService,
   PropertyService,
   BoldSignService,
   LeasePdfService,
@@ -208,6 +213,7 @@ const ControllerResources = {
   webhookController: asClass(WebhookController).scoped(),
   paymentController: asClass(PaymentController).scoped(),
   expenseController: asClass(ExpenseController).scoped(),
+  facilityController: asClass(FacilityController).scoped(),
   inspectionController: asClass(InspectionController).scoped(),
   reportController: asClass(ReportController).scoped(),
   metricsController: asClass(MetricsController).scoped(),
@@ -245,6 +251,7 @@ const ModelResources = {
   notificationModel: asValue(Notification),
   metricsSnapshotModel: asValue(MetricsSnapshot),
   paymentProcessorModel: asValue(PaymentProcessor),
+  facilityLedgerEntryModel: asValue(FacilityLedgerEntry),
   maintenanceRequestModel: asValue(MaintenanceRequest),
 };
 
@@ -281,6 +288,7 @@ const ServiceResources = {
   subscriptionPlanConfig: asValue(subscriptionPlanConfig),
   anthropicService: asClass(AnthropicService).singleton(),
   invoiceAIService: asClass(InvoiceAIService).singleton(),
+  meterReadingAIService: asClass(MeterReadingAIService).singleton(),
   emitterService: asClass(EventEmitterService).singleton(),
   reportService: asClass(ReportService).singleton(),
   inspectionService: asClass(InspectionService).singleton(),
@@ -294,6 +302,7 @@ const ServiceResources = {
   paymentCronService: asClass(PaymentCronService).singleton(),
   rentPaymentService: asClass(RentPaymentService).singleton(),
   featureFlagService: asClass(FeatureFlagService).singleton(),
+  facilityService: asClass(FacilityService).singleton(),
   propertyUnitService: asClass(PropertyUnitService).singleton(),
   notificationService: asClass(NotificationService).singleton(),
   pdfGeneratorService: asClass(PdfGeneratorService).singleton(),
@@ -345,6 +354,7 @@ const DAOResources = {
   subscriptionDAO: asClass(SubscriptionDAO).singleton(),
   notificationDAO: asClass(NotificationDAO).singleton(),
   paymentProcessorDAO: asClass(PaymentProcessorDAO).singleton(),
+  facilityLedgerDAO: asClass(FacilityLedgerDAO).singleton(),
   maintenanceRequestDAO: asClass(MaintenanceRequestDAO).singleton(),
 };
 

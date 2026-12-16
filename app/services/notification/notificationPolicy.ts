@@ -80,6 +80,7 @@ const STAFF_DEPARTMENT_CATEGORIES: Partial<Record<string, NotificationCategory[]
 
 const ROLE_CATEGORIES: Partial<Record<IUserRoleType, NotificationCategory[]>> = {
   [ROLES.TENANT]: ['payments', 'maintenance', 'leases', 'guestPasses', 'announcements'],
+  [ROLES.OWNER]: ['payments', 'maintenance', 'announcements'],
   [ROLES.VENDOR]: ['payments', 'maintenance', 'announcements'],
   [ROLES.MANAGER]: ALL_CATEGORIES,
   [ROLES.ADMIN]: ALL_CATEGORIES,

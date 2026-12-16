@@ -47,7 +47,7 @@ describe('ReportAnalysisAIService', () => {
   it('should return feature_disabled when AI flag is off', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(false);
 
-    const result = await service.analyzeReport('portfolio', sampleReportData);
+    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
     expect(mockFeatureFlagService.isEnabled).toHaveBeenCalledWith(FeatureFlag.AI_REPORT_ANALYSIS);
@@ -58,7 +58,7 @@ describe('ReportAnalysisAIService', () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
     mockSubscriptionPlanConfig.hasFeature.mockReturnValue(false);
 
-    const result = await service.analyzeReport('essential', sampleReportData);
+    const result = await service.analyzeReport('essential', sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'plan_not_eligible' });
     expect(mockSubscriptionPlanConfig.hasFeature).toHaveBeenCalledWith(
@@ -76,7 +76,7 @@ describe('ReportAnalysisAIService', () => {
       outputTokens: 100,
     });
 
-    const result = await service.analyzeReport('portfolio', sampleReportData);
+    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: true, summary: 'Portfolio occupancy remains strong at 90%.' });
     expect(mockAnthropicService.createMessage).toHaveBeenCalledWith(
@@ -95,7 +95,7 @@ describe('ReportAnalysisAIService', () => {
       outputTokens: 0,
     });
 
-    const result = await service.analyzeReport('portfolio', sampleReportData);
+    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'analysis_error' });
   });
@@ -105,7 +105,7 @@ describe('ReportAnalysisAIService', () => {
     mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
     mockAnthropicService.createMessage.mockRejectedValue(new Error('API rate limited'));
 
-    const result = await service.analyzeReport('portfolio', sampleReportData);
+    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'analysis_error' });
   });
@@ -125,7 +125,7 @@ describe('ReportAnalysisAIService', () => {
       recentPayments: { items: [{ tenant: 'jane@test.com' }] },
     };
 
-    await service.analyzeReport('portfolio', dataWithRecords);
+    await service.analyzeReport('portfolio', dataWithRecords, 'client-123');
 
     const userContent = mockAnthropicService.createMessage.mock.calls[0][1];
     expect(userContent).not.toContain('John Doe');

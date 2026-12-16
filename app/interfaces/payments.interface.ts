@@ -31,6 +31,8 @@ export enum PaymentErrorCode {
 export enum PaymentRecordType {
   SECURITY_DEPOSIT = 'security_deposit',
   DEPOSIT_REFUND = 'deposit_refund',
+  // Prepaid facility-wallet top-up; always billed separately from rent
+  FACILITY_TOPUP = 'facility_topup',
   MAINTENANCE = 'maintenance',
   LATE_FEE = 'late_fee',
   RENT = 'rent',

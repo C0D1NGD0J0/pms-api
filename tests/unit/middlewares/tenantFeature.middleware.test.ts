@@ -146,6 +146,21 @@ describe('requireActiveTenant middleware', () => {
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
   });
 
+  it('blocks disconnected unit owners', () => {
+    const req = makeReq({
+      context: {
+        currentuser: {
+          sub: 'owner1',
+          client: { cuid: CUID, role: ROLES.OWNER },
+          clients: [{ cuid: CUID, isConnected: false }],
+        },
+      } as any,
+    });
+
+    requireActiveTenant()(req as any, makeRes() as any, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+  });
+
   it('fails open (allows request) when tenantFeatures is absent', () => {
     const req = makeReq({
       context: {

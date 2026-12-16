@@ -180,12 +180,6 @@ export type LeasePreviewData = {
 };
 
 export interface ILeaseFormData {
-  tenantInfo: {
-    id: string | null; // if existing tenant
-    email?: string; // required when inviting new tenant
-    firstName?: string; // required when inviting new tenant
-    lastName?: string; // required when inviting new tenant
-  };
   fees: Pick<
     ILeaseFees,
     | 'rentAmount'
@@ -197,7 +191,14 @@ export interface ILeaseFormData {
     | 'lateFeeType'
     | 'lateFeePercentage'
     | 'acceptedPaymentMethod'
+    | 'processingFeePayer'
   >;
+  tenantInfo: {
+    id: string | null; // if existing tenant
+    email?: string; // required when inviting new tenant
+    firstName?: string; // required when inviting new tenant
+    lastName?: string; // required when inviting new tenant
+  };
   property: Pick<ILeaseProperty, 'id' | 'address' | 'managedBy' | 'unitId'>;
   duration: Pick<ILeaseDuration, 'startDate' | 'endDate' | 'moveInDate'>;
   leaseDocument?: ILeaseDocumentItem[];
@@ -280,6 +281,8 @@ export interface IRenewalMetadata {
 
 export interface ILeaseFees {
   acceptedPaymentMethod?: PaymentMethodType;
+  // Who pays the bank (ACH/PAD) processing fee; only applies to auto-debit leases
+  processingFeePayer?: ProcessingFeePayer;
   paymentFrequency?: RentPaymentFrequency; // missing = monthly
   // Shown to the tenant for offline payments (e.g. the landlord's bank details for a wire)
   paymentInstructions?: string;
@@ -942,5 +945,7 @@ export type LeaseDocumentType = 'lease_agreement' | 'signed_lease' | 'other';
 export type VacateRequestStatus = 'pending' | 'approved' | 'rejected';
 
 export type RentPaymentFrequency = 'monthly' | 'annual';
+
+export type ProcessingFeePayer = 'landlord' | 'tenant';
 
 export type LateFeeType = 'fixed' | 'percentage';

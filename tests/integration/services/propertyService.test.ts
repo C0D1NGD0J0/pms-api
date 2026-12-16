@@ -794,6 +794,47 @@ describe('PropertyService Integration Tests', () => {
         expect(updatedProperty!.pendingChanges).toBeNull();
       });
 
+      it('records ownership history only when the owner changes, continuing from the last entry', async () => {
+        const property = await createTestProperty(testClient.cuid, testClient._id);
+        const previousEnd = new Date('2025-06-30T00:00:00Z');
+        await Property.findByIdAndUpdate(property._id, {
+          owner: { type: 'external_owner', name: 'Jo Owner' },
+          ownershipHistory: [
+            {
+              owner: { type: 'external_owner', name: 'First Owner' },
+              effectiveFrom: new Date('2025-01-01T00:00:00Z'),
+              effectiveTo: previousEnd,
+            },
+          ],
+        });
+        const adminCtx = {
+          cuid: testClient.cuid,
+          pid: property.pid,
+          currentuser: {
+            sub: adminUser._id.toString(),
+            displayName: adminUser.firstName,
+            fullname: `${adminUser.firstName} ${adminUser.lastName}`,
+            client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+          },
+        } as any;
+        const loadHistory = async () =>
+          (await Property.findById(property._id).select('+ownershipHistory').lean())!
+            .ownershipHistory!;
+
+        await propertyService.updateClientProperty(adminCtx, {
+          owner: { type: 'external_owner', name: 'Jo Owner' },
+        } as any);
+        expect(await loadHistory()).toHaveLength(1);
+
+        await propertyService.updateClientProperty(adminCtx, {
+          owner: { type: 'external_owner', name: 'New Owner' },
+        } as any);
+        const history = await loadHistory();
+        expect(history).toHaveLength(2);
+        expect(history[1].owner.name).toBe('Jo Owner');
+        expect(history[1].effectiveFrom).toEqual(previousEnd);
+      });
+
       it('should create pending changes for staff user', async () => {
         const property = await createTestProperty(testClient.cuid, testClient._id, {
           name: 'Staff Update Test',

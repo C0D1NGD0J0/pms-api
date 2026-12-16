@@ -112,6 +112,7 @@ import {
   validateOccupancyStatusChange,
   getAccessiblePropertyFilter,
   cleanUpRemovedPropertyMedia,
+  buildOwnershipHistoryEntry,
   filterPropertyByDepartment,
   splitStaffPropertyChanges,
   mergePendingFieldChanges,
@@ -1631,7 +1632,8 @@ export class PropertyService implements ICronProvider {
     }
 
     // owner is select: false — needed for ownership history and to re-verify a moved address
-    const selectOpts = updateData.owner || updateData.address ? { select: '+owner' } : {};
+    const selectOpts =
+      updateData.owner || updateData.address ? { select: '+owner +ownershipHistory' } : {};
     const property = await this.propertyDAO.findFirst({ pid, cuid, deletedAt: null }, selectOpts);
     if (!property) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
@@ -1766,17 +1768,13 @@ export class PropertyService implements ICronProvider {
         ...(overrideMessage && { notes: `Direct update${overrideMessage}` }),
       };
 
-      // Preserve ownership history when owner changes
-      if (cleanUpdateData.owner && property.owner) {
-        updateOperation.$push.ownershipHistory = {
-          owner: property.owner,
-          effectiveFrom: property.createdAt || new Date(),
-          effectiveTo: new Date(),
-          transferNote: 'Ownership updated',
-          recordedBy: actorId,
-          recordedAt: new Date(),
-        };
-      }
+      const ownershipEntry = buildOwnershipHistoryEntry(
+        property,
+        cleanUpdateData.owner,
+        actorId,
+        'Ownership updated'
+      );
+      if (ownershipEntry) updateOperation.$push.ownershipHistory = ownershipEntry;
     } else if (heldFields.length) {
       updateOperation.$set.pendingChanges = this.buildStaffPendingChanges(
         ctx.currentuser,

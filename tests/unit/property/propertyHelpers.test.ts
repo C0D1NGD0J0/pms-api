@@ -3,6 +3,7 @@ import type { LeaseDAO, UserDAO } from '@dao/index';
 import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
 import {
   validatePropertyLeaseImmutableFields,
+  buildOwnershipHistoryEntry,
   resolveConnectedUserIds,
   getUidsByUserId,
   getUserIdsByUid,
@@ -200,5 +201,72 @@ describe('user uid ↔ ObjectId resolution', () => {
     const uidsById = await getUidsByUserId(userDAO, [managerId, managerId.toString()]);
 
     expect(uidsById.get(managerId.toString())).toBe('MANAGER00001');
+  });
+});
+
+describe('buildOwnershipHistoryEntry', () => {
+  const recordedBy = new Types.ObjectId();
+  const createdAt = new Date('2025-01-01T00:00:00Z');
+  const currentOwner = { type: 'individual', name: 'Ada Obi', email: 'ada@example.com' } as any;
+
+  it('returns null when the update does not change who the owner is', () => {
+    const property = makeProperty({ owner: currentOwner, createdAt, ownershipHistory: [] });
+
+    expect(
+      buildOwnershipHistoryEntry(property, { ...currentOwner }, recordedBy, 'Ownership updated')
+    ).toBeNull();
+  });
+
+  it('returns null for a partial owner edit such as bank details only', () => {
+    const property = makeProperty({ owner: currentOwner, createdAt, ownershipHistory: [] });
+    const bankOnly = { bankDetails: { bankName: 'New Bank' } } as any;
+
+    expect(
+      buildOwnershipHistoryEntry(property, bankOnly, recordedBy, 'Ownership updated')
+    ).toBeNull();
+  });
+
+  it('records the outgoing owner from the property creation date on the first change', () => {
+    const property = makeProperty({ owner: currentOwner, createdAt, ownershipHistory: [] });
+
+    const entry = buildOwnershipHistoryEntry(
+      property,
+      { name: 'Bola Ade', email: 'bola@example.com' },
+      recordedBy,
+      'Ownership updated'
+    );
+
+    expect(entry).toMatchObject({
+      owner: currentOwner,
+      effectiveFrom: createdAt,
+      transferNote: 'Ownership updated',
+      recordedBy,
+    });
+  });
+
+  it('starts the outgoing owner where the previous history entry ended', () => {
+    const previousEnd = new Date('2025-06-30T00:00:00Z');
+    const property = makeProperty({
+      owner: currentOwner,
+      createdAt,
+      ownershipHistory: [
+        { owner: { name: 'First Owner' }, effectiveFrom: createdAt, effectiveTo: previousEnd },
+      ],
+    });
+
+    const entry = buildOwnershipHistoryEntry(
+      property,
+      { name: 'Bola Ade' },
+      recordedBy,
+      'Ownership updated via approval'
+    );
+
+    expect(entry?.effectiveFrom).toEqual(previousEnd);
+  });
+
+  it('returns null when the property has no current owner to archive', () => {
+    const property = makeProperty({ createdAt, ownershipHistory: [] });
+
+    expect(buildOwnershipHistoryEntry(property, { name: 'Bola Ade' }, recordedBy, 'x')).toBeNull();
   });
 });

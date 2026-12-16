@@ -19,6 +19,7 @@ import {
   validatePropertyLeaseImmutableFields,
   validateOccupancyStatusChange,
   cleanUpRemovedPropertyMedia,
+  buildOwnershipHistoryEntry,
   getOriginalRequesterId,
   pendingMediaItems,
 } from './propertyHelpers';
@@ -129,7 +130,7 @@ export class PropertyApprovalService {
     this.assertApprover(currentuser);
     const property = await this.propertyDAO.findFirst(
       { pid, cuid, deletedAt: null },
-      { select: '+owner' }
+      { select: '+owner +ownershipHistory' }
     );
     const result = await this.applyApproval(cuid, pid, property, currentuser, notes);
     await this.propertyCache.invalidatePropertyLists(cuid);
@@ -413,19 +414,14 @@ export class PropertyApprovalService {
         }
       }
 
-      // Preserve ownership history when owner changes via approval
-      if (property.pendingChanges.owner && property.owner) {
-        updateData.$push = {
-          ...((updateData as any).$push || {}),
-          ownershipHistory: {
-            owner: property.owner,
-            effectiveFrom: property.createdAt || new Date(),
-            effectiveTo: new Date(),
-            transferNote: 'Ownership updated via approval',
-            recordedBy: new Types.ObjectId(currentuser.sub),
-            recordedAt: new Date(),
-          },
-        };
+      const ownershipEntry = buildOwnershipHistoryEntry(
+        property,
+        property.pendingChanges.owner,
+        new Types.ObjectId(currentuser.sub),
+        'Ownership updated via approval'
+      );
+      if (ownershipEntry) {
+        updateData.$push = { ...(updateData.$push || {}), ownershipHistory: ownershipEntry };
       }
 
       if (pendingAddress) {
@@ -496,7 +492,7 @@ export class PropertyApprovalService {
     const { succeeded, failed } = await this.applyToEach(
       cuid,
       propertyIds,
-      '+owner',
+      '+owner +ownershipHistory',
       (pid, property) => this.applyApproval(cuid, pid, property, currentuser)
     );
 

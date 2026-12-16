@@ -64,6 +64,7 @@ import {
 import {
   generateUnitPendingChangesPreview,
   validateUnitLeaseImmutableFields,
+  currentLeaseForViewer,
 } from './propertyUnitHelpers';
 
 const UNIT_MANAGER_NOT_EMPLOYEE_MESSAGE = 'Unit manager must be an active employee of this account';
@@ -568,7 +569,7 @@ export class PropertyUnitService {
       data: {
         ...unitObj,
         managedByUid: managerUids.get(String(unitObj.managedBy)) ?? null,
-        currentLease: resolvedLease,
+        currentLease: currentLeaseForViewer(resolvedLease, currentuser),
         ...(pendingChangesPreview && { pendingChangesPreview }),
       },
       success: true,
@@ -661,6 +662,7 @@ export class PropertyUnitService {
         };
         unitObj.status = 'occupied';
       }
+      unitObj.currentLease = currentLeaseForViewer(unitObj.currentLease ?? null, currentuser);
       const pendingChangesPreview = currentuser
         ? generateUnitPendingChangesPreview({ pendingChanges }, currentuser)
         : undefined;

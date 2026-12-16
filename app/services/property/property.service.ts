@@ -1218,6 +1218,8 @@ export class PropertyService implements ICronProvider {
           message: t('common.success.retrieved', { resource: 'Property' }),
         };
       }
+
+      return this.buildTenantPropertyResponse(property);
     }
 
     const unitInfo = await this.getUnitInfoForProperty(property);
@@ -1510,6 +1512,52 @@ export class PropertyService implements ICronProvider {
     return {
       success: true,
       data: { compliance: this.buildComplianceForState(state) },
+    };
+  }
+
+  /**
+   * What a current tenant may see of their property: the basics and who manages it. Never the
+   * portfolio metrics, other tenants' leases, payments or maintenance, staff or documents.
+   */
+  private async buildTenantPropertyResponse(
+    property: IPropertyDocument
+  ): Promise<ISuccessReturnData<IPropertyWithUnitInfo>> {
+    let manager = null;
+    if (property.managedBy) {
+      const managerProfile = await this.profileDAO.findFirst(
+        { user: property.managedBy, deletedAt: null },
+        {
+          select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
+          populate: { path: 'user', select: 'email' },
+        }
+      );
+      if (managerProfile) {
+        manager = {
+          fullName:
+            `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
+          email: (managerProfile as any).user?.email || '',
+          phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+        };
+      }
+    }
+
+    const images = property.toObject ? property.toObject().images : property.images;
+    if (images?.length) await this.s3Service.signFileUrls(images);
+
+    return {
+      success: true,
+      data: {
+        property: {
+          pid: property.pid,
+          name: property.name,
+          address: property.address,
+          propertyType: property.propertyType,
+          specifications: property.specifications,
+          images: images ?? [],
+          manager,
+        } as unknown as IPropertyDocument,
+      },
+      message: t('common.success.retrieved', { resource: 'Property' }),
     };
   }
 

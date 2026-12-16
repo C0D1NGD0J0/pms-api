@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { PropertyCache } from '@caching/property.cache';
+import { LeaseStatus } from '@interfaces/lease.interface';
 import { EventTypes } from '@interfaces/events.interface';
 import { ROLES } from '@shared/constants/roles.constants';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
@@ -2126,6 +2127,52 @@ describe('PropertyService Integration Tests', () => {
         expect(result.success).toBe(true);
         expect(result.data.property).toBeDefined();
         expect(result.data.unitInfo).toBeDefined();
+      });
+
+      it("gives a current tenant only their property's basics, never portfolio data", async () => {
+        const tenantUserId = new Types.ObjectId();
+        await Lease.create({
+          luid: `lease-tenant-view-${Date.now()}`,
+          leaseNumber: `LEASE-TENANT-VIEW-${Date.now()}`,
+          cuid: testClient.cuid,
+          tenantId: tenantUserId,
+          property: { id: property1._id, address: property1.address.fullAddress },
+          status: LeaseStatus.DRAFT,
+          duration: { startDate: new Date(), endDate: new Date(Date.now() + 365 * 86400000) },
+          fees: {
+            rentAmount: 1000,
+            securityDeposit: 1000,
+            rentDueDay: 1,
+            currency: 'USD',
+            acceptedPaymentMethod: 'e-transfer',
+          },
+          createdBy: adminUser._id,
+        });
+
+        const result = await propertyService.getClientProperty(
+          testClient.cuid,
+          property1.pid,
+          {
+            sub: tenantUserId.toString(),
+            client: { cuid: testClient.cuid, role: ROLES.TENANT },
+            clients: [{ cuid: testClient.cuid }],
+          } as any,
+          ['all']
+        );
+
+        const property = result.data.property as any;
+        expect(property.name).toBe('Apartment Complex A');
+        expect(property.address).toBeDefined();
+        expect(property.financialDetails).toBeUndefined();
+        expect(property.fees).toBeUndefined();
+        expect(property.assignedStaff).toBeUndefined();
+        expect(property.documents).toBeUndefined();
+        expect(result.data.metrics).toBeUndefined();
+        expect(result.data.unitInfo).toBeUndefined();
+        expect(result.data).not.toHaveProperty('paymentHistory');
+        expect(result.data).not.toHaveProperty('leaseHistory');
+        expect(result.data).not.toHaveProperty('maintenanceHistory');
+        expect(result.data).not.toHaveProperty('inspectionHistory');
       });
 
       describe('jurisdiction compliance', () => {

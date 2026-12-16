@@ -134,6 +134,7 @@ export interface IPaymentDocument extends Document {
   processingFee: number;
   description?: string;
   _id: Types.ObjectId;
+  tenantFee?: number; // Bank processing fee added to the tenant's charge, in cents (0 when the landlord pays)
   cancelledAt?: Date;
   baseAmount: number;
   overdueAt?: Date;
@@ -146,6 +147,32 @@ export interface IPaymentDocument extends Document {
   dueDate: Date;
   paidAt?: Date;
   cuid: string;
+}
+
+/**
+ * Shape of each item returned by getPayments (list view).
+ */
+export interface IPaymentListItem {
+  failure?: { retryCount: number; reason?: string; lastFailedAt?: Date; pmNotifiedAt?: Date };
+  tenant: { firstName: string; lastName: string; fullName: string } | null;
+  lineItems: { description: string; amountInCents: number }[];
+  receipt?: { url?: string; filename?: string; key?: string };
+  stripePaymentMethodType?: string;
+  paymentType: PaymentRecordType;
+  paymentMethod: PaymentMethod;
+  status: PaymentRecordStatus;
+  platformRevenue?: number; // Platform's net revenue — only returned for ROOT_ADMIN
+  period?: IPaymentPeriod;
+  applicationFee: number; // Platform's application fee in cents
+  processingFee?: number; // Stripe gateway fee — only returned for ROOT_ADMIN
+  baseAmount: number;
+  tenantFee: number; // Bank processing fee the tenant paid on top of baseAmount, in cents
+  property: string;
+  currency: string;
+  pytuid: string;
+  amount: number;
+  dueDate: Date;
+  paidAt?: Date;
 }
 
 export interface IManualPaymentFormData {
@@ -171,31 +198,6 @@ export interface IManualPaymentFormData {
   pytuid?: string; // Open charge to settle; when omitted the service auto-matches one
   mruid?: string; // Maintenance request the payment is for
   paidAt: Date;
-}
-
-/**
- * Shape of each item returned by getPayments (list view).
- */
-export interface IPaymentListItem {
-  failure?: { retryCount: number; reason?: string; lastFailedAt?: Date; pmNotifiedAt?: Date };
-  tenant: { firstName: string; lastName: string; fullName: string } | null;
-  lineItems: { description: string; amountInCents: number }[];
-  receipt?: { url?: string; filename?: string; key?: string };
-  stripePaymentMethodType?: string;
-  paymentType: PaymentRecordType;
-  paymentMethod: PaymentMethod;
-  status: PaymentRecordStatus;
-  platformRevenue?: number; // Platform's net revenue — only returned for ROOT_ADMIN
-  period?: IPaymentPeriod;
-  applicationFee: number; // Platform's application fee in cents
-  processingFee?: number; // Stripe gateway fee — only returned for ROOT_ADMIN
-  baseAmount: number;
-  property: string;
-  currency: string;
-  pytuid: string;
-  amount: number;
-  dueDate: Date;
-  paidAt?: Date;
 }
 
 export interface IPaymentFormData {

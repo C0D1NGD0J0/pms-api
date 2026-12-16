@@ -95,6 +95,8 @@ type SMSError =
   | 'delivery_failed'
   | 'opted_out'
   | 'unverified_phone'
+  | 'unsupported_country'
+  | 'daily_limit'
   | 'rate_limited';
 
 export function isTransactionalSMS(type: SMSMessageType): boolean {

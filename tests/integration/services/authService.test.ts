@@ -694,13 +694,12 @@ describe('AuthService Integration Tests', () => {
   });
 
   describe('sendActivationLink', () => {
-    it('should send activation email to active user', async () => {
+    const createPendingSignup = async (isActive: boolean) => {
       const client = await createTestClient();
       const user = await createTestUser(client.cuid, {
         email: `resend-${Date.now()}@example.com`,
-        isActive: true,
+        isActive,
       });
-
       await Profile.create({
         puid: `puid-${Date.now()}`,
         user: user._id,
@@ -711,15 +710,35 @@ describe('AuthService Integration Tests', () => {
           location: 'US',
         },
       });
+      return user;
+    };
+
+    it('emails a fresh link to an account waiting for activation, without returning it', async () => {
+      const user = await createPendingSignup(false);
 
       const result = await authService.sendActivationLink(user.email);
 
       expect(result.success).toBe(true);
       expect(mockQueueFactory.getQueue).toHaveBeenCalled();
+      // The link must only reach the inbox — returning it would let anyone activate the account
+      expect(result.data).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('account_activation');
     });
 
-    it('should reject for non-existent email', async () => {
-      await expect(authService.sendActivationLink('nonexistent@example.com')).rejects.toThrow();
+    it('answers the same for an unknown email and sends nothing', async () => {
+      const result = await authService.sendActivationLink('nonexistent@example.com');
+
+      expect(result.success).toBe(true);
+      expect(mockQueueFactory.getQueue).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing to an account that is already active', async () => {
+      const user = await createPendingSignup(true);
+
+      const result = await authService.sendActivationLink(user.email);
+
+      expect(result.success).toBe(true);
+      expect(mockQueueFactory.getQueue).not.toHaveBeenCalled();
     });
   });
 

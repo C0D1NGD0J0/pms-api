@@ -1,6 +1,7 @@
 {
   "auth": {
     "errors": {
+      "captchaFailed": "We couldn't confirm you're not a robot. Please refresh the page and try again.",
       "unauthorized": "Unauthorized",
       "invalidRefreshToken": "Invalid refresh token",
       "tokenExpired": "Token expired.",
@@ -113,6 +114,9 @@
       "userNotInClient": "User is not connected to this client",
       "userAlreadyHasRole": "User already has the role {{role}}",
       "cannotRemoveLastAdmin": "Cannot remove admin role from the last administrator",
+      "cannotChangeOwnRole": "You can't change your own role",
+      "cannotChangeAccountOwnerRole": "The account owner's role can't be changed",
+      "cannotDemoteLastAdmin": "Cannot change the role of the last administrator",
       "cannotDisconnectLastAdmin": "Cannot disconnect the last administrator",
       "roleNotFound": "User does not have the specified role",
       "cannotDeleteAccountOwner": "Cannot delete account owner. Please transfer ownership to another admin or close your account instead.",
@@ -136,6 +140,7 @@
     },
     "success": {
       "roleAssigned": "Role {{role}} assigned successfully",
+      "roleChanged": "Role changed to {{role}}",
       "roleRemoved": "Role {{role}} removed successfully",
       "departmentAssigned": "Department '{{department}}' assigned successfully"
     },
@@ -740,6 +745,8 @@
       "phoneNumberMismatch": "Please update your profile phone number before verifying.",
       "cooldownActive": "A verification code was recently sent. Please wait before requesting a new one.",
       "invalidCode": "The verification code entered is incorrect. Please try again.",
+      "unsupportedCountry": "We can't send verification codes to phone numbers in this country.",
+      "dailyLimitReached": "You've requested too many verification codes. Please try again in 24 hours.",
       "phoneNotVerified": "Verify your phone number before using SMS"
     },
     "success": {
@@ -758,6 +765,7 @@
       "cannotCreateOwnLease": "Cannot create a lease for yourself as the tenant - conflict of interest",
       "cannotUpdateOwnLease": "Cannot update your own lease information - conflict of interest",
       "propertyUnderMaintenance": "Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "Finish payment setup before creating an auto-debit lease. You can still create leases paid by cash, cheque or e-transfer.",
       "immutableFields": "Cannot modify immutable fields",
       "lifecycleManagedFields": "Lease status, approval and signature fields can only change through lease actions",
       "fieldNotEditable": "Field '{{field}}' cannot be modified through a lease update",

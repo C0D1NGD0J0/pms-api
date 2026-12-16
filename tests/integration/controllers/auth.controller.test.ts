@@ -849,13 +849,15 @@ describe('AuthController Integration Tests', () => {
       expect(response.body.success).toBe(true);
     });
 
-    it('should return 404 for non-existent email', async () => {
+    it('answers the same for an unknown email, so nobody can probe for accounts', async () => {
       const response = await request(app)
         .patch('/api/v1/auth/resend_activation_link')
         .send({ email: 'nonexistent@example.com' })
-        .expect('Content-Type', /json/);
+        .expect('Content-Type', /json/)
+        .expect(httpStatusCodes.OK);
 
-      expect(response.status).toBe(httpStatusCodes.NOT_FOUND);
+      expect(response.body.success).toBe(true);
+      expect(response.body.data).toBeUndefined();
     });
   });
 

@@ -190,7 +190,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
           skip,
           limit,
           projection:
-            'luid leaseNumber status duration.startDate duration.endDate fees.rentAmount fees.currency fees.lateFeeDays fees.rentDueDay fees.acceptedPaymentMethod property.unitId property.managedBy tenantId signingMethod eSignature.status includeManagementFee petPolicy.allowed petPolicy.monthlyFee',
+            'luid leaseNumber status duration.startDate duration.endDate fees.rentAmount fees.currency fees.lateFeeDays fees.rentDueDay fees.acceptedPaymentMethod fees.processingFeePayer property.unitId property.managedBy tenantId signingMethod eSignature.status includeManagementFee petPolicy.allowed petPolicy.monthlyFee',
           populate: [
             {
               path: 'tenantId',
@@ -236,6 +236,7 @@ export class LeaseDAO extends BaseDAO<ILeaseDocument> implements ILeaseDAO {
           lateFeesGracePeriod: leaseObj.fees?.lateFeeDays || DEFAULT_LATE_FEE_GRACE_DAYS,
           rentDueDay: leaseObj.fees?.rentDueDay ?? 1,
           acceptedPaymentMethod: leaseObj.fees?.acceptedPaymentMethod ?? null,
+          processingFeePayer: leaseObj.fees?.processingFeePayer ?? 'landlord',
           startDate: leaseObj.duration?.startDate,
           endDate: leaseObj.duration?.endDate,
           terminationDate: leaseObj.duration?.terminationDate ?? null,

@@ -83,6 +83,7 @@ describe('LeaseService - markExpiredLeases renewal hold', () => {
     };
 
     leaseService = new LeaseService({
+      paymentProcessorDAO: { findFirst: jest.fn() } as any,
       subscriptionService: mockSubscriptionService as any,
       leaseDAO: mockLeaseDAO,
       userDAO: {} as any,

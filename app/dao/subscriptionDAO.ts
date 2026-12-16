@@ -106,7 +106,7 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
       { cuid, ...underLimitFilter },
       { $inc: { [field]: 1 } },
       { returnDocument: 'after' }
-    );
+    ).exec();
     if (own) return own;
     const shared = await this.sharedSubscriptionFilter({ cuid });
     if (!shared) return null;

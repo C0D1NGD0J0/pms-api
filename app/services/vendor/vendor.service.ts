@@ -844,7 +844,7 @@ export class VendorService {
             maintenanceStats.avgResolutionDays > 0
               ? `${maintenanceStats.avgResolutionDays}d`
               : 'N/A',
-          onTimeRate: '0%',
+          onTimeRate: maintenanceStats.completed > 0 ? `${maintenanceStats.onTimeRate}%` : 'N/A',
         },
 
         // Vendor tags

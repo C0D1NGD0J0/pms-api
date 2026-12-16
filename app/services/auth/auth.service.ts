@@ -1,12 +1,13 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
-import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { EmailQueue } from '@queues/index';
 import { AuthCache } from '@caching/index';
 import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
+import { ClientSession, Types } from 'mongoose';
 import { UserCache } from '@caching/user.cache';
+import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { IUserRole } from '@shared/constants/roles.constants';
 import { PaymentMethodType } from '@interfaces/lease.interface';
@@ -17,14 +18,20 @@ import { PaymentService } from '@services/payments/payments.service';
 import { IUserDocument, ISignupData } from '@interfaces/user.interface';
 import { TwilioService } from '@services/external/twilio/twilio.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
+import { PaymentProcessorProvider } from '@interfaces/paymentProcessor.interface';
 import { UserDisconnectedPayload, EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
 import { PaymentRecordType, IPaymentFormData } from '@interfaces/payments.interface';
 import { ISuccessReturnData, TokenType, MailType } from '@interfaces/utils.interface';
-import { IPaymentGatewayProvider, PlanName } from '@interfaces/subscription.interface';
+import { paymentProviderForCountry, PAYSTACK_COUNTRY_CODES } from '@utils/marketRules';
 import { SubscriptionService, AuthTokenService, VendorService } from '@services/index';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
+import {
+  IPaymentGatewayProvider,
+  ISubscriptionStatus,
+  PlanName,
+} from '@interfaces/subscription.interface';
 import {
   ValidationRequestError,
   InvalidRequestError,
@@ -35,8 +42,9 @@ import {
 } from '@shared/customErrors';
 import {
   STRIPE_SUPPORTED_COUNTRY_CODES,
-  getCountryCodeFromLocation,
   getCurrencyForCountry,
+  readPaystackSavedCard,
+  getStatedCountryCode,
   getLocationDetails,
   generateShortUID,
   hashGenerator,
@@ -56,6 +64,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   featureFlagService: FeatureFlagService;
   emitterService: EventEmitterService;
+  subscriptionDAO: SubscriptionDAO;
   webAuthnService: WebAuthnService;
   paymentService: PaymentService;
   tokenService: AuthTokenService;
@@ -89,6 +98,7 @@ export class AuthService {
   private readonly twilioService: TwilioService;
   private readonly featureFlagService: FeatureFlagService;
   private readonly webAuthnService: WebAuthnService;
+  private readonly subscriptionDAO: SubscriptionDAO;
 
   constructor({
     userDAO,
@@ -108,6 +118,7 @@ export class AuthService {
     twilioService,
     featureFlagService,
     webAuthnService,
+    subscriptionDAO,
   }: IConstructor) {
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -126,6 +137,7 @@ export class AuthService {
     this.twilioService = twilioService;
     this.featureFlagService = featureFlagService;
     this.webAuthnService = webAuthnService;
+    this.subscriptionDAO = subscriptionDAO;
     this.log = createLogger('AuthService');
   }
 
@@ -267,9 +279,171 @@ export class AuthService {
     };
   }
 
+  /**
+   * Stripe countries, plus Paystack countries (Nigeria) while the Paystack switch is on.
+   * Only rent and payouts use Paystack; the app subscription is billed on Stripe either way.
+   */
+  /** ISO-2 codes a landlord can sign up from right now; the signup form checks against it. */
+  getSignupCountries(): ISuccessReturnData<{ countries: string[] }> {
+    const paystackCountries = this.featureFlagService.isEnabled(FeatureFlag.PAYSTACK)
+      ? PAYSTACK_COUNTRY_CODES
+      : [];
+    return {
+      success: true,
+      data: { countries: [...STRIPE_SUPPORTED_COUNTRY_CODES, ...paystackCountries] },
+    };
+  }
+
+  private isSignupCountrySupported(countryCode: string | null | undefined): countryCode is string {
+    if (!countryCode) return false;
+    if (STRIPE_SUPPORTED_COUNTRY_CODES.includes(countryCode)) return true;
+    return (
+      paymentProviderForCountry(countryCode) === 'paystack' &&
+      this.featureFlagService.isEnabled(FeatureFlag.PAYSTACK)
+    );
+  }
+
+  /**
+   * A landlord account owned by `ownerId`, in its country's currency. Signup gives it a new
+   * subscription; a linked account passes `subscription` to share its owner's plan instead.
+   */
+  private createClientForOwner(
+    ownerId: Types.ObjectId,
+    input: {
+      cuid: string;
+      displayName: string;
+      countryCode: string;
+      dataProcessingConsent: boolean;
+      accountType: { category: string; isEnterpriseAccount: boolean };
+      companyProfile?: ISignupData['companyProfile'];
+      subscription?: Types.ObjectId;
+    },
+    session?: ClientSession
+  ) {
+    return this.clientDAO.insert(
+      {
+        cuid: input.cuid,
+        accountAdmin: ownerId,
+        displayName: input.displayName,
+        dataProcessingConsent: input.dataProcessingConsent,
+        settings: { defaultCurrency: getCurrencyForCountry(input.countryCode) } as any,
+        accountType: input.accountType as any,
+        ...(input.companyProfile && { companyProfile: input.companyProfile }),
+        ...(input.subscription && { subscription: input.subscription }),
+      },
+      session
+    );
+  }
+
+  /**
+   * An owner's second (linked) account, for properties in the other market: a Canadian landlord
+   * adds a Nigerian account, or the reverse. It shares the first account's paid plan and limits,
+   * and sets up its own payout account. One extra account per owner.
+   */
+  async addLinkedAccount(
+    userId: string,
+    currentCuid: string,
+    input: { displayName: string; location: string }
+  ): Promise<ISuccessReturnData<{ cuid: string }>> {
+    const currentClient = await this.clientDAO.findFirst({ cuid: currentCuid });
+    if (!currentClient || currentClient.accountAdmin?.toString() !== userId) {
+      throw new ForbiddenError({ message: t('auth.errors.linkedAccount.ownerOnly') });
+    }
+
+    const { items: ownedAccounts } = await this.clientDAO.getClientsByAccountAdmin(userId);
+    if (ownedAccounts.length >= 2) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.limitReached') });
+    }
+
+    const subscription = await this.subscriptionDAO.findFirst({ cuid: currentCuid });
+    if (
+      !subscription ||
+      subscription.planName === 'essential' ||
+      subscription.status !== ISubscriptionStatus.ACTIVE
+    ) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.paidPlanRequired') });
+    }
+
+    // Same rule as signup: the country must be written out, since it picks the new account's
+    // currency and market ("London" alone could be Canada, the UK or the US)
+    const countryCode = getStatedCountryCode(input.location);
+    if (!countryCode) {
+      throw new BadRequestError({ message: t('auth.errors.signupCountryRequired') });
+    }
+    if (!this.isSignupCountrySupported(countryCode)) {
+      throw new BadRequestError({
+        message: t('auth.errors.unsupportedCountry', { country: input.location }),
+      });
+    }
+    const isNairaAccount = (currency?: string) => currency === 'NGN';
+    if (
+      isNairaAccount(getCurrencyForCountry(countryCode)) ===
+      isNairaAccount(currentClient.settings?.defaultCurrency)
+    ) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.sameMarket') });
+    }
+
+    const cuid = generateShortUID();
+    const ownerId = new Types.ObjectId(userId);
+    const session = await this.userDAO.startSession();
+    await this.userDAO.withTransaction(session, async (session) => {
+      // Checked again inside the transaction: two requests at once both write the owner's user
+      // document, so MongoDB retries the second one, which then stops here
+      if ((await this.clientDAO.countDocuments({ accountAdmin: ownerId }, session)) >= 2) {
+        throw new BadRequestError({ message: t('auth.errors.linkedAccount.limitReached') });
+      }
+      await this.createClientForOwner(
+        ownerId,
+        {
+          cuid,
+          displayName: input.displayName,
+          countryCode,
+          dataProcessingConsent: !!currentClient.dataProcessingConsent,
+          accountType: {
+            category: currentClient.accountType?.category,
+            isEnterpriseAccount: !!currentClient.accountType?.isEnterpriseAccount,
+          },
+          companyProfile: currentClient.accountType?.isEnterpriseAccount
+            ? (currentClient.companyProfile as ISignupData['companyProfile'])
+            : undefined,
+          subscription: subscription._id as Types.ObjectId,
+        },
+        session
+      );
+      await this.userDAO.updateById(
+        userId,
+        {
+          $push: {
+            cuids: {
+              cuid,
+              isConnected: true,
+              roles: [IUserRole.SUPER_ADMIN],
+              primaryRole: IUserRole.SUPER_ADMIN,
+              clientDisplayName: input.displayName,
+            },
+          },
+        },
+        {},
+        session
+      );
+    });
+
+    this.log.info({ userId, fromCuid: currentCuid, cuid }, 'Linked account created');
+    return {
+      success: true,
+      data: { cuid },
+      message: t('auth.success.linkedAccountCreated'),
+    };
+  }
+
   async signup(signupData: ISignupData): Promise<ISuccessReturnData> {
-    const countryCode = getCountryCodeFromLocation(signupData.location);
-    if (!countryCode || !STRIPE_SUPPORTED_COUNTRY_CODES.includes(countryCode)) {
+    // The country must be written out: it sets the account's currency and payment provider,
+    // and can't be changed once payments are set up
+    const countryCode = getStatedCountryCode(signupData.location);
+    if (!countryCode) {
+      throw new BadRequestError({ message: t('auth.errors.signupCountryRequired') });
+    }
+    if (!this.isSignupCountrySupported(countryCode)) {
       const normalizedLocation = getLocationDetails(signupData.location);
       const locationParts = normalizedLocation?.split(', ') ?? [];
       const countryName = locationParts[locationParts.length - 1] || signupData.location;
@@ -336,20 +510,18 @@ export class AuthService {
           },
         };
       }
-      const client = await this.clientDAO.insert(
+      const client = await this.createClientForOwner(
+        _userId,
         {
           cuid: clientUid,
-          accountAdmin: _userId,
           displayName: signupData.displayName,
+          countryCode,
           dataProcessingConsent: signupData.termsAccepted,
-          settings: { defaultCurrency: getCurrencyForCountry(countryCode) } as any,
           accountType: {
             category: signupData.accountType.category,
-            isEnterpriseAccount: signupData.accountType.isEnterpriseAccount,
+            isEnterpriseAccount,
           },
-          ...(isEnterpriseAccount && {
-            companyProfile: signupData?.companyProfile,
-          }),
+          companyProfile: isEnterpriseAccount ? signupData.companyProfile : undefined,
         },
         session
       );
@@ -1151,6 +1323,14 @@ export class AuthService {
         });
       }
 
+      // Paystack saves the card when the tenant first pays by card; there's no setup step
+      if (processor.provider === 'paystack') {
+        return {
+          success: true,
+          data: { requiresSetup: false, reason: 'card_saved_on_first_payment', paymentMethod },
+        };
+      }
+
       const tenantProfile = await this.profileDAO.findFirst({
         user: new Types.ObjectId(currentuser.sub),
       });
@@ -1239,6 +1419,43 @@ export class AuthService {
    * Return the tenant's saved payment method details for the PM's connected account.
    * Reads from the profile's paymentMethods map, then fetches human-readable details from Stripe.
    */
+  /**
+   * A Paystack tenant's saved card, for display only: brand and last 4 digits. The authorization
+   * code that can charge it never leaves the API.
+   */
+  private async getPaystackSavedCard(
+    currentuser: ICurrentUser,
+    subaccountCode: string
+  ): Promise<{
+    success: boolean;
+    data: {
+      hasPaymentMethod: boolean;
+      provider: 'paystack';
+      card: { hasCard: boolean; brand?: string; last4?: string };
+    };
+  }> {
+    const tenantProfile = await this.profileDAO.findFirst(
+      { user: new Types.ObjectId(currentuser.sub) },
+      { select: '+tenantInfo.paystackCards' } as any
+    );
+    const cards = tenantProfile?.tenantInfo?.paystackCards;
+    const card = readPaystackSavedCard(cards, subaccountCode);
+    if (!card) {
+      return {
+        success: true,
+        data: { hasPaymentMethod: false, provider: 'paystack', card: { hasCard: false } },
+      };
+    }
+    return {
+      success: true,
+      data: {
+        hasPaymentMethod: true,
+        provider: 'paystack',
+        card: { hasCard: true, brand: card.brand, last4: card.last4 },
+      },
+    };
+  }
+
   async getPaymentMethod(
     cuid: string,
     currentuser: ICurrentUser
@@ -1246,6 +1463,8 @@ export class AuthService {
     success: boolean;
     data: {
       hasPaymentMethod: boolean;
+      // Lets the tenant screens show a Paystack saved card as a card, not a bank account
+      provider: PaymentProcessorProvider;
       connectedAccountId?: string;
       paymentMethodId?: string;
       type?: string;
@@ -1270,14 +1489,29 @@ export class AuthService {
       deletedAt: null,
     });
     if (!processor) {
-      return { success: true, data: { hasPaymentMethod: false, card: { hasCard: false } } };
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      return {
+        success: true,
+        data: {
+          hasPaymentMethod: false,
+          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          card: { hasCard: false },
+        },
+      };
+    }
+
+    if (processor.provider === 'paystack') {
+      return this.getPaystackSavedCard(currentuser, processor.accountId);
     }
 
     const tenantProfile = await this.profileDAO.findFirst({
       user: new Types.ObjectId(currentuser.sub),
     });
     if (!tenantProfile) {
-      return { success: true, data: { hasPaymentMethod: false, card: { hasCard: false } } };
+      return {
+        success: true,
+        data: { hasPaymentMethod: false, provider: 'stripe', card: { hasCard: false } },
+      };
     }
 
     const paymentMethodId = tenantProfile.tenantInfo?.paymentMethods?.get(processor.accountId);
@@ -1310,7 +1544,12 @@ export class AuthService {
     if (!paymentMethodId) {
       return {
         success: true,
-        data: { hasPaymentMethod: false, connectedAccountId: processor.accountId, card: cardInfo },
+        data: {
+          hasPaymentMethod: false,
+          provider: 'stripe',
+          connectedAccountId: processor.accountId,
+          card: cardInfo,
+        },
       };
     }
 
@@ -1323,6 +1562,7 @@ export class AuthService {
       success: true,
       data: {
         hasPaymentMethod: true,
+        provider: 'stripe',
         connectedAccountId: processor.accountId,
         paymentMethodId,
         type: pmResult.data?.type,
@@ -1355,6 +1595,9 @@ export class AuthService {
       throw new NotFoundError({
         message: t('common.errors.operationFailedContact', { action: 'process payment' }),
       });
+    }
+    if (processor.provider === 'paystack') {
+      return this.removePaystackSavedCard(cuid, currentuser, processor.accountId);
     }
 
     const tenantProfile = await this.profileDAO.findFirst({
@@ -1390,6 +1633,40 @@ export class AuthService {
       'Tenant payment method removed'
     );
 
+    return { success: true, data: null };
+  }
+
+  /**
+   * Removes a Paystack tenant's saved card, which stops automatic payments until they pay by card
+   * again (that card is then saved). The card is removed here even if Paystack can't be reached:
+   * the app never charges a card it no longer has, and deactivating it at Paystack is cleanup.
+   */
+  private async removePaystackSavedCard(
+    cuid: string,
+    currentuser: ICurrentUser,
+    subaccountCode: string
+  ): Promise<{ success: boolean; data: null }> {
+    const tenantProfile = await this.profileDAO.findFirst(
+      { user: new Types.ObjectId(currentuser.sub) },
+      { select: '+tenantInfo.paystackCards' } as any
+    );
+    const card = readPaystackSavedCard(tenantProfile?.tenantInfo?.paystackCards, subaccountCode);
+    if (!card) {
+      throw new NotFoundError({ message: t('auth.errors.noPaymentMethodOnFile') });
+    }
+
+    await this.paymentGatewayService.deactivateSavedCard(card.authorizationCode).catch((error) => {
+      this.log.warn({ error, cuid }, 'Could not deactivate the card at Paystack; removed locally');
+    });
+    await this.profileDAO.update(
+      { user: new Types.ObjectId(currentuser.sub) },
+      { $unset: { [`tenantInfo.paystackCards.${subaccountCode}`]: '' } }
+    );
+    await this.userCache.invalidateUserDetail(cuid, currentuser.uid).catch((err) => {
+      this.log.warn({ err, cuid }, 'Cache invalidation failed after saved card removal');
+    });
+
+    this.log.info({ tenantId: currentuser.sub, cuid, last4: card.last4 }, 'Saved card removed');
     return { success: true, data: null };
   }
 

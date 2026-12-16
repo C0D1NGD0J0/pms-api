@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { Response } from 'express';
+import { t } from '@shared/languages';
 import { createLogger, Weekday } from '@utils/index';
 import ROLES from '@shared/constants/roles.constants';
 import { AppRequest } from '@interfaces/utils.interface';
@@ -111,36 +112,15 @@ export class PaymentController {
     const paymentSource = role === 'staff' ? 'staff_initiated' : 'pm_initiated';
 
     // Upload the receipt first so the payment is saved with it in one write
-    const [receipt] = await this.mediaUploadService.uploadRequestFiles(req, {
-      resourceName: 'payment',
-      resourceId: cuid,
-      fieldName: 'receipt',
-      actorId: userId,
-    });
-    const paymentData = receipt
-      ? {
-          ...req.body,
-          receipt: { url: receipt.url, filename: receipt.filename, key: receipt.key ?? '' },
-        }
-      : req.body;
-
-    let result;
-    try {
-      result = await this.paymentService.recordManualPayment(
+    const result = await this.withUploadedReceipt(req, cuid, userId, (receipt) =>
+      this.paymentService.recordManualPayment(
         cuid,
         userId,
         userId,
-        paymentData,
+        receipt ? { ...req.body, receipt } : req.body,
         paymentSource
-      );
-    } catch (error) {
-      if (receipt) {
-        await this.mediaUploadService.removeUploadedFiles([receipt]).catch((err) => {
-          this.log.warn({ err, cuid }, 'Could not remove receipt of a failed manual payment');
-        });
-      }
-      throw error;
-    }
+      )
+    );
 
     // Fire-and-forget: queue receipt PDF generation in the background
     const pytuid = (result.data as any).pytuid;
@@ -163,6 +143,49 @@ export class PaymentController {
     });
 
     return res.status(201).json(result);
+  }
+
+  async getPayoutAccount(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    const result = await this.paymentService.getPayoutAccountDetails(cuid);
+    return res.status(200).json(result);
+  }
+
+  async listPayoutBanks(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    const result = await this.paymentService.listPayoutBanks(cuid);
+    return res.status(200).json(result);
+  }
+
+  async resolvePayoutBankAccount(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.paymentService.resolvePayoutBankAccount(cuid, {
+      bankCode,
+      accountNumber,
+    });
+    return res.status(200).json(result);
+  }
+
+  async createPaystackPayoutAccount(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.paymentService.createPaystackPayoutAccount(cuid, {
+      bankCode,
+      accountNumber,
+    });
+    return res.status(201).json(result);
+  }
+
+  async updatePaystackPayoutBankAccount(req: AppRequest, res: Response) {
+    const { cuid } = req.params;
+    const { bankCode, accountNumber } = req.body;
+    const result = await this.paymentService.updatePaystackPayoutBankAccount(
+      cuid,
+      req.context.currentuser!.sub,
+      { bankCode, accountNumber }
+    );
+    return res.status(200).json(result);
   }
 
   async getOnboardingLink(req: AppRequest, res: Response) {
@@ -314,6 +337,24 @@ export class PaymentController {
     return res.status(200).json(result);
   }
 
+  async confirmCardCheckout(req: AppRequest, res: Response) {
+    const { cuid, pytuid } = req.params;
+    const tenantUserId = req.context?.currentuser?.sub;
+    const { reference } = req.query as { reference: string };
+
+    if (!tenantUserId) {
+      return res.status(401).json({ success: false, message: t('common.errors.unauthorized') });
+    }
+
+    const result = await this.paymentService.confirmCardCheckout(
+      cuid,
+      pytuid,
+      tenantUserId,
+      reference
+    );
+    return res.status(200).json(result);
+  }
+
   async payPendingCharge(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
     const tenantUserId = req.context?.currentuser?.sub;
@@ -416,17 +457,15 @@ export class PaymentController {
     }
   }
 
+  /** Signed download link when the receipt exists; otherwise it's queued (status 'queued'). */
   async downloadMyReceipt(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
-    const { buffer, filename } = await this.paymentService.generateTenantReceipt(
+    const data = await this.invoiceService.requestTenantReceipt(
       pytuid,
       cuid,
       req.context.currentuser!.sub
     );
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Length', buffer.length);
-    res.status(200).end(buffer);
+    return res.status(200).json({ success: true, data });
   }
 
   async getVendorEarnings(req: AppRequest, res: Response) {
@@ -465,22 +504,78 @@ export class PaymentController {
     return res.status(200).json(result);
   }
 
+  /** Tenant: proof of an offline payment — receipt file + payment details. */
+  async submitPaymentProof(req: AppRequest, res: Response) {
+    const { cuid, pytuid } = req.params;
+    const tenantUserId = req.context?.currentuser?.sub;
+    if (!tenantUserId) {
+      return res.status(401).json({ success: false, message: t('common.errors.unauthorized') });
+    }
+    const { amount, paidAt, bankName, senderName, reference } = req.body;
+
+    const result = await this.withUploadedReceipt(req, cuid, tenantUserId, (receipt) =>
+      this.paymentService.submitPaymentProof(
+        cuid,
+        pytuid,
+        tenantUserId,
+        { amount, paidAt, bankName, senderName, reference },
+        receipt
+      )
+    );
+    return res.status(201).json(result);
+  }
+
   /**
-   * PM/admin confirms a staff-initiated manual payment entry, clearing the
-   * managerReviewRequired flag and recording the reviewer identity.
+   * PM/admin reviews a payment waiting in the review queue: confirms a staff-initiated manual
+   * entry, or approves / rejects a tenant's proof of an offline payment.
    */
   async reviewPayment(req: AppRequest, res: Response) {
     const { cuid, pytuid } = req.params;
     const reviewerId = req.context?.currentuser?.sub;
     if (!reviewerId) {
-      throw new ForbiddenError({ message: 'Authenticated user identity is required' });
+      throw new ForbiddenError({ message: t('common.errors.unauthorized') });
     }
-    const { notes } = req.body as { notes?: string };
+    const { notes, decision } = req.body as { notes?: string; decision?: 'approve' | 'reject' };
 
+    // An approved tenant proof emits PAYMENT_SUCCEEDED, whose listener queues the receipt PDF.
+    // Don't queue another document here: both write invoiceDocument, and the last one would win.
     const result = await this.paymentService.reviewManualPayment(cuid, pytuid, reviewerId, {
       notes,
+      decision,
     });
     return res.status(200).json(result);
+  }
+
+  /**
+   * Uploads the request's receipt, runs `action` with it, and removes the upload again if the
+   * action fails, so a refused payment leaves no orphan file.
+   */
+  private async withUploadedReceipt<T>(
+    req: AppRequest,
+    cuid: string,
+    actorId: string,
+    action: (receipt?: { url: string; key: string; filename: string }) => Promise<T>
+  ): Promise<T> {
+    const [uploaded] = await this.mediaUploadService.uploadRequestFiles(req, {
+      resourceName: 'payment',
+      resourceId: cuid,
+      fieldName: 'receipt',
+      actorId,
+    });
+    const receipt = uploaded
+      ? { url: uploaded.url, key: uploaded.key ?? '', filename: uploaded.filename }
+      : undefined;
+
+    try {
+      return await action(receipt);
+    } catch (error) {
+      if (uploaded) {
+        await this.mediaUploadService.removeUploadedFiles([uploaded]).catch((err) => {
+          this.log.warn({ err, cuid }, 'Could not remove the receipt of a refused payment');
+        });
+      }
+      throw error;
+    }
   }
 
   async scanReceipt(req: AppRequest, res: Response) {

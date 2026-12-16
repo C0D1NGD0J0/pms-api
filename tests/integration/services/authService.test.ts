@@ -38,6 +38,7 @@ describe('AuthService Integration Tests', () => {
 
     authService = new AuthService({
       webAuthnService: {} as any,
+      subscriptionDAO: {} as any,
       userDAO,
       clientDAO,
       profileDAO,
@@ -72,7 +73,7 @@ describe('AuthService Integration Tests', () => {
         displayName: 'Test Company',
         phoneNumber: '+1234567890',
         lang: 'en',
-        location: 'US',
+        location: 'New York, United States',
         termsAccepted: true,
         accountType: {
           planName: 'growth',
@@ -125,7 +126,7 @@ describe('AuthService Integration Tests', () => {
         displayName: 'Another Company',
         phoneNumber: '+1234567890',
         lang: 'en',
-        location: 'US',
+        location: 'New York, United States',
         termsAccepted: true,
         accountType: {
           planName: 'growth',
@@ -153,7 +154,7 @@ describe('AuthService Integration Tests', () => {
         displayName: 'Password Test Company',
         phoneNumber: '+1234567890',
         lang: 'en',
-        location: 'US',
+        location: 'New York, United States',
         termsAccepted: true,
         accountType: {
           planName: 'growth',
@@ -184,7 +185,7 @@ describe('AuthService Integration Tests', () => {
         displayName: 'Small Business LLC',
         phoneNumber: '+1234567890',
         lang: 'en',
-        location: 'US',
+        location: 'New York, United States',
         termsAccepted: true,
         accountType: {
           planName: 'essential',

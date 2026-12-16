@@ -39,6 +39,25 @@ const PaymentProcessorSchema = new Schema<IPaymentProcessorDocument>(
       required: [true, 'Account type is required'],
       default: PaymentProcessorAccountType.EXPRESS,
     },
+    // Stripe Connect account or Paystack subaccount; existing records are Stripe
+    provider: {
+      type: String,
+      enum: ['stripe', 'paystack'],
+      default: 'stripe',
+    },
+    // Paystack only: the settlement bank, for display (Paystack holds the full account number)
+    bankDetails: {
+      type: new Schema(
+        {
+          bankCode: { type: String, required: true, trim: true },
+          bankName: { type: String, required: true, trim: true },
+          accountName: { type: String, required: true, trim: true },
+          accountNumberLast4: { type: String, required: true, trim: true, maxlength: 4 },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
     chargesEnabled: {
       type: Boolean,
       required: true,

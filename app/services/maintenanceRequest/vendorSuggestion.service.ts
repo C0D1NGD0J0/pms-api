@@ -277,33 +277,30 @@ export class VendorSuggestionService {
       }
     }
 
-    // Filter by service area using ServiceAreaService ($geoNear).
+    // Filter by service area with one $geoNear query for all vendors.
     // Vendors with no computedLocation or maxDistance are always included.
     let locationFiltered: typeof qualified = [];
     const distanceMap = new Map<string, number>();
 
     if (propertyCoords) {
-      const geoChecks = await Promise.all(
-        qualified.map(async (v: any) => {
-          const hasLocation =
-            v.address?.computedLocation?.coordinates?.length === 2 && v.serviceAreas?.maxDistance;
-          if (!hasLocation) {
-            return { vendor: v, include: true, distance: null };
-          }
-          const check = await this.serviceAreaService.isLocationInVendorServiceArea(
-            v._id.toString(),
-            propertyCoords!,
-            cuid
-          );
-          return { vendor: v, include: check.isInRange, distance: check.distance ?? null };
-        })
-      );
-      geoChecks.forEach(({ vendor, include, distance }) => {
-        if (include) {
+      const hasServiceArea = (v: any) =>
+        v.address?.computedLocation?.coordinates?.length === 2 && v.serviceAreas?.maxDistance;
+      const vendorIdsWithArea = qualified.filter(hasServiceArea).map((v: any) => v._id);
+      const vendorDistances = vendorIdsWithArea.length
+        ? await this.serviceAreaService.getVendorDistancesKm(vendorIdsWithArea, propertyCoords)
+        : new Map<string, number>();
+
+      for (const vendor of qualified as any[]) {
+        if (!hasServiceArea(vendor)) {
           locationFiltered.push(vendor);
-          if (distance !== null) distanceMap.set(vendor._id.toString(), distance);
+          continue;
         }
-      });
+        const distance = vendorDistances.get(vendor._id.toString());
+        if (distance !== undefined && distance <= vendor.serviceAreas.maxDistance) {
+          locationFiltered.push(vendor);
+          distanceMap.set(vendor._id.toString(), distance);
+        }
+      }
     } else {
       locationFiltered = qualified;
     }

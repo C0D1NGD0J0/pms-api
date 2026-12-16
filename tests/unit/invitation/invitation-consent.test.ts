@@ -96,6 +96,7 @@ describe('Invitation Acceptance — Consent Recording', () => {
     } as any;
 
     profileService = new ProfileService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       ...mockDAOs,
       vendorService: mockVendorService,
       userService: mockUserService,

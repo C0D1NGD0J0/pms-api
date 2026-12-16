@@ -301,6 +301,15 @@ openApiRegistry.registerPath({
 });
 
 openApiRegistry.registerPath({
+  method: 'post',
+  path: '/auth/{cuid}/add_account',
+  summary: "Add the owner's linked account in the other market and switch to it",
+  tags: ['Auth'],
+  request: { params: cuidParams },
+  responses: { ...created201, ...err400, ...err401, ...err403 },
+});
+
+openApiRegistry.registerPath({
   method: 'patch',
   path: '/auth/forgot_password',
   summary: 'Request password reset email',
@@ -1278,10 +1287,22 @@ openApiRegistry.registerPath({
 openApiRegistry.registerPath({
   method: 'patch',
   path: '/payments/{cuid}/{pytuid}/review',
-  summary: 'Review a payment (approve/reject)',
+  summary: "Review a payment: confirm a staff manual entry, or approve/reject a tenant's proof",
   tags: ['Payments'],
-  request: { params: z.object({ cuid: z.string(), pytuid: z.string() }) },
-  responses: { ...ok200, ...err401, ...err400 },
+  request: {
+    params: z.object({ cuid: z.string(), pytuid: z.string() }),
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({
+            decision: z.enum(['approve', 'reject']).optional(),
+            notes: z.string().max(500).optional().describe('Required when rejecting: the reason'),
+          }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err422 },
 });
 
 openApiRegistry.registerPath({
@@ -1291,6 +1312,43 @@ openApiRegistry.registerPath({
   tags: ['Payments'],
   request: { params: z.object({ cuid: z.string(), pytuid: z.string() }) },
   responses: { ...ok200, ...err401, ...err400 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/payments/{cuid}/{pytuid}/proof',
+  summary: 'Tenant: send proof of an offline payment (receipt file + payment details)',
+  tags: ['Payments'],
+  request: {
+    params: z.object({ cuid: z.string(), pytuid: z.string() }),
+    body: {
+      content: {
+        'multipart/form-data': {
+          schema: z.object({
+            'receipt.file': z.any().describe('Receipt image or PDF, required (max 10MB)'),
+            amount: z.number().int().describe('Amount paid in cents — must equal the charge'),
+            paidAt: z.string().describe('Date paid, YYYY-MM-DD'),
+            bankName: z.string().max(100),
+            senderName: z.string().max(100),
+            reference: z.string().max(100),
+          }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/payments/{cuid}/{pytuid}/card-checkout/confirm',
+  summary: "Confirm the tenant's finished card checkout from the return page",
+  tags: ['Payments'],
+  request: {
+    params: z.object({ cuid: z.string(), pytuid: z.string() }),
+    query: z.object({ reference: z.string() }),
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err422 },
 });
 
 openApiRegistry.registerPath({
@@ -1309,6 +1367,79 @@ openApiRegistry.registerPath({
   tags: ['Payments'],
   request: { params: cuidParams },
   responses: { ...ok200, ...err401, ...err400 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/payments/{cuid}/payout-account',
+  summary:
+    'Which payout setup the account uses (stripe | paystack) and its masked details, or account: null',
+  tags: ['Payments'],
+  request: { params: cuidParams },
+  responses: { ...ok200, ...err401, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/payments/{cuid}/payout-account/banks',
+  summary: 'List Nigerian banks for a Paystack payout account',
+  tags: ['Payments'],
+  request: { params: cuidParams },
+  responses: { ...ok200, ...err401, ...err400, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/payments/{cuid}/payout-account/banks/resolve',
+  summary: "Check a Nigerian bank account and return the holder's name",
+  tags: ['Payments'],
+  request: {
+    params: cuidParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/payments/{cuid}/payout-account/bank',
+  summary: 'Add the payout bank account (accounts paid out by bank, e.g. Nigeria)',
+  tags: ['Payments'],
+  request: {
+    params: cuidParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'patch',
+  path: '/payments/{cuid}/payout-account/bank',
+  summary: 'Change the payout bank account (alerts the account managers)',
+  tags: ['Payments'],
+  request: {
+    params: cuidParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
 });
 
 openApiRegistry.registerPath({
@@ -1829,6 +1960,80 @@ openApiRegistry.registerPath({
   tags: ['Vendors'],
   request: { params: z.object({ cuid: z.string(), vuid: z.string() }) },
   responses: { ...ok200, ...err401 },
+});
+
+const vendorPayoutParams = z.object({ cuid: z.string(), vuid: z.string() });
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account',
+  summary: 'Vendor payout setup for this client (stripe | paystack) and masked details',
+  tags: ['Vendors'],
+  request: { params: vendorPayoutParams },
+  responses: { ...ok200, ...err401, ...err400, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/banks',
+  summary: 'List Nigerian banks for the vendor payout bank account',
+  tags: ['Vendors'],
+  request: { params: vendorPayoutParams },
+  responses: { ...ok200, ...err401, ...err400, ...err403 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/banks/resolve',
+  summary: "Check a Nigerian bank account and return the holder's name",
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/bank',
+  summary: 'Add the vendor payout bank account (Paystack clients)',
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
+});
+
+openApiRegistry.registerPath({
+  method: 'patch',
+  path: '/vendors/{cuid}/vendor/{vuid}/payout_account/bank',
+  summary: 'Change the vendor payout bank account (Paystack clients)',
+  tags: ['Vendors'],
+  request: {
+    params: vendorPayoutParams,
+    body: {
+      content: {
+        'application/json': {
+          schema: z.object({ bankCode: z.string(), accountNumber: z.string().length(10) }),
+        },
+      },
+    },
+  },
+  responses: { ...ok200, ...err401, ...err400, ...err403, ...err422 },
 });
 
 // ════════════════════════════════════════════════════════════════════
@@ -2793,6 +2998,18 @@ openApiRegistry.registerPath({
 
 openApiRegistry.registerPath({
   method: 'post',
+  path: '/webhooks/paystack',
+  summary: 'Paystack webhook endpoint (card payments and refunds)',
+  tags: ['Webhooks'],
+  security: [],
+  responses: {
+    200: { description: 'Webhook processed' },
+    401: { description: 'Invalid signature' },
+  },
+});
+
+openApiRegistry.registerPath({
+  method: 'post',
   path: '/webhooks/stripe',
   summary: 'Stripe webhook endpoint',
   tags: ['Webhooks'],
@@ -2920,6 +3137,9 @@ openApiRegistry.registerPath({
             .openapi('HealthCheckResponse'),
         },
       },
+    },
+    503: {
+      description: 'Database or Redis unavailable (same body, message "Unhealthy")',
     },
   },
 });

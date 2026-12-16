@@ -10,9 +10,11 @@ import { UserCache } from '@caching/user.cache';
 import { VendorCache } from '@caching/vendor.cache';
 import { CurrentUser } from '@utils/currentUserRole';
 import { GeoCoderService } from '@services/external';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { PermissionService } from '@services/permission';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { IFindOptions } from '@dao/interfaces/baseDAO.interface';
+import { isAddressMove } from '@services/property/propertyAddress';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { IUserRole, ROLES } from '@shared/constants/roles.constants';
 import { IVendorFilterOptions } from '@dao/interfaces/vendorDAO.interface';
@@ -44,6 +46,7 @@ interface IConstructor {
   geoCoderService: GeoCoderService;
   vendorCache: VendorCache;
   profileDAO: ProfileDAO;
+  s3Service: S3Service;
   userCache: UserCache;
   vendorDAO: VendorDAO;
   clientDAO: ClientDAO;
@@ -64,8 +67,10 @@ export class VendorService {
   private payoutAccountService: PayoutAccountService;
   private paymentProcessorDAO: PaymentProcessorDAO;
   private maintenanceRequestDAO: MaintenanceRequestDAO;
+  private readonly s3Service: S3Service;
 
   constructor({
+    s3Service,
     vendorDAO,
     userDAO,
     clientDAO,
@@ -79,6 +84,7 @@ export class VendorService {
     paymentProcessorDAO,
     maintenanceRequestDAO,
   }: IConstructor) {
+    this.s3Service = s3Service;
     this.vendorDAO = vendorDAO;
     this.userDAO = userDAO;
     this.clientDAO = clientDAO;
@@ -260,10 +266,13 @@ export class VendorService {
     callerUserId?: string
   ): Promise<ISuccessReturnData<IVendorDocument>> {
     try {
+      // getVendorById accepts a vuid or an _id, so the ownership check can't be skipped by
+      // passing an id the vuid lookup doesn't recognise
+      const existing =
+        callerUserId || updateData.address?.fullAddress
+          ? await this.vendorDAO.getVendorById(vendorId)
+          : null;
       if (callerUserId) {
-        // getVendorById accepts a vuid or an _id, so the ownership check can't be skipped by
-        // passing an id the vuid lookup doesn't recognise
-        const existing = await this.vendorDAO.getVendorById(vendorId);
         if (!existing) {
           throw new NotFoundError({
             message: t('common.errors.notFound', { resource: 'Vendor' }),
@@ -279,7 +288,18 @@ export class VendorService {
         }
       }
 
-      if (updateData.address?.fullAddress) {
+      // The UI re-sends the full address on every save: only a real move is looked up (each
+      // lookup is a paid call); otherwise keep the coordinates we already have
+      if (
+        updateData.address?.fullAddress &&
+        existing &&
+        !isAddressMove(existing as any, updateData.address)
+      ) {
+        updateData.address = {
+          ...updateData.address,
+          computedLocation: existing.address?.computedLocation,
+        } as typeof updateData.address;
+      } else if (updateData.address?.fullAddress) {
         const geoResult = await this.geoCoderService.parseLocation(updateData.address.fullAddress);
         if (geoResult.success && geoResult.data) {
           const { street, city, state, postCode, country, coordinates } = geoResult.data;
@@ -736,6 +756,9 @@ export class VendorService {
       const fullName = `${firstName} ${lastName}`.trim();
       const userClientConnection = user.cuids?.find((c: any) => c.cuid === cuid);
       const _personalInfo = profile?.personalInfo || {};
+      // The bucket is private: send a short-lived signed avatar link
+      const vendorAvatar = (_personalInfo as any).avatar;
+      if (vendorAvatar?.key) await this.s3Service.signFileUrls([vendorAvatar]);
 
       // Extract roles from client connection
       const roles = userClientConnection?.roles || [];
@@ -821,7 +844,7 @@ export class VendorService {
             maintenanceStats.avgResolutionDays > 0
               ? `${maintenanceStats.avgResolutionDays}d`
               : 'N/A',
-          onTimeRate: '0%',
+          onTimeRate: maintenanceStats.completed > 0 ? `${maintenanceStats.onTimeRate}%` : 'N/A',
         },
 
         // Vendor tags
@@ -1114,6 +1137,14 @@ export class VendorService {
         });
       }
 
+      // Nigerian vendors are paid by Paystack bank transfer to the bank account they add, not Stripe
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      if (provider === IPaymentGatewayProvider.PAYSTACK) {
+        throw new BadRequestError({
+          message: t('payment.payout.errors.vendorUseBankAccount'),
+        });
+      }
+
       // Idempotent: vendor has one Stripe account regardless of which client invited them
       const existing = await this.paymentProcessorDAO.findByVuid(vuid);
       if (existing) {
@@ -1228,5 +1259,28 @@ export class VendorService {
     vuid: string
   ): Promise<ISuccessReturnData<{ url: string }>> {
     return this.payoutAccountService.getVendorDashboardLink(cuid, vuid);
+  }
+
+  // ── Payout bank account (vendors of Paystack / Nigerian clients) ─────────────
+
+  async getPayoutAccount(cuid: string, vuid: string) {
+    return this.payoutAccountService.getVendorPayoutAccount(cuid, vuid);
+  }
+
+  async listPayoutBanks(cuid: string) {
+    return this.payoutAccountService.listPayoutBanks(cuid);
+  }
+
+  async resolvePayoutBankAccount(cuid: string, data: { bankCode: string; accountNumber: string }) {
+    return this.payoutAccountService.resolvePayoutBankAccount(cuid, data);
+  }
+
+  async savePayoutBankAccount(
+    cuid: string,
+    vuid: string,
+    data: { bankCode: string; accountNumber: string },
+    mode: 'add' | 'change'
+  ) {
+    return this.payoutAccountService.saveVendorPaystackBankAccount(cuid, vuid, data, mode);
   }
 }

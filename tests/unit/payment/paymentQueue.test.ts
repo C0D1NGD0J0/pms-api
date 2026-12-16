@@ -24,6 +24,7 @@ const makeWorker = (): jest.Mocked<PaymentWorker> =>
   ({
     handleCreateRentInvoice: jest.fn(),
     handleCancelPayment: jest.fn(),
+    handlePaystackWebhook: jest.fn(),
   }) as unknown as jest.Mocked<PaymentWorker>;
 
 const makeRentJobData = (
@@ -81,6 +82,14 @@ describe('PaymentQueue', () => {
       mockWorker.handleCreateRentInvoice.mockResolvedValue(undefined as any);
       await handler(mockJob);
       expect(mockWorker.handleCreateRentInvoice).toHaveBeenCalledWith(mockJob);
+    });
+
+    it('should route PAYSTACK_WEBHOOK_JOB to handlePaystackWebhook', async () => {
+      const [, handler] = (queue as any).processAllQueueJobs.mock.calls[0];
+      const mockJob = { name: JOB_NAME.PAYSTACK_WEBHOOK_JOB, data: {} };
+      mockWorker.handlePaystackWebhook.mockResolvedValue(undefined as any);
+      await handler(mockJob);
+      expect(mockWorker.handlePaystackWebhook).toHaveBeenCalledWith(mockJob);
     });
 
     it('should route CANCEL_PAYMENT_JOB to handleCancelPayment', async () => {
@@ -157,6 +166,34 @@ describe('PaymentQueue', () => {
 
       const [, jobData] = (queue as any).addJobToQueue.mock.calls[0];
       expect(jobData.reason).toBe('Tenant moved out');
+    });
+  });
+
+  describe('addPaystackWebhookJob', () => {
+    it('retries with backoff and uses the event key as the job id, so an event is queued once', async () => {
+      const data = {
+        event: { event: 'charge.success', data: { id: 1 } },
+        eventKey: 'paystack:charge.success:1',
+      };
+      await queue.addPaystackWebhookJob(data);
+
+      expect((queue as any).addJobToQueue).toHaveBeenCalledWith(
+        JOB_NAME.PAYSTACK_WEBHOOK_JOB,
+        data,
+        expect.objectContaining({
+          attempts: 6,
+          backoff: { type: 'exponential', delay: 30000 },
+          jobId: 'paystack:charge.success:1',
+          removeOnFail: 200,
+        })
+      );
+    });
+
+    it('queues an event without a key without a job id', async () => {
+      await queue.addPaystackWebhookJob({ event: { event: 'x', data: {} } });
+
+      const [, , options] = (queue as any).addJobToQueue.mock.calls[0];
+      expect(options).not.toHaveProperty('jobId');
     });
   });
 });

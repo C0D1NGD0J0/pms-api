@@ -159,6 +159,21 @@ export const NotificationMessages = {
       message:
         'Your bank debit of {{amount}} could not be completed, so we charged {{cardDescription}} instead.',
     },
+    proofRejectedTenant: {
+      title: 'Payment Proof Not Accepted',
+      message:
+        'Your proof of payment for {{amount}} was not accepted. Reason: {{reason}}. Please check it and send it again.',
+    },
+    refundFailed: {
+      title: 'Refund Failed',
+      message:
+        'A refund of {{amount}} for payment {{pytuid}} did not go through, so the tenant has not received it. Please review it and refund the tenant another way if needed.',
+    },
+    paymentNeedsReview: {
+      title: 'Payment Needs Review',
+      message:
+        "A payment of {{amount}} (reference {{reference}}) needs your review before it's recorded. Please check it, then record, refund or reject it.",
+    },
     depositRefundFailed: {
       title: 'Deposit Refund Failed',
       message:
@@ -179,6 +194,16 @@ export const NotificationMessages = {
     payoutPaid: {
       title: 'Vendor Payout Completed',
       message: 'A payout of {{amount}} has been successfully deposited to the vendor bank account',
+    },
+    vendorPayoutBankAccountChanged: {
+      title: 'Payout Bank Account Changed',
+      message:
+        'Your payouts from this client now go to {{bankName}} account ending {{last4}}. If you did not make this change, contact support right away.',
+    },
+    payoutBankAccountChanged: {
+      title: 'Payout Bank Account Changed',
+      message:
+        'Rent payouts now go to {{bankName}} account ending {{last4}}. If you did not make this change, contact support right away.',
     },
     accountPayoutPaid: {
       title: 'Payout Deposited',
@@ -317,6 +342,11 @@ export const NotificationMessages = {
       message:
         'Payment for maintenance request {{mruid}} has settled. The vendor will be paid automatically in 5 days if no action is taken.',
     },
+    vendorPayoutFailed: {
+      title: 'Vendor Payout Failed',
+      message:
+        "The bank transfer of {{amount}} to the vendor for maintenance request {{mruid}} did not go through{{reason}}. Check the vendor's bank details, then pay the vendor again.",
+    },
     autoVendorPaid: {
       title: 'Vendor Paid Automatically',
       message:
@@ -422,6 +452,7 @@ export type NotificationMessageKey =
   | 'maintenance.chargePaid'
   | 'maintenance.fundsAvailable'
   | 'maintenance.autoVendorPaid'
+  | 'maintenance.vendorPayoutFailed'
   | 'lease.pdfGenerationStarted'
   | 'lease.pdfGenerated'
   | 'lease.pdfGenerationFailed'
@@ -436,6 +467,9 @@ export type NotificationMessageKey =
   | 'payment.retriedWithCard'
   | 'payment.retriedWithCardTenant'
   | 'payment.depositRefundFailed'
+  | 'payment.refundFailed'
+  | 'payment.proofRejectedTenant'
+  | 'payment.paymentNeedsReview'
   | 'payment.succeeded'
   | 'payment.overdue'
   | 'payment.failed'
@@ -443,6 +477,8 @@ export type NotificationMessageKey =
   | 'payment.cancelled'
   | 'payment.payoutFailed'
   | 'payment.payoutPaid'
+  | 'payment.payoutBankAccountChanged'
+  | 'payment.vendorPayoutBankAccountChanged'
   | 'payment.accountPayoutPaid'
   | 'payment.accountInstantPayoutPaid'
   | 'payment.accountPayoutFailed'

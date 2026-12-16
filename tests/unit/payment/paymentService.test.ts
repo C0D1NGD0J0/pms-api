@@ -1,4 +1,7 @@
+import { join } from 'path';
 import { Types } from 'mongoose';
+import { readFileSync } from 'fs';
+import { t } from '@shared/languages';
 
 // Break the circular import chain: payments.service → @shared/middlewares → @di/index → registerResources → payments.service (undefined)
 jest.mock('@shared/middlewares', () => ({
@@ -14,13 +17,22 @@ import { PaymentService } from '@services/payments/payments.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
 import { RentPaymentService } from '@services/payments/rentPayment.service';
+import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { PayoutAccountService } from '@services/payments/payoutAccount.service';
 import { PaymentWebhookService } from '@services/payments/paymentWebhook.service';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { SubscriptionPlanConfig, subscriptionPlanConfig } from '@services/subscription';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
+import {
+  PaymentGatewayService,
+  PROVIDER_UNAVAILABLE,
+} from '@services/paymentGateway/paymentGateway.service';
+import {
+  ServiceUnavailableError,
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+} from '@shared/customErrors';
 import {
   PaymentRecordStatus,
   PaymentRecordType,
@@ -122,10 +134,12 @@ const makeServiceWithMocks = (
 
   const payoutAccountService = new PayoutAccountService({
     paymentGatewayService,
+    emitterService,
     paymentProcessorDAO,
     profileDAO,
     clientDAO,
     vendorDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
+    authCache: { invalidateCurrentUser: jest.fn().mockResolvedValue(undefined) } as any,
   });
 
   const maintenancePaymentService = new MaintenancePaymentService({
@@ -146,6 +160,7 @@ const makeServiceWithMocks = (
   });
 
   const paymentCronService = new PaymentCronService({
+    paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     maintenancePaymentService,
     paymentGatewayService,
     paymentProcessorDAO,
@@ -163,6 +178,7 @@ const makeServiceWithMocks = (
   });
 
   const rentPaymentService = new RentPaymentService({
+    paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     subscriptionPlanConfig,
     paymentGatewayService,
     paymentWebhookService,
@@ -179,17 +195,15 @@ const makeServiceWithMocks = (
   });
 
   return new PaymentService({
+    s3Service: (overrides as any).s3Service,
     maintenancePaymentService,
     paymentWebhookService,
     payoutAccountService,
+    paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     paymentCronService,
     rentPaymentService,
-    invoiceTemplateRenderer: {
-      render: jest.fn().mockReturnValue(Promise.resolve('<html></html>')),
-    } as any,
     subscriptionPlanConfig,
     paymentGatewayService,
-    pdfGeneratorService: {} as any,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,
@@ -724,6 +738,42 @@ describe('PaymentService - getPaymentByUid', () => {
     });
   });
 
+  it("signs both receipt links and shows the lease's offline payment instructions", async () => {
+    const payment = makeMockPayment({
+      receipt: { url: 'https://bucket.s3/raw-landlord.pdf', key: 'payment/landlord.pdf' },
+      tenantProof: {
+        status: 'submitted',
+        receipt: { url: 'https://bucket.s3/raw-tenant.pdf', key: 'payment/tenant.pdf' },
+      },
+    });
+    (payment.lease as any).fees = {
+      acceptedPaymentMethod: 'bank-transfer',
+      paymentInstructions: 'GTBank 0123456789, ref your unit number',
+    } as any;
+    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+    const s3Service = {
+      signFileUrls: jest.fn(async (files: { url?: string; key?: string }[]) => {
+        files.forEach((file) => (file.url = `https://signed.example/${file.key}`));
+        return files;
+      }),
+    };
+    paymentService = makeServiceWithMocks({
+      clientDAO: mockClientDAO,
+      paymentDAO: mockPaymentDAO,
+      profileDAO: mockProfileDAO,
+      s3Service,
+    } as any);
+
+    const result = await paymentService.getPaymentByUid(CUID, PYTUID);
+
+    expect(result.data.receipt.url).toBe('https://signed.example/payment/landlord.pdf');
+    expect(result.data.tenantProof.receipt.url).toBe('https://signed.example/payment/tenant.pdf');
+    expect(result.data.leaseInfo).toMatchObject({
+      acceptedPaymentMethod: 'bank-transfer',
+      paymentInstructions: 'GTBank 0123456789, ref your unit number',
+    });
+  });
+
   it('should return leaseInfo as null when payment has no lease', async () => {
     mockPaymentDAO.findFirst.mockResolvedValue(makeMockPayment({ lease: null }) as any);
 
@@ -812,6 +862,43 @@ describe('PaymentService - getPaymentStats', () => {
     expect(result.data.overdue).toBe(50000);
     expect(result.data.refunded).toBe(120000);
     expect(result.data.expectedRevenue).toBe(500000); // CANCELLED and REFUNDED excluded
+  });
+
+  it("totals only the account's own currency, never adding USD into naira", async () => {
+    mockClientDAO.findFirst.mockResolvedValue({
+      cuid: CUID,
+      settings: { defaultCurrency: 'NGN' },
+    } as any);
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [
+        makeStat(PaymentRecordStatus.PAID, 250000000, { currency: 'NGN' }),
+        makeStat(PaymentRecordStatus.PENDING, 8000000, { currency: 'USD' }),
+      ],
+      total: 2,
+    } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(result.data.currency).toBe('NGN');
+    expect(result.data.collected).toBe(250000000);
+    expect(result.data.pending).toBe(0);
+    expect(result.data.expectedRevenue).toBe(250000000);
+  });
+
+  it("uses the charges' currency when every charge in view is in it (tenant on a USD lease)", async () => {
+    mockClientDAO.findFirst.mockResolvedValue({
+      cuid: CUID,
+      settings: { defaultCurrency: 'NGN' },
+    } as any);
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [makeStat(PaymentRecordStatus.PENDING, 8000000, { currency: 'USD' })],
+      total: 1,
+    } as any);
+
+    const result = await paymentService.getPaymentStats(CUID);
+
+    expect(result.data.currency).toBe('USD');
+    expect(result.data.pending).toBe(8000000);
   });
 
   it('should use refund.amount (not baseAmount) for partial refunds', async () => {
@@ -1515,6 +1602,8 @@ describe('PaymentService - refundPayment', () => {
       findFirst: jest.fn().mockResolvedValue(makeProcessor()),
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
+      // The real routing rule: a psk- reference is Paystack, anything else Stripe
+      providerForPayment: PaymentGatewayService.prototype.providerForPayment,
       createRefund: jest.fn().mockResolvedValue({
         success: true,
         data: { refundId: 're_test_123', status: 'succeeded', amount: 150000, currency: 'cad' },
@@ -1579,6 +1668,22 @@ describe('PaymentService - refundPayment', () => {
     );
   });
 
+  it('sends the refund to Paystack for a payment made through Paystack', async () => {
+    mockPaymentDAO.findFirst.mockResolvedValue(
+      makePaidPayment({
+        gatewayPaymentId: 'psk-0a1b2c3d4e5f6a7b8c9d',
+        gatewayChargeId: '4099260516',
+      }) as any
+    );
+
+    await paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 50000 });
+
+    expect(mockPaymentGatewayService.createRefund).toHaveBeenCalledWith(
+      'paystack',
+      expect.objectContaining({ chargeId: '4099260516', amountInCents: 50000 })
+    );
+  });
+
   it('keeps a partially refunded payment PAID with the cumulative refund amount', async () => {
     mockPaymentDAO.findFirst.mockResolvedValue(makePaidPayment({ baseAmount: 200000 }) as any);
 
@@ -1631,7 +1736,7 @@ describe('PaymentService - refundPayment', () => {
     expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
   });
 
-  it('releases the claim when Stripe fails', async () => {
+  it("releases the claim when the provider fails, without showing the provider's message", async () => {
     const payment = makePaidPayment({ refund: { amount: 10000 } });
     mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
     mockPaymentGatewayService.createRefund.mockResolvedValue({
@@ -1642,7 +1747,7 @@ describe('PaymentService - refundPayment', () => {
 
     await expect(
       paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { amount: 5000 })
-    ).rejects.toThrow('card_declined');
+    ).rejects.toThrow(t('payment.errors.refundFailed'));
 
     expect(mockPaymentDAO.update).toHaveBeenLastCalledWith(
       { _id: payment._id, 'refund.amount': 15000 },
@@ -1700,6 +1805,24 @@ describe('PaymentService - refundPayment', () => {
       });
       expect(mockPaymentDAO.update).not.toHaveBeenCalled();
       expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+    });
+
+    it('refuses when the vendor was paid by Paystack bank transfer, even if the PM opts in', async () => {
+      // Paystack transfers can't be reversed from the app; the landlord settles it outside
+      (paymentService as any).invoiceDAO.findByMaintenanceRequest.mockResolvedValue({
+        vendorPayoutStatus: 'paid',
+        vendorPayoutTransferId: 'TRF_vendor_1',
+        vendorPayoutReference: 'vpo_inv1_1',
+        amountInCents: 120000,
+      });
+      mockPaymentDAO.findFirst.mockResolvedValue(makeMaintenancePayment() as any);
+
+      await expect(
+        paymentService.refundPayment(CUID, PYTUID, ADMIN_ID, { reverseVendorTransfer: true })
+      ).rejects.toThrow(BadRequestError);
+      expect(mockPaymentGatewayService.createTransferReversal).not.toHaveBeenCalled();
+      expect(mockPaymentGatewayService.createRefund).not.toHaveBeenCalled();
+      expect(mockPaymentDAO.update).not.toHaveBeenCalled();
     });
 
     it('reverses the vendor transfer first when the PM opts in', async () => {
@@ -2195,6 +2318,7 @@ describe('PaymentService - createConnectAccount', () => {
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
       createConnectAccount: jest.fn(),
+      getProviderForClient: jest.fn().mockResolvedValue(IPaymentGatewayProvider.STRIPE),
     } as unknown as jest.Mocked<PaymentGatewayService>;
 
     paymentService = makeServiceWithMocks({
@@ -2203,6 +2327,18 @@ describe('PaymentService - createConnectAccount', () => {
       paymentProcessorDAO: mockPaymentProcessorDAO,
       paymentGatewayService: mockPaymentGatewayService,
     });
+  });
+
+  it('should refuse Stripe Connect for a Paystack (Nigerian) client', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
+    mockPaymentGatewayService.getProviderForClient.mockResolvedValue(
+      IPaymentGatewayProvider.PAYSTACK
+    );
+
+    await expect(
+      paymentService.createConnectAccount(CUID, { email: 'pm@example.com', country: 'NG' })
+    ).rejects.toThrow(BadRequestError);
+    expect(mockPaymentGatewayService.createConnectAccount).not.toHaveBeenCalled();
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -2297,6 +2433,7 @@ describe('PaymentService - createConnectAccount', () => {
     expect(mockPaymentProcessorDAO.findFirst).toHaveBeenCalledWith({
       cuid: CUID,
       ownerType: 'client',
+      deletedAt: null,
     });
   });
 
@@ -3044,6 +3181,21 @@ describe('PaymentService - getPayoutBalance', () => {
 
     await expect(paymentService.getPayoutBalance(CUID)).rejects.toThrow(BadRequestError);
   });
+
+  it('answers "try again later" (503) when the provider is down, not a bad request', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
+    mockPaymentGatewayService.getConnectBalance.mockResolvedValue({
+      success: false,
+      data: null,
+      message: 'connection reset',
+      error: PROVIDER_UNAVAILABLE,
+    } as any);
+
+    await expect(paymentService.getPayoutBalance(CUID)).rejects.toMatchObject({
+      statusCode: 503,
+      message: t('payment.errors.serviceUnavailable'),
+    });
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -3532,18 +3684,22 @@ describe('PaymentService - instant payouts', () => {
     expect(mockPaymentGatewayService.createInstantPayout).not.toHaveBeenCalled();
   });
 
-  it('should surface a Stripe failure as BadRequestError', async () => {
+  it("should surface a provider failure as a neutral BadRequestError, not the provider's text", async () => {
     mockPaymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor() as any);
     mockBalance(makeBalance());
     mockPaymentGatewayService.createInstantPayout.mockResolvedValue({
       success: false,
       data: null,
-      message: 'Debit card does not support instant payouts',
+      message: 'Stripe: debit card does not support instant payouts',
     } as any);
 
-    await expect(paymentService.requestInstantPayout(CUID, 'user-1', 'req-key-3')).rejects.toThrow(
-      'Debit card does not support instant payouts'
-    );
+    const error = await paymentService
+      .requestInstantPayout(CUID, 'user-1', 'req-key-3')
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadRequestError);
+    expect(error.message).toBe(t('payment.payout.errors.instantPayoutFailed'));
+    expect(error.message).not.toMatch(/stripe/i);
   });
 });
 
@@ -3834,9 +3990,9 @@ describe('PaymentService - markOverduePayments', () => {
     // Only the cron tracking record without a Stripe invoice is flipped
     const updatedIds = (mockPaymentDAO as any).update.mock.calls.map((c: any) => c[0]._id);
     expect(updatedIds).toEqual([noGateway._id]);
-    expect(mockPaymentDAO.findOverduePayments.mock.calls[0][0]).toEqual({
-      isManualEntry: { $ne: true },
-    });
+    expect(mockPaymentDAO.findOverduePayments.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ isManualEntry: { $ne: true } })
+    );
   });
 
   it('should do nothing when there are no past-due payments', async () => {
@@ -5304,8 +5460,9 @@ describe('MaintenancePaymentService - payVendor', () => {
         metadata: expect.objectContaining({ mruid: MRUID, cuid: CUID, invuid: INVUID }),
       })
     );
-    expect(mockInvoiceDAO.updateById).toHaveBeenCalledWith(
-      expect.any(String),
+    // Marked paid only if not already, so a repeat confirmation can't notify twice
+    expect(mockInvoiceDAO.update).toHaveBeenCalledWith(
+      expect.objectContaining({ vendorPayoutStatus: { $ne: 'paid' } }),
       expect.objectContaining({
         $set: expect.objectContaining({
           vendorPayoutStatus: 'paid',
@@ -5535,11 +5692,35 @@ describe('PaymentService - getVendorEarnings', () => {
       findFirst: jest.fn().mockResolvedValue({ _id: VENDOR_OID, uid: VENDOR_UID } as any),
     } as unknown as jest.Mocked<UserDAO>;
 
-    paymentService = makeServiceWithMocks({ userDAO: mockUserDAO });
+    paymentService = makeServiceWithMocks({
+      userDAO: mockUserDAO,
+      clientDAO: {
+        getClientByCuid: jest.fn().mockResolvedValue({ settings: { defaultCurrency: 'USD' } }),
+      } as any,
+    });
     (paymentService as any).invoiceDAO = mockInvoiceDAO;
   });
 
   afterEach(() => jest.clearAllMocks());
+
+  it("shows a naira vendor's earnings in naira, without adding other currencies to the totals", async () => {
+    (paymentService as any).clientDAO.getClientByCuid.mockResolvedValue({
+      settings: { defaultCurrency: 'NGN' },
+    });
+    mockInvoiceDAO.listByVendor.mockResolvedValue({
+      items: [
+        makeInvoice({ invuid: INVUID_1, currency: 'NGN', amountInCents: 5000000 }),
+        makeInvoice({ invuid: INVUID_2, mruid: 'MR-002', currency: 'USD', amountInCents: 20000 }),
+      ],
+      pagination: null,
+    } as any);
+
+    const result = await paymentService.getVendorEarnings(CUID, VENDOR_UID);
+
+    expect(result.data.items.map((i) => i.currency)).toEqual(['NGN', 'USD']);
+    expect(result.data.stats.currency).toBe('NGN');
+    expect(result.data.stats.pendingPayoutInCents).toBe(5000000);
+  });
 
   it('returns invoice-based earnings with correct paid/pending split', async () => {
     mockInvoiceDAO.listByVendor.mockResolvedValue({
@@ -6254,6 +6435,99 @@ describe('PaymentService - createCardPaymentSession', () => {
     );
   });
 
+  it('sends a Paystack account to the Paystack checkout, without touching Stripe', async () => {
+    const d = makeDefaults();
+    const mockStripe = { createPaymentCheckoutSession: jest.fn() };
+    const paystackPaymentService = {
+      createCardCheckout: jest
+        .fn()
+        .mockResolvedValue({ checkoutUrl: 'https://checkout.paystack.com/abc' }),
+    };
+    const svc = makeServiceWithMocks({
+      paymentDAO: {
+        findFirst: jest.fn().mockResolvedValue({ ...d.payment, currency: 'NGN' }),
+      } as any,
+      paymentProcessorDAO: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ ...d.processor, accountId: 'ACCT_landlord1', provider: 'paystack' }),
+      } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue(d.profile) } as any,
+      userDAO: { findFirst: jest.fn().mockResolvedValue(d.tenantUser) } as any,
+      stripeService: mockStripe,
+      paystackPaymentService,
+    } as any);
+
+    const result = await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    expect(result.data.checkoutUrl).toBe('https://checkout.paystack.com/abc');
+    expect(paystackPaymentService.createCardCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customerEmail: 'tenant@example.com',
+        tenantUid: 'TENANTUID001',
+        successUrl: expect.stringContaining('payment_success=true'),
+      })
+    );
+    expect(mockStripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('lets a Paystack tenant pay the deposit by card (which saves the card)', async () => {
+    const d = makeDefaults();
+    const deposit = {
+      ...d.payment,
+      paymentType: PaymentRecordType.SECURITY_DEPOSIT,
+      currency: 'NGN',
+      applicationFee: 0,
+    };
+    const paystackPaymentService = {
+      createCardCheckout: jest
+        .fn()
+        .mockResolvedValue({ checkoutUrl: 'https://checkout.paystack.com/dep' }),
+    };
+    const svc = makeServiceWithMocks({
+      paymentDAO: { findFirst: jest.fn().mockResolvedValue(deposit) } as any,
+      paymentProcessorDAO: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ ...d.processor, accountId: 'ACCT_landlord1', provider: 'paystack' }),
+      } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue(d.profile) } as any,
+      userDAO: { findFirst: jest.fn().mockResolvedValue(d.tenantUser) } as any,
+      stripeService: { createPaymentCheckoutSession: jest.fn() },
+      paystackPaymentService,
+    } as any);
+
+    const result = await svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID);
+
+    expect(result.data.checkoutUrl).toBe('https://checkout.paystack.com/dep');
+    expect(paystackPaymentService.createCardCheckout).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment: expect.objectContaining({ paymentType: 'security_deposit' }),
+      })
+    );
+  });
+
+  it('still refuses a deposit card checkout on a Stripe account (deposits are invoiced there)', async () => {
+    const d = makeDefaults();
+    const mockStripe = { createPaymentCheckoutSession: jest.fn() };
+    const svc = makeServiceWithMocks({
+      paymentDAO: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ ...d.payment, paymentType: PaymentRecordType.SECURITY_DEPOSIT }),
+      } as any,
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(d.processor) } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue(d.profile) } as any,
+      userDAO: { findFirst: jest.fn().mockResolvedValue(d.tenantUser) } as any,
+      stripeService: mockStripe,
+    });
+
+    await expect(svc.createCardPaymentSession(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      t('payment.errors.cardCheckoutTypeUnsupported')
+    );
+    expect(mockStripe.createPaymentCheckoutSession).not.toHaveBeenCalled();
+  });
+
   it('voids the open invoices (including split ones) before creating the checkout session', async () => {
     const d = makeDefaults();
     const payment = {
@@ -6469,9 +6743,48 @@ describe('PaymentService - handleCardPaymentSessionCompleted', () => {
       EventTypes.PAYMENT_SUCCEEDED,
       expect.objectContaining({
         pytuid: PYTUID,
-        tenantId: 'user123',
+        // The profile id the receipt email can look up, not the short uid from the metadata
+        tenantId: PROFILE_ID.toString(),
         paymentType: 'rent',
       })
+    );
+  });
+
+  it("saves the card on the charge's tenant under the client's own payout account", async () => {
+    const payment = makePayment({ tenant: PROFILE_ID, paymentType: 'rent' });
+    const mockPaymentDAO = {
+      findFirst: jest.fn().mockResolvedValue(payment),
+      update: jest.fn().mockResolvedValue({}),
+    } as any;
+    const mockProfileDAO = { update: jest.fn().mockResolvedValue({}) } as any;
+    const mockProcessorDAO = {
+      findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_landlord' }),
+    } as any;
+    const mockStripe = {
+      createPaymentCheckoutSession: jest.fn(),
+      getPaymentIntentChargeInfo: jest
+        .fn()
+        .mockResolvedValue({ chargeId: 'ch_1', receiptUrl: null, paymentMethodId: 'pm_card_1' }),
+    };
+
+    const svc = makeServiceWithMocks({
+      paymentDAO: mockPaymentDAO,
+      profileDAO: mockProfileDAO,
+      paymentProcessorDAO: mockProcessorDAO,
+      stripeService: mockStripe,
+    });
+    await svc.handleCardPaymentSessionCompleted(
+      makeSession({ metadata: { pytuid: PYTUID, cuid: CUID, uid: 'TENANTUID001' } })
+    );
+
+    expect(mockProcessorDAO.findFirst).toHaveBeenCalledWith({
+      cuid: payment.cuid,
+      ownerType: 'client',
+      deletedAt: null,
+    });
+    expect(mockProfileDAO.update).toHaveBeenCalledWith(
+      { _id: PROFILE_ID },
+      { $set: { 'tenantInfo.cardPaymentMethods.acct_landlord': 'pm_card_1' } }
     );
   });
 
@@ -6840,6 +7153,7 @@ describe('PaymentCronService - checkFundsAvailability', () => {
     mockEmitter = { emit: jest.fn(), on: jest.fn() };
 
     cronService = new PaymentCronService({
+      paystackPaymentService: {} as any,
       maintenancePaymentService: {
         payVendor: jest.fn().mockResolvedValue({ success: true }),
       } as any,
@@ -6934,6 +7248,7 @@ describe('PaymentCronService - getCronJobs', () => {
     } as unknown as jest.Mocked<ClientDAO>;
 
     cronService = new PaymentCronService({
+      paystackPaymentService: {} as any,
       maintenancePaymentService: {
         payVendor: jest.fn().mockResolvedValue({ success: true }),
       } as any,
@@ -7148,5 +7463,860 @@ describe('PaymentService - createCardPaymentSession — session expiry and retur
         new RegExp(`^${FRONTEND}/tenants/${CUID}/.+payment_success=true$`)
       );
     }
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Paystack payout bank account (Nigerian accounts)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - Paystack payout account', () => {
+  let paymentService: PaymentService;
+  let mockClientDAO: jest.Mocked<ClientDAO>;
+  let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
+  let mockPaymentGatewayService: Record<string, jest.Mock>;
+
+  const banks = [
+    { name: 'Guaranty Trust Bank', code: '058', slug: 'gtb', currency: 'NGN', active: true },
+    { name: 'Closed Bank', code: '999', slug: 'closed', currency: 'NGN', active: false },
+  ];
+  const bankAccount = { bankCode: '058', accountNumber: '0123456789' };
+
+  beforeEach(() => {
+    mockClientDAO = {
+      findFirst: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        cuid: CUID,
+        displayName: 'Lekki Homes',
+        companyProfile: { tradingName: 'Lekki Homes Ltd' },
+        isVerified: false,
+      }),
+      updateById: jest.fn().mockResolvedValue({}),
+    } as unknown as jest.Mocked<ClientDAO>;
+    mockPaymentProcessorDAO = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      insert: jest.fn().mockResolvedValue({}),
+    } as unknown as jest.Mocked<PaymentProcessorDAO>;
+    mockPaymentGatewayService = {
+      getProviderForClient: jest.fn().mockResolvedValue(IPaymentGatewayProvider.PAYSTACK),
+      listBanks: jest.fn().mockResolvedValue(banks),
+      resolveBankAccount: jest
+        .fn()
+        .mockResolvedValue({ account_number: '0123456789', account_name: 'ADEBAYO TOLU' }),
+      createPayoutSubaccount: jest.fn().mockResolvedValue({
+        subaccount_code: 'ACCT_landlord1',
+        settlement_bank: 'Guaranty Trust Bank',
+        account_number: '0123456789',
+        business_name: 'Lekki Homes Ltd',
+        percentage_charge: 0,
+        active: true,
+      }),
+      findPayoutSubaccountForClient: jest.fn().mockResolvedValue(null),
+      updatePayoutSubaccount: jest.fn().mockResolvedValue({
+        subaccount_code: 'ACCT_leftover1',
+        settlement_bank: 'Guaranty Trust Bank',
+        account_number: '0123456789',
+        business_name: 'Lekki Homes Ltd',
+        percentage_charge: 0,
+        active: true,
+      }),
+      getConnectBalance: jest.fn(),
+    };
+
+    paymentService = makeServiceWithMocks({
+      clientDAO: mockClientDAO,
+      paymentProcessorDAO: mockPaymentProcessorDAO,
+      paymentGatewayService: mockPaymentGatewayService as any,
+    });
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('lists only active banks, as name and code', async () => {
+    const result = await paymentService.listPayoutBanks(CUID);
+
+    expect(result.data).toEqual([{ name: 'Guaranty Trust Bank', code: '058' }]);
+  });
+
+  it.each(['en', 'fr'])('never names the payment provider in %s payout messages', (lang) => {
+    const locale = JSON.parse(
+      readFileSync(join(__dirname, `../../../app/shared/languages/locales/${lang}.json`), 'utf8')
+    );
+    const userFacing = JSON.stringify([locale.payment.payout, locale.payment.errors]);
+
+    expect(userFacing).not.toMatch(/stripe|paystack|connect/i);
+  });
+
+  it('shows the payout account details masked, for the settings page', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({
+      accountId: 'ACCT_landlord1234',
+      provider: 'paystack',
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      onboardedAt: new Date('2026-11-20'),
+      bankDetails: {
+        bankCode: '058',
+        bankName: 'Guaranty Trust Bank',
+        accountName: 'ADEBAYO TOLU',
+        accountNumberLast4: '6789',
+      },
+    } as any);
+
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(mockPaymentProcessorDAO.findFirst).toHaveBeenCalledWith({
+      cuid: CUID,
+      ownerType: 'client',
+      deletedAt: null,
+    });
+    expect(result.data).toEqual({
+      provider: 'paystack',
+      account: {
+        provider: 'paystack',
+        accountIdLast4: '1234',
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        onboardedAt: new Date('2026-11-20'),
+        bank: {
+          bankName: 'Guaranty Trust Bank',
+          accountName: 'ADEBAYO TOLU',
+          accountNumberLast4: '6789',
+        },
+      },
+    });
+    expect(JSON.stringify(result.data)).not.toContain('ACCT_landlord');
+    // The account's own provider decides; no routing lookup needed
+    expect(mockPaymentGatewayService.getProviderForClient).not.toHaveBeenCalled();
+  });
+
+  it('tells a Nigerian account with no bank yet to use the bank-account setup', async () => {
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(result).toEqual({ success: true, data: { provider: 'paystack', account: null } });
+  });
+
+  it('tells a Stripe account with nothing set up to use Stripe Connect', async () => {
+    mockPaymentGatewayService.getProviderForClient.mockResolvedValue(
+      IPaymentGatewayProvider.STRIPE
+    );
+
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(result).toEqual({ success: true, data: { provider: 'stripe', account: null } });
+  });
+
+  it('reports an existing Stripe account with no bank details', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({
+      accountId: 'acct_stripe5678',
+      chargesEnabled: true,
+      payoutsEnabled: false,
+    } as any);
+
+    const result = await paymentService.getPayoutAccountDetails(CUID);
+
+    expect(result.data).toEqual({
+      provider: 'stripe',
+      account: expect.objectContaining({
+        provider: 'stripe',
+        accountIdLast4: '5678',
+        payoutsEnabled: false,
+        onboardedAt: null,
+        bank: null,
+      }),
+    });
+  });
+
+  it("returns the account holder's name for confirmation", async () => {
+    const result = await paymentService.resolvePayoutBankAccount(CUID, bankAccount);
+
+    expect(mockPaymentGatewayService.resolveBankAccount).toHaveBeenCalledWith('0123456789', '058');
+    expect(result.data).toEqual({ accountName: 'ADEBAYO TOLU' });
+  });
+
+  it('refuses bank-account setup for accounts that use Stripe', async () => {
+    mockPaymentGatewayService.getProviderForClient.mockResolvedValue(
+      IPaymentGatewayProvider.STRIPE
+    );
+
+    await expect(paymentService.listPayoutBanks(CUID)).rejects.toThrow(BadRequestError);
+    await expect(paymentService.createPaystackPayoutAccount(CUID, bankAccount)).rejects.toThrow(
+      BadRequestError
+    );
+    expect(mockPaymentGatewayService.listBanks).not.toHaveBeenCalled();
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+  });
+
+  it('creates the subaccount and saves a Paystack payout account with only the last 4 digits', async () => {
+    const result = await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
+
+    expect(mockPaymentGatewayService.createPayoutSubaccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        business_name: 'Lekki Homes Ltd',
+        settlement_bank: '058',
+        account_number: '0123456789',
+        percentage_charge: 0,
+        description: `PropertyDesk client ${CUID}`,
+        metadata: JSON.stringify({ cuid: CUID }),
+      })
+    );
+    expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cuid: CUID,
+        provider: 'paystack',
+        accountType: 'subaccount',
+        accountId: 'ACCT_landlord1',
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        detailsSubmitted: true,
+        onboardedAt: expect.any(Date),
+        bankDetails: {
+          bankCode: '058',
+          bankName: 'Guaranty Trust Bank',
+          accountName: 'ADEBAYO TOLU',
+          accountNumberLast4: '6789',
+        },
+      })
+    );
+    const saved = (mockPaymentProcessorDAO.insert as jest.Mock).mock.calls[0][0];
+    expect(JSON.stringify(saved)).not.toContain('0123456789');
+    expect(result.data).toEqual({
+      accountId: 'ACCT_landlord1',
+      bankName: 'Guaranty Trust Bank',
+      accountName: 'ADEBAYO TOLU',
+      accountNumberLast4: '6789',
+    });
+  });
+
+  it('logs the new subaccount code when saving it fails, so a retry can link it', async () => {
+    const outage = Object.assign(new Error('connection lost'), { name: 'MongoNetworkError' });
+    (mockPaymentProcessorDAO.insert as jest.Mock).mockRejectedValue(outage);
+    const payoutAccountService = (paymentService as any).payoutAccountService;
+    const logError = jest.spyOn(payoutAccountService.log, 'error').mockImplementation(() => {});
+
+    // A database outage reaches the landlord as "try again later", not a bad request
+    await expect(
+      paymentService.createPaystackPayoutAccount(CUID, bankAccount)
+    ).rejects.toBeInstanceOf(ServiceUnavailableError);
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cuid: CUID,
+        subaccountCode: 'ACCT_landlord1',
+        accountNumberLast4: '6789',
+      }),
+      expect.stringContaining('retrying the setup will link it')
+    );
+  });
+
+  it('links a subaccount left over from an earlier failed setup instead of creating another', async () => {
+    mockPaymentGatewayService.findPayoutSubaccountForClient.mockResolvedValue({
+      subaccount_code: 'ACCT_leftover1',
+      description: `PropertyDesk client ${CUID}`,
+    });
+
+    const result = await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
+
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    // Pointed at the bank chosen now, not whatever the failed attempt used
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalledWith(
+      'ACCT_leftover1',
+      { settlement_bank: '058', account_number: '0123456789' }
+    );
+    expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: 'ACCT_leftover1', provider: 'paystack' })
+    );
+    expect(result.data?.accountId).toBe('ACCT_leftover1');
+  });
+
+  it('checks the account name itself before creating the subaccount, with a neutral message', async () => {
+    mockPaymentGatewayService.resolveBankAccount.mockRejectedValue(
+      new BadRequestError({ message: 'Could not resolve account name' })
+    );
+
+    await expect(paymentService.createPaystackPayoutAccount(CUID, bankAccount)).rejects.toThrow(
+      t('payment.payout.errors.accountNotVerified')
+    );
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaymentProcessorDAO.insert).not.toHaveBeenCalled();
+  });
+
+  it('rejects a bank that is not in the active list', async () => {
+    await expect(
+      paymentService.createPaystackPayoutAccount(CUID, { ...bankAccount, bankCode: '999' })
+    ).rejects.toThrow(BadRequestError);
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second payout account for the same client', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({ accountId: 'ACCT_existing' } as any);
+
+    await expect(paymentService.createPaystackPayoutAccount(CUID, bankAccount)).rejects.toThrow(
+      BadRequestError
+    );
+    expect(mockPaymentProcessorDAO.findFirst).toHaveBeenCalledWith({
+      cuid: CUID,
+      ownerType: 'client',
+      deletedAt: null,
+    });
+    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+  });
+
+  it('refuses Stripe-only payout actions on a Paystack account without calling Stripe', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({
+      accountId: 'ACCT_landlord1',
+      provider: 'paystack',
+      payoutsEnabled: true,
+    } as any);
+
+    await expect(paymentService.getPayoutBalance(CUID)).rejects.toThrow(
+      t('payment.payout.errors.notAvailableForAccount')
+    );
+    expect(mockPaymentGatewayService.getConnectBalance).not.toHaveBeenCalled();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Changing the Paystack payout bank account
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - change Paystack payout bank account', () => {
+  const ACTOR_ID = 'user-123';
+  const processorId = new Types.ObjectId();
+  const newAccount = { bankCode: '044', accountNumber: '9876543210' };
+  let paymentService: PaymentService;
+  let mockPaymentProcessorDAO: Record<string, jest.Mock>;
+  let mockPaymentGatewayService: Record<string, jest.Mock>;
+  let emitterService: { emit: jest.Mock; on: jest.Mock };
+
+  beforeEach(() => {
+    mockPaymentProcessorDAO = {
+      findFirst: jest.fn().mockResolvedValue({
+        _id: processorId,
+        accountId: 'ACCT_landlord1',
+        provider: 'paystack',
+        bankDetails: { accountNumberLast4: '6789' },
+      }),
+      update: jest.fn().mockResolvedValue({}),
+    };
+    mockPaymentGatewayService = {
+      listBanks: jest
+        .fn()
+        .mockResolvedValue([
+          { name: 'Access Bank', code: '044', slug: 'access', currency: 'NGN', active: true },
+        ]),
+      resolveBankAccount: jest
+        .fn()
+        .mockResolvedValue({ account_number: '9876543210', account_name: 'ADEBAYO TOLU' }),
+      updatePayoutSubaccount: jest
+        .fn()
+        .mockResolvedValue({ subaccount_code: 'ACCT_landlord1', active: true }),
+    };
+    emitterService = { emit: jest.fn(), on: jest.fn() };
+
+    paymentService = makeServiceWithMocks({
+      paymentProcessorDAO: mockPaymentProcessorDAO as any,
+      paymentGatewayService: mockPaymentGatewayService as any,
+      emitterService,
+    });
+  });
+
+  afterEach(() => jest.clearAllMocks());
+
+  it('moves the same subaccount to the new bank and stores only the last 4 digits', async () => {
+    const result = await paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount);
+
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalledWith(
+      'ACCT_landlord1',
+      { settlement_bank: '044', account_number: '9876543210' }
+    );
+    expect(mockPaymentProcessorDAO.update).toHaveBeenCalledWith(
+      { _id: processorId },
+      {
+        $set: {
+          bankDetails: {
+            bankCode: '044',
+            bankName: 'Access Bank',
+            accountName: 'ADEBAYO TOLU',
+            accountNumberLast4: '3210',
+          },
+          chargesEnabled: true,
+          payoutsEnabled: true,
+        },
+      }
+    );
+    expect(JSON.stringify(mockPaymentProcessorDAO.update.mock.calls[0])).not.toContain(
+      '9876543210'
+    );
+    expect(result.data).toEqual({
+      bankName: 'Access Bank',
+      accountName: 'ADEBAYO TOLU',
+      accountNumberLast4: '3210',
+    });
+  });
+
+  it('alerts the managers with who made the change', async () => {
+    await paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount);
+
+    expect(emitterService.emit).toHaveBeenCalledWith(EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED, {
+      cuid: CUID,
+      changedByUserId: ACTOR_ID,
+      bankName: 'Access Bank',
+      accountNumberLast4: '3210',
+    });
+  });
+
+  it('changes nothing when the new account cannot be verified', async () => {
+    mockPaymentGatewayService.resolveBankAccount.mockRejectedValue(
+      new BadRequestError({ message: 'Could not resolve account name' })
+    );
+
+    await expect(
+      paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
+    ).rejects.toThrow(BadRequestError);
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaymentProcessorDAO.update).not.toHaveBeenCalled();
+    expect(emitterService.emit).not.toHaveBeenCalled();
+  });
+
+  it('fails without alerting when Paystack changed but the local save did not', async () => {
+    mockPaymentProcessorDAO.update.mockRejectedValue(new Error('db down'));
+
+    await expect(
+      paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
+    ).rejects.toThrow('db down');
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalled();
+    expect(emitterService.emit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Stripe payout account, which changes its bank inside Stripe', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue({
+      _id: processorId,
+      accountId: 'acct_stripe1',
+      provider: 'stripe',
+    });
+
+    await expect(
+      paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
+    ).rejects.toThrow(BadRequestError);
+    expect(mockPaymentGatewayService.updatePayoutSubaccount).not.toHaveBeenCalled();
+  });
+
+  it('refuses when no payout account is set up yet', async () => {
+    mockPaymentProcessorDAO.findFirst.mockResolvedValue(null);
+
+    await expect(
+      paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
+    ).rejects.toThrow(BadRequestError);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// confirmCardCheckout (tenant return page)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - confirmCardCheckout', () => {
+  const TENANT_USER_ID = new Types.ObjectId().toString();
+  const PROFILE_ID = new Types.ObjectId();
+  const REFERENCE = 'psk-0a1b2c3d4e5f6a7b8c9d';
+
+  const setup = (payment: unknown) => {
+    const paystackPaymentService = {
+      confirmCheckout: jest
+        .fn()
+        .mockResolvedValue({ outcome: 'paid', status: PaymentRecordStatus.PAID }),
+    };
+    const svc = makeServiceWithMocks({
+      paymentDAO: { findFirst: jest.fn().mockResolvedValue(payment) } as any,
+      profileDAO: {
+        findFirst: jest.fn().mockResolvedValue({ _id: PROFILE_ID }),
+      } as any,
+      paystackPaymentService,
+    } as any);
+    return { svc, paystackPaymentService };
+  };
+
+  it('returns NotFound when the charge does not exist', async () => {
+    const { svc, paystackPaymentService } = setup(null);
+
+    await expect(
+      svc.confirmCardCheckout(CUID, PYTUID, TENANT_USER_ID, REFERENCE)
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(paystackPaymentService.confirmCheckout).not.toHaveBeenCalled();
+  });
+
+  it("refuses another tenant's charge with the same generic message", async () => {
+    const { svc, paystackPaymentService } = setup(makePayment({ tenant: new Types.ObjectId() }));
+
+    const error = await svc
+      .confirmCardCheckout(CUID, PYTUID, TENANT_USER_ID, REFERENCE)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadRequestError);
+    expect(error.message).toBe(t('payment.errors.checkoutNotFound'));
+    expect(paystackPaymentService.confirmCheckout).not.toHaveBeenCalled();
+  });
+
+  it("confirms the tenant's own charge and returns its status", async () => {
+    const payment = makePayment({ tenant: PROFILE_ID });
+    const { svc, paystackPaymentService } = setup(payment);
+
+    const result = await svc.confirmCardCheckout(CUID, PYTUID, TENANT_USER_ID, REFERENCE);
+
+    expect(paystackPaymentService.confirmCheckout).toHaveBeenCalledWith(payment, REFERENCE);
+    expect(result).toEqual({ success: true, data: { status: PaymentRecordStatus.PAID } });
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// payPendingCharge on a Paystack account (saved card)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - payPendingCharge (Paystack saved card)', () => {
+  const TENANT_USER_ID = new Types.ObjectId().toString();
+  const PROFILE_OID = new Types.ObjectId();
+
+  const setup = (outcome: string) => {
+    const payment = makePayment({
+      tenant: PROFILE_OID,
+      paymentType: PaymentRecordType.RENT,
+      status: PaymentRecordStatus.PENDING,
+      currency: 'NGN',
+    });
+    const paystackPaymentService = { chargeSavedCard: jest.fn().mockResolvedValue(outcome) };
+    const gateway = { payCharge: jest.fn(), createCharge: jest.fn() };
+    const svc = makeServiceWithMocks({
+      paymentDAO: { findFirst: jest.fn().mockResolvedValue(payment), updateById: jest.fn() } as any,
+      profileDAO: { findFirst: jest.fn().mockResolvedValue({ _id: PROFILE_OID }) } as any,
+      paymentProcessorDAO: {
+        findFirst: jest.fn().mockResolvedValue({
+          accountId: 'ACCT_landlord1',
+          provider: 'paystack',
+          chargesEnabled: true,
+        }),
+      } as any,
+      paymentGatewayService: gateway as any,
+      paystackPaymentService,
+    } as any);
+    return { svc, payment, paystackPaymentService, gateway };
+  };
+
+  it('charges the saved card instead of a Stripe invoice', async () => {
+    const { svc, payment, paystackPaymentService, gateway } = setup('paid');
+
+    const result = await svc.payPendingCharge(CUID, payment.pytuid, TENANT_USER_ID);
+
+    expect(paystackPaymentService.chargeSavedCard).toHaveBeenCalledWith(payment);
+    expect(result.message).toBe(t('payment.success.cardCharged'));
+    expect(gateway.payCharge).not.toHaveBeenCalled();
+    expect(gateway.createCharge).not.toHaveBeenCalled();
+  });
+
+  it('asks the tenant to pay by card once when no card is saved', async () => {
+    const { svc, payment } = setup('no_saved_card');
+
+    await expect(svc.payPendingCharge(CUID, payment.pytuid, TENANT_USER_ID)).rejects.toThrow(
+      t('payment.errors.payByCardFirst')
+    );
+  });
+
+  it('reports a declined card with a neutral message', async () => {
+    const { svc, payment } = setup('declined');
+
+    await expect(svc.payPendingCharge(CUID, payment.pytuid, TENANT_USER_ID)).rejects.toThrow(
+      t('payment.errors.cardDeclined')
+    );
+  });
+
+  it('answers "try again later" (503) when the card could not be charged because of an outage', async () => {
+    const { svc, payment } = setup('unavailable');
+
+    await expect(svc.payPendingCharge(CUID, payment.pytuid, TENANT_USER_ID)).rejects.toMatchObject({
+      statusCode: 503,
+      message: t('payment.errors.serviceUnavailable'),
+    });
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Tenant proof of an offline payment (uses the existing review queue)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('PaymentService - tenant proof of payment', () => {
+  const TENANT_USER_ID = new Types.ObjectId().toString();
+  const REVIEWER_ID = new Types.ObjectId().toString();
+  const PROFILE_ID = new Types.ObjectId();
+  const RECEIPT = { url: 'https://bucket.s3/r.pdf', key: 'payment/r.pdf', filename: 'r.pdf' };
+  const PROOF = {
+    amount: 150000,
+    paidAt: new Date('2026-11-27'),
+    bankName: 'RBC',
+    senderName: 'Ada Obi',
+    reference: 'TRF-88213',
+  };
+
+  const setup = (
+    paymentOverrides: Record<string, any> = {},
+    leaseMethod = 'bank-transfer',
+    services: Record<string, any> = {}
+  ) => {
+    const payment = makePayment({
+      tenant: PROFILE_ID,
+      baseAmount: 150000,
+      currency: 'CAD',
+      lease: new Types.ObjectId(),
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+      ...paymentOverrides,
+    });
+    const paymentDAO = {
+      findFirst: jest.fn().mockResolvedValue(payment),
+      update: jest.fn().mockResolvedValue({ ...payment }),
+      updateById: jest.fn().mockResolvedValue({ ...payment }),
+    };
+    const emitterService = { emit: jest.fn(), on: jest.fn() };
+    const svc = makeServiceWithMocks({
+      paymentDAO: paymentDAO as any,
+      profileDAO: {
+        findFirst: jest.fn(async (filter: any) =>
+          filter._id ? { _id: PROFILE_ID, user: { uid: 'TENANTUID' } } : { _id: PROFILE_ID }
+        ),
+      } as any,
+      leaseDAO: {
+        findFirst: jest.fn().mockResolvedValue({ fees: { acceptedPaymentMethod: leaseMethod } }),
+      } as any,
+      emitterService: emitterService as any,
+      ...services,
+    });
+    return { svc, payment, paymentDAO, emitterService };
+  };
+
+  describe('submitPaymentProof', () => {
+    it('puts the charge in the review queue with the receipt and details, without marking it paid', async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup();
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      const [filter, update] = paymentDAO.update.mock.calls[0];
+      expect(filter).toMatchObject({
+        status: payment.status,
+        managerReviewRequired: { $ne: true },
+      });
+      expect(update.$set).toMatchObject({
+        managerReviewRequired: true,
+        receipt: { ...RECEIPT, uploadedBy: new Types.ObjectId(TENANT_USER_ID) },
+        tenantProof: { bankName: 'RBC', senderName: 'Ada Obi', reference: 'TRF-88213' },
+      });
+      expect(update.$set.status).toBeUndefined();
+      // The existing managers' "needs review" alert, with the tenant's transfer reference
+      expect(emitterService.emit).toHaveBeenCalledWith(EventTypes.PAYMENT_NEEDS_REVIEW, {
+        cuid: CUID,
+        pytuid: payment.pytuid,
+        reference: 'TRF-88213',
+        amount: 150000,
+        currency: 'CAD',
+      });
+    });
+
+    it('requires the receipt', async () => {
+      const { svc, payment, paymentDAO } = setup();
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, undefined)
+      ).rejects.toThrow(t('payment.errors.proofReceiptRequired'));
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it("hides another tenant's charge", async () => {
+      const { svc, payment } = setup({ tenant: new Types.ObjectId() });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+
+    it('requires the full amount of the charge', async () => {
+      const { svc, payment } = setup();
+
+      await expect(
+        svc.submitPaymentProof(
+          CUID,
+          payment.pytuid,
+          TENANT_USER_ID,
+          { ...PROOF, amount: 1 },
+          RECEIPT
+        )
+      ).rejects.toThrow(t('payment.errors.amountMustMatchCharge'));
+    });
+
+    it('refuses a second proof while one is in review', async () => {
+      const { svc, payment } = setup({ managerReviewRequired: true });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofAlreadySubmitted'));
+    });
+
+    it.each([
+      ['a paid charge', { status: PaymentRecordStatus.PAID }],
+      ['a charge being collected', { status: PaymentRecordStatus.PROCESSING }],
+      ['a charge paid online', { gatewayChargeId: 'ch_1' }],
+      ['a vendor record', { vendorId: new Types.ObjectId() }],
+      ['a deposit refund', { paymentType: PaymentRecordType.DEPOSIT_REFUND }],
+    ])('refuses proof for %s', async (_label, overrides) => {
+      const { svc, payment, paymentDAO } = setup(overrides);
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofNotAllowed'));
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses proof on an auto-debit lease', async () => {
+      const { svc, payment } = setup({}, 'auto-debit');
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toThrow(t('payment.errors.proofNotAllowed'));
+    });
+    it('closes an open card checkout first, so the charge cannot also be paid by card', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'expired' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_open' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(expireCheckoutSession).toHaveBeenCalledWith('stripe', 'cs_open');
+      expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+        $unset: { cardCheckoutSessionId: 1 },
+      });
+    });
+
+    it('refuses proof when a card checkout for the charge was already paid', async () => {
+      const expireCheckoutSession = jest
+        .fn()
+        .mockResolvedValue({ success: true, data: { status: 'complete' } });
+      const { svc, payment, paymentDAO } = setup({ cardCheckoutSessionId: 'cs_paid' }, undefined, {
+        paymentGatewayService: { expireCheckoutSession },
+      });
+
+      await expect(
+        svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT)
+      ).rejects.toBeInstanceOf(BadRequestError);
+      expect(paymentDAO.update).not.toHaveBeenCalled();
+    });
+
+    it('removes the receipt of a rejected earlier proof when a new one is sent', async () => {
+      const deleteFile = jest.fn().mockResolvedValue({});
+      const oldReceipt = { url: 'https://bucket.s3/old.pdf', key: 'payment/old.pdf' };
+      const { svc, payment } = setup(
+        { receipt: oldReceipt, tenantProof: { ...PROOF, submittedAt: new Date() } },
+        undefined,
+        { s3Service: { deleteFile } }
+      );
+
+      await svc.submitPaymentProof(CUID, payment.pytuid, TENANT_USER_ID, PROOF, RECEIPT);
+
+      expect(deleteFile).toHaveBeenCalledWith('payment/old.pdf');
+    });
+  });
+
+  describe('reviewManualPayment — tenant proof', () => {
+    const inReview = (overrides: Record<string, any> = {}) => ({
+      managerReviewRequired: true,
+      receipt: RECEIPT,
+      tenantProof: { ...PROOF, submittedAt: new Date() },
+      ...overrides,
+    });
+
+    it("approving records the charge as a manual payment with the tenant's receipt", async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup(inReview());
+      const recordManualPayment = jest
+        .spyOn(svc, 'recordManualPayment')
+        .mockResolvedValue({ success: true, data: payment } as any);
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, { decision: 'approve' });
+
+      expect(recordManualPayment).toHaveBeenCalledWith(
+        CUID,
+        REVIEWER_ID,
+        REVIEWER_ID,
+        expect.objectContaining({
+          pytuid: payment.pytuid,
+          tenantUid: 'TENANTUID',
+          baseAmount: 150000,
+          paidAt: PROOF.paidAt,
+          receipt: RECEIPT,
+          paymentMethod: PaymentMethod.BANK_TRANSFER,
+          // The reviewer is saved in the same write that settles the charge
+          managerReview: expect.objectContaining({
+            reviewedBy: new Types.ObjectId(REVIEWER_ID),
+            reviewedAt: expect.any(Date),
+          }),
+        }),
+        'pm_initiated'
+      );
+      expect(paymentDAO.update).not.toHaveBeenCalled(); // no second, separate write
+      expect(emitterService.emit).toHaveBeenCalledWith(
+        EventTypes.PAYMENT_SUCCEEDED,
+        expect.objectContaining({ pytuid: payment.pytuid, tenantId: PROFILE_ID.toString() })
+      );
+    });
+
+    it('rejecting leaves the charge owed, keeps the reason and tells the tenant', async () => {
+      const { svc, payment, paymentDAO, emitterService } = setup(inReview());
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {
+        decision: 'reject',
+        notes: 'Reference not on our statement',
+      });
+
+      const [filter, update] = paymentDAO.update.mock.calls[0];
+      expect(filter).toMatchObject({ managerReviewRequired: true, status: payment.status });
+      expect(update.$set).toMatchObject({
+        managerReviewRequired: false,
+        'managerReview.notes': 'Reference not on our statement',
+      });
+      expect(update.$set.status).toBeUndefined();
+      expect(emitterService.emit).toHaveBeenCalledWith(
+        EventTypes.PAYMENT_PROOF_REJECTED,
+        expect.objectContaining({
+          pytuid: payment.pytuid,
+          reason: 'Reference not on our statement',
+        })
+      );
+    });
+
+    it('still just confirms a staff manual entry, and refuses to reject one', async () => {
+      const { svc, payment, paymentDAO } = setup({
+        status: PaymentRecordStatus.PAID,
+        managerReviewRequired: true,
+      });
+      const recordManualPayment = jest.spyOn(svc, 'recordManualPayment');
+
+      await expect(
+        svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {
+          decision: 'reject',
+          notes: 'x',
+        })
+      ).rejects.toThrow(t('payment.errors.onlyProofCanBeRejected'));
+
+      await svc.reviewManualPayment(CUID, payment.pytuid, REVIEWER_ID, {});
+      expect(paymentDAO.updateById).toHaveBeenCalledWith(payment._id.toString(), {
+        $set: expect.objectContaining({ managerReviewRequired: false }),
+      });
+      expect(recordManualPayment).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses a card checkout while a proof of the same charge is in review', async () => {
+    const { svc, payment } = setup({
+      managerReviewRequired: true,
+      tenantProof: { ...PROOF, submittedAt: new Date() },
+    });
+
+    await expect(
+      svc.createCardPaymentSession(CUID, payment.pytuid, TENANT_USER_ID)
+    ).rejects.toThrow(t('payment.errors.proofAlreadySubmitted'));
   });
 });

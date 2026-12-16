@@ -487,6 +487,21 @@ describe('SMSService', () => {
       expect(twilioService.sendOTP).not.toHaveBeenCalled();
     });
 
+    it('should send codes to Nigerian numbers while the Paystack switch is on', async () => {
+      const lagosNumber = '+2348031234567';
+      const { service, twilioService } = makeService({
+        profileDAO: {
+          findFirst: jest.fn().mockResolvedValue({ personalInfo: { phoneNumber: lagosNumber } }),
+          update: jest.fn(),
+        },
+      });
+
+      const result = await service.sendOTP(CUID, makeCurrentUser(), { phoneNumber: lagosNumber });
+
+      expect(result.success).toBe(true);
+      expect(twilioService.sendOTP).toHaveBeenCalledWith(lagosNumber);
+    });
+
     it('should stop at the daily limit per user, whatever phone they use', async () => {
       const { service, twilioService, smsLogDAO } = makeService({
         smsLogDAO: { countDocuments: jest.fn().mockResolvedValue(5) },

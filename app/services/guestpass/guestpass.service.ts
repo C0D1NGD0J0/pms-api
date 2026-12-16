@@ -2,7 +2,6 @@ import dayjs from 'dayjs';
 import crypto from 'crypto';
 import Logger from 'bunyan';
 import { t } from '@shared/languages';
-import { createLogger } from '@utils/index';
 import { SmsQueue } from '@queues/sms.queue';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { EmailQueue } from '@queues/email.queue';
@@ -11,6 +10,7 @@ import { getRequestDuration } from '@utils/helpers';
 import { PropertyUnitDAO, LeaseDAO } from '@dao/index';
 import { ROLES } from '@shared/constants/roles.constants';
 import { SMSMessageType } from '@interfaces/sms.interface';
+import { iterateInPages, createLogger } from '@utils/index';
 import { PermissionService } from '@services/permission/permission.service';
 import { GUEST_PASS_DISPLAY_POPULATE, GuestPassDAO } from '@dao/guestpassDAO';
 import { getAssignedPropertyFilter } from '@services/property/propertyHelpers';
@@ -889,15 +889,20 @@ export class GuestPassService {
     const start = process.hrtime.bigint();
 
     try {
-      const stalePasses = await this.guestPassDAO.list(
+      const stalePasses: { cuid: string; vpuid: string }[] = [];
+      for await (const pass of iterateInPages<any>(
+        this.guestPassDAO,
         {
           status: { $in: [GuestPassStatus.ACTIVE, GuestPassStatus.PENDING] },
           validUntil: { $lte: new Date() },
         },
-        { projection: 'vpuid cuid', limit: 1000 }
-      );
+        { projection: 'vpuid cuid' },
+        1000
+      )) {
+        stalePasses.push({ cuid: pass.cuid, vpuid: pass.vpuid });
+      }
 
-      if (stalePasses.items.length === 0) {
+      if (stalePasses.length === 0) {
         this.log.info('[Cron] No stale guest passes to expire');
         return;
       }
@@ -905,7 +910,7 @@ export class GuestPassService {
       const expiredCount = await this.guestPassDAO.expireOldPasses();
 
       this.emitterService.emit(EventTypes.GUEST_PASS_EXPIRED, {
-        passes: stalePasses.items.map((p: any) => ({ cuid: p.cuid, vpuid: p.vpuid })),
+        passes: stalePasses,
         expiredAt: new Date(),
         count: expiredCount,
       });

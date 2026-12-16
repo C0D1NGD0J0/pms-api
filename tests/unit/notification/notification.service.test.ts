@@ -118,6 +118,13 @@ describe('NotificationService - New Methods', () => {
     jest.spyOn(notificationService['log'], 'warn').mockImplementation((_msg: unknown) => undefined);
   });
 
+  it('listens for payments that need review, so managers are alerted', () => {
+    expect(mockEmitterService.on).toHaveBeenCalledWith(
+      EventTypes.PAYMENT_NEEDS_REVIEW,
+      expect.any(Function)
+    );
+  });
+
   describe('notifyLeaseLifecycleEvent', () => {
     it('should send notification to tenant for renewal_created event', async () => {
       const params = {
@@ -788,6 +795,22 @@ describe('NotificationService - MR event handlers', () => {
 
   afterEach(async () => {
     await service.destroy();
+  });
+
+  it('alerts managers when the payout bank account changes', async () => {
+    syncEmitter.emit(EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED, {
+      cuid: 'cuid1',
+      changedByUserId: 'user-1',
+      bankName: 'Access Bank',
+      accountNumberLast4: '3210',
+    });
+    await flushPromises();
+
+    expect(service.createNotification).toHaveBeenCalledWith(
+      'cuid1',
+      expect.anything(),
+      expect.objectContaining({ required: true, metadata: { changedByUserId: 'user-1' } })
+    );
   });
 
   it('should create in-app notification and enqueue email on MAINTENANCE_REQUEST_CREATED', async () => {

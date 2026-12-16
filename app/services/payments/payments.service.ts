@@ -4,20 +4,19 @@ import { t } from '@shared/languages';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { envVariables } from '@shared/config';
 import { type QueryFilter, Types } from 'mongoose';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
-import { PdfGeneratorService } from '@services/pdfGenerator';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { StripeService } from '@services/external/stripe/stripe.service';
-import { InvoiceTemplateRenderer, InvoiceRenderData } from '@services/invoice';
+import { IPayoutAccountInfo } from '@interfaces/paymentProcessor.interface';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { isAllowedCheckoutReturnUrl } from '@shared/validations/PaymentsValidation/checkoutReturnUrl';
 import {
   IPromiseReturnedData,
@@ -36,6 +35,10 @@ import {
   PaymentErrorCode,
 } from '@interfaces/payments.interface';
 import {
+  PAYSTACK_REFERENCE_PREFIX,
+  PaymentGatewayService,
+} from '@services/paymentGateway/paymentGateway.service';
+import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
   SubscriptionDAO,
@@ -49,6 +52,7 @@ import {
   UserDAO,
 } from '@dao/index';
 import {
+  ITenantPaymentProofInput,
   IPaymentGatewayProvider,
   IPaymentFullyPopulated,
   IManualPaymentFormData,
@@ -68,6 +72,7 @@ import {
 import { PaymentCronService } from './paymentCron.service';
 import { RentPaymentService } from './rentPayment.service';
 import { PayoutAccountService } from './payoutAccount.service';
+import { PaystackPaymentService } from './paystackPayment.service';
 import { MaintenancePaymentService } from './maintenancePayment.service';
 import {
   IStripePaymentIntentWebhookData,
@@ -83,13 +88,12 @@ export type IManualPaymentResult = { manualEntryOutcome: ManualEntryOutcome } & 
 
 interface IConstructor {
   maintenancePaymentService: MaintenancePaymentService;
-  invoiceTemplateRenderer: InvoiceTemplateRenderer;
   subscriptionPlanConfig: SubscriptionPlanConfig;
+  paystackPaymentService: PaystackPaymentService;
   paymentGatewayService: PaymentGatewayService;
   paymentWebhookService: PaymentWebhookService;
   maintenanceRequestDAO: MaintenanceRequestDAO;
   payoutAccountService: PayoutAccountService;
-  pdfGeneratorService: PdfGeneratorService;
   paymentProcessorDAO: PaymentProcessorDAO;
   paymentCronService: PaymentCronService;
   rentPaymentService: RentPaymentService;
@@ -101,6 +105,8 @@ interface IConstructor {
   invoiceDAO: InvoiceDAO;
   paymentDAO: PaymentDAO;
   profileDAO: ProfileDAO;
+  // Signs receipt links for viewing; optional so tests can build the service without S3
+  s3Service?: S3Service;
   vendorDAO: VendorDAO;
   clientDAO: ClientDAO;
   leaseDAO: LeaseDAO;
@@ -128,6 +134,7 @@ const MANUAL_ENTRY_VOID_ROLES: string[] = [ROLES.ROOT_ADMIN, ...ROLE_GROUPS.MANA
 export class PaymentService implements ICronProvider {
   private readonly log: Logger;
   private readonly payoutAccountService: PayoutAccountService;
+  private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentWebhookService: PaymentWebhookService;
   private readonly paymentCronService: PaymentCronService;
   private readonly maintenancePaymentService: MaintenancePaymentService;
@@ -144,25 +151,23 @@ export class PaymentService implements ICronProvider {
   private readonly propertyDAO: PropertyDAO;
   private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly vendorDAO: VendorDAO;
+  private readonly s3Service?: S3Service;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly paymentGatewayService: PaymentGatewayService;
   private readonly stripeService: StripeService;
-  private readonly pdfGeneratorService: PdfGeneratorService;
-  private readonly invoiceTemplateRenderer: InvoiceTemplateRenderer;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
 
   constructor({
     payoutAccountService,
+    paystackPaymentService,
     paymentWebhookService,
     paymentCronService,
     maintenancePaymentService,
     rentPaymentService,
-    invoiceTemplateRenderer,
     subscriptionPlanConfig,
     paymentGatewayService,
-    pdfGeneratorService,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,
@@ -171,6 +176,7 @@ export class PaymentService implements ICronProvider {
     propertyUnitDAO,
     propertyDAO,
     vendorDAO,
+    s3Service,
     invoiceDAO,
     paymentDAO,
     profileDAO,
@@ -179,6 +185,7 @@ export class PaymentService implements ICronProvider {
     userDAO,
   }: IConstructor) {
     this.payoutAccountService = payoutAccountService;
+    this.paystackPaymentService = paystackPaymentService;
     this.paymentWebhookService = paymentWebhookService;
     this.paymentCronService = paymentCronService;
     this.maintenancePaymentService = maintenancePaymentService;
@@ -193,14 +200,13 @@ export class PaymentService implements ICronProvider {
     this.propertyDAO = propertyDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.vendorDAO = vendorDAO;
+    this.s3Service = s3Service;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
     this.stripeService = stripeService;
-    this.pdfGeneratorService = pdfGeneratorService;
-    this.invoiceTemplateRenderer = invoiceTemplateRenderer;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.log = createLogger('PaymentService');
   }
@@ -429,6 +435,25 @@ export class PaymentService implements ICronProvider {
     }
   }
 
+  /**
+   * Receipts sit in a private bucket: replace the stored links with short-lived signed ones so the
+   * landlord can open the tenant's proof and both can open the recorded receipt and the
+   * generated invoice / receipt PDF.
+   */
+  private async signReceiptLinks(paymentObj: {
+    receipt?: { url?: string; key?: string };
+    invoiceDocument?: { url?: string; key?: string };
+    tenantProof?: { receipt?: { url?: string; key?: string } };
+  }): Promise<void> {
+    if (!this.s3Service) return;
+    const files = [
+      paymentObj.receipt,
+      paymentObj.invoiceDocument,
+      paymentObj.tenantProof?.receipt,
+    ].filter((file): file is { url?: string; key?: string } => !!file?.key);
+    await this.s3Service.signFileUrls(files);
+  }
+
   async getPaymentByUid(
     cuid: string,
     pytuid: string,
@@ -457,7 +482,7 @@ export class PaymentService implements ICronProvider {
             {
               path: 'lease',
               select:
-                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid',
+                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
               populate: [
                 {
                   path: 'property.id',
@@ -538,6 +563,9 @@ export class PaymentService implements ICronProvider {
             propertyStatus: propertyDoc?.operationalStatus,
             bedrooms: unitDoc?.specifications?.bedrooms ?? propertyDoc?.specifications?.bedrooms,
             bathrooms: unitDoc?.specifications?.bathrooms ?? propertyDoc?.specifications?.bathrooms,
+            // Offline leases: how the tenant pays, shown on the payment page
+            acceptedPaymentMethod: (payment.lease as any).fees?.acceptedPaymentMethod,
+            paymentInstructions: (payment.lease as any).fees?.paymentInstructions,
             propertyManager,
           }
         : null;
@@ -629,6 +657,7 @@ export class PaymentService implements ICronProvider {
         }
       }
 
+      await this.signReceiptLinks(paymentObj);
       this.log.info({ pytuid, cuid }, 'Payment retrieved');
 
       return {
@@ -683,6 +712,16 @@ export class PaymentService implements ICronProvider {
       // restricting to current month would hide unpaid historical debt.
       const allPayments = await this.fetchAllPaymentsForStats(cuid, daoFilters);
 
+      // Totals are never added across currencies. They use the account's own currency, unless
+      // every charge in view is in another one (e.g. a tenant on a USD lease of a naira account).
+      const accountCurrency = (client.settings?.defaultCurrency || 'USD').toUpperCase();
+      const currencyOf = (payment: { currency?: string }) =>
+        (payment.currency || accountCurrency).toUpperCase();
+      const currenciesInView = new Set(allPayments.map(currencyOf));
+      const statsCurrency =
+        currenciesInView.size === 1 ? [...currenciesInView][0] : accountCurrency;
+      const paymentsInCurrency = allPayments.filter((p) => currencyOf(p) === statsCurrency);
+
       // Running totals — all values are in cents (e.g. 150000 = $1,500.00)
       let expectedRevenue = 0; // PAID + PENDING + OVERDUE (excludes CANCELLED, FAILED, REFUNDED)
       let collected = 0; // Sum of all PAID payments (baseAmount)
@@ -695,7 +734,7 @@ export class PaymentService implements ICronProvider {
       let rentExpected = 0;
       let rentCollected = 0;
 
-      allPayments.forEach((payment) => {
+      paymentsInCurrency.forEach((payment) => {
         // baseAmount is stored in cents. Guard against missing values on legacy records.
         const amount = payment.baseAmount ?? 0;
         const isRent = payment.paymentType === PaymentRecordType.RENT;
@@ -807,7 +846,7 @@ export class PaymentService implements ICronProvider {
           overdue, // OVERDUE only (in cents)
           refunded, // REFUNDED amounts (in cents)
           collectionRate, // percentage (0–100)
-          currency: allPayments[allPayments.length - 1]?.currency ?? 'USD', // most recent record
+          currency: statsCurrency,
         },
       };
     } catch (error: any) {
@@ -989,8 +1028,12 @@ export class PaymentService implements ICronProvider {
         );
       }
 
+      const client = await this.clientDAO.getClientByCuid(cuid);
+      const accountCurrency = (client?.settings?.defaultCurrency || 'USD').toUpperCase();
+
       const items: IVendorEarningItem[] = invoices.map((inv) => ({
         invuid: inv.invuid,
+        currency: (inv.currency || accountCurrency).toUpperCase(),
         mruid: inv.mruid,
         pytuid: pytuidByMruid.get(inv.mruid) ?? null,
         title: inv.description,
@@ -1003,8 +1046,9 @@ export class PaymentService implements ICronProvider {
         createdAt: inv.createdAt,
       }));
 
-      const paid = items.filter((i) => i.status === PaymentRecordStatus.PAID);
-      const pending = items.filter((i) => i.status === PaymentRecordStatus.PENDING);
+      const inAccountCurrency = items.filter((i) => i.currency === accountCurrency);
+      const paid = inAccountCurrency.filter((i) => i.status === PaymentRecordStatus.PAID);
+      const pending = inAccountCurrency.filter((i) => i.status === PaymentRecordStatus.PENDING);
 
       const totalPaidInCents = paid.reduce((s, i) => s + i.amountInCents, 0);
       const pendingPayoutInCents = pending.reduce((s, i) => s + i.amountInCents, 0);
@@ -1014,9 +1058,10 @@ export class PaymentService implements ICronProvider {
         data: {
           items,
           stats: {
+            currency: accountCurrency,
             totalPaidInCents,
             pendingPayoutInCents,
-            completedJobs: paid.length,
+            completedJobs: items.filter((i) => i.status === PaymentRecordStatus.PAID).length,
             expectedEarningsInCents: pendingPayoutInCents,
           },
           pagination: result.pagination
@@ -1456,7 +1501,7 @@ export class PaymentService implements ICronProvider {
   private assertAmountMatchesCharge(charge: IPaymentDocument, amountInCents: number): void {
     if (charge.baseAmount !== amountInCents) {
       throw new BadRequestError({
-        message: `The amount must match the charge being settled (${charge.baseAmount} cents, ${charge.pytuid}). Partial manual payments are not supported.`,
+        message: t('payment.errors.amountMustMatchCharge'),
         code: PaymentErrorCode.AMOUNT_MISMATCH,
       });
     }
@@ -1496,6 +1541,11 @@ export class PaymentService implements ICronProvider {
           ...(data.receipt
             ? { receipt: { ...data.receipt, uploadedBy: recordedBy, uploadedAt: now } }
             : {}),
+          ...(data.managerReview && {
+            'managerReview.reviewedBy': data.managerReview.reviewedBy,
+            'managerReview.reviewedAt': data.managerReview.reviewedAt,
+            ...(data.managerReview.notes && { 'managerReview.notes': data.managerReview.notes }),
+          }),
         },
         $push: {
           notes: {
@@ -1587,7 +1637,11 @@ export class PaymentService implements ICronProvider {
         });
       }
 
-      if (payment.gatewayPaymentId) {
+      // Paystack has no open charge to void; an unpaid checkout that is paid later is refunded
+      const hasStripeCharge =
+        !!payment.gatewayPaymentId &&
+        !payment.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX);
+      if (hasStripeCharge && payment.gatewayPaymentId) {
         const voidResult = await this.paymentGatewayService.cancelCharge(
           IPaymentGatewayProvider.STRIPE,
           payment.gatewayPaymentId
@@ -1745,9 +1799,7 @@ export class PaymentService implements ICronProvider {
       }
 
       if (!payment.gatewayChargeId) {
-        throw new BadRequestError({
-          message: 'Refunds are only available for online payments processed through Stripe',
-        });
+        throw new BadRequestError({ message: t('payment.errors.refundOnlinePaymentsOnly') });
       }
 
       const alreadyRefunded = payment.refund?.amount ?? 0;
@@ -1813,7 +1865,7 @@ export class PaymentService implements ICronProvider {
         }
 
         const refundResult = await this.paymentGatewayService.createRefund(
-          IPaymentGatewayProvider.STRIPE,
+          this.paymentGatewayService.providerForPayment(payment),
           {
             chargeId: payment.gatewayChargeId,
             amountInCents: refundAmount,
@@ -1823,9 +1875,8 @@ export class PaymentService implements ICronProvider {
           }
         );
         if (!refundResult.success) {
-          throw new BadRequestError({
-            message: refundResult.message || 'Stripe refund failed',
-          });
+          this.log.warn({ pytuid, providerMessage: refundResult.message }, 'Refund failed');
+          throw new BadRequestError({ message: t('payment.errors.refundFailed') });
         }
         gatewayRefundId = refundResult.data?.refundId;
       } catch (refundError) {
@@ -1937,6 +1988,11 @@ export class PaymentService implements ICronProvider {
       invoice?.vendorPayoutStatus === 'paid' || !!invoice?.vendorPayoutTransferId;
     if (!invoice || !vendorWasPaid) return null;
 
+    // Paystack bank transfers can't be reversed by the API: the landlord settles it outside the app
+    if (invoice.vendorPayoutReference) {
+      throw new BadRequestError({ message: t('payment.payout.errors.vendorPaidCannotReverse') });
+    }
+
     if (!reverseVendorTransfer) {
       throw new BadRequestError({
         message:
@@ -2015,7 +2071,7 @@ export class PaymentService implements ICronProvider {
       }
 
       const refundResult = await this.paymentGatewayService.createRefund(
-        IPaymentGatewayProvider.STRIPE,
+        this.paymentGatewayService.providerForPayment(payment),
         {
           chargeId: payment.gatewayChargeId,
           amountInCents: refundAmount,
@@ -2027,9 +2083,11 @@ export class PaymentService implements ICronProvider {
       );
 
       if (!refundResult.success) {
-        throw new BadRequestError({
-          message: refundResult.message || 'Stripe deposit refund failed',
-        });
+        this.log.warn(
+          { pytuid: payment.pytuid, providerMessage: refundResult.message },
+          'Deposit refund failed'
+        );
+        throw new BadRequestError({ message: t('payment.errors.refundFailed') });
       }
 
       const updated = await this.paymentDAO.updateById(payment._id.toString(), {
@@ -2084,23 +2142,113 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * PM/admin confirms a staff-initiated manual payment entry.
-   * Clears the managerReviewRequired flag and records who reviewed it.
+   * Tenant proof of an offline payment (cash, cheque, bank transfer): the receipt plus the
+   * payment details. The charge stays owed and joins the existing review queue
+   * (`managerReviewRequired`) until a manager approves or rejects it in `reviewManualPayment`.
+   */
+  async submitPaymentProof(
+    cuid: string,
+    pytuid: string,
+    tenantUserId: string,
+    input: ITenantPaymentProofInput,
+    receipt?: { url: string; key: string; filename?: string }
+  ): IPromiseReturnedData<IPaymentDocument> {
+    if (!receipt?.url || !receipt.key) {
+      throw new BadRequestError({ message: t('payment.errors.proofReceiptRequired') });
+    }
+
+    const payment = await this.paymentDAO.findFirst({ pytuid, cuid, deletedAt: null });
+    const tenantProfile = await this.getProfileOrThrow(tenantUserId);
+    if (!payment || !payment.tenant?.equals(tenantProfile._id)) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Payment' }) });
+    }
+    await this.assertProofAllowed(payment);
+    if (payment.managerReviewRequired) {
+      throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+    }
+    this.assertAmountMatchesCharge(payment, input.amount);
+    // An open card checkout could still be paid on top of the offline payment. A Stripe one is
+    // closed here; a Paystack one can't be, so Paystack refunds a card payment that arrives
+    // while the proof is in review (PaystackPaymentService.settleTransaction).
+    await this.expireOpenCardCheckout(payment);
+
+    // Only while the charge is unchanged and nothing is already waiting for review
+    const updated = await this.paymentDAO.update(
+      {
+        _id: payment._id,
+        cuid,
+        status: payment.status,
+        managerReviewRequired: { $ne: true },
+        deletedAt: null,
+      },
+      {
+        $set: {
+          managerReviewRequired: true,
+          receipt: {
+            ...receipt,
+            uploadedBy: new Types.ObjectId(tenantUserId),
+            uploadedAt: dayjs().toDate(),
+          },
+          tenantProof: {
+            paidAt: input.paidAt,
+            bankName: input.bankName,
+            senderName: input.senderName,
+            reference: input.reference,
+            submittedAt: dayjs().toDate(),
+          },
+        },
+      }
+    );
+    if (!updated) {
+      throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+    }
+
+    // A rejected earlier proof's receipt is replaced: remove its file so it isn't left behind
+    const previousReceiptKey = payment.tenantProof ? payment.receipt?.key : undefined;
+    if (previousReceiptKey && previousReceiptKey !== receipt.key) {
+      this.s3Service?.deleteFile(previousReceiptKey).catch((error) => {
+        this.log.warn({ error, cuid, pytuid }, 'Could not remove the replaced proof receipt');
+      });
+    }
+
+    this.log.info({ cuid, pytuid }, 'Tenant submitted proof of payment');
+    this.emitterService.emit(EventTypes.PAYMENT_NEEDS_REVIEW, {
+      cuid,
+      pytuid,
+      reference: input.reference,
+      amount: payment.baseAmount,
+      currency: payment.currency,
+    });
+    return { success: true, data: updated, message: t('payment.success.proofSubmitted') };
+  }
+
+  /**
+   * Confirms a payment waiting for a manager. A staff manual entry (already PAID) is verified;
+   * a tenant's proof on an open charge is approved — recorded as a manual payment — or
+   * rejected with a reason, leaving the charge owed.
    */
   async reviewManualPayment(
     cuid: string,
     pytuid: string,
     reviewerId: string,
-    data?: { notes?: string }
+    data?: { notes?: string; decision?: 'approve' | 'reject' }
   ): IPromiseReturnedData<IPaymentDocument> {
     try {
       const payment = await this.paymentDAO.findFirst({ pytuid, cuid, deletedAt: null });
       if (!payment) {
-        throw new NotFoundError({ message: 'Payment not found' });
+        throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Payment' }) });
       }
 
       if (!payment.managerReviewRequired) {
-        throw new BadRequestError({ message: 'This payment does not require manager review' });
+        throw new BadRequestError({ message: t('payment.errors.noReviewNeeded') });
+      }
+
+      const isTenantProof = payment.status !== PaymentRecordStatus.PAID && !!payment.tenantProof;
+      if (isTenantProof) {
+        return await this.reviewTenantProof(payment, reviewerId, data);
+      }
+      if (data?.decision === 'reject') {
+        throw new BadRequestError({ message: t('payment.errors.onlyProofCanBeRejected') });
       }
 
       const updated = await this.paymentDAO.updateById(payment._id.toString(), {
@@ -2116,11 +2264,124 @@ export class PaymentService implements ICronProvider {
       return {
         success: true,
         data: updated as IPaymentDocument,
-        message: 'Payment review confirmed',
+        message: t('payment.success.reviewConfirmed'),
       };
     } catch (error: any) {
       this.log.error({ error: error.message, cuid, pytuid }, 'Error reviewing manual payment');
       throw error;
+    }
+  }
+
+  private async reviewTenantProof(
+    payment: IPaymentDocument,
+    reviewerId: string,
+    data?: { notes?: string; decision?: 'approve' | 'reject' }
+  ): IPromiseReturnedData<IPaymentDocument> {
+    const { cuid, pytuid } = payment;
+    const review = {
+      'managerReview.reviewedBy': new Types.ObjectId(reviewerId),
+      'managerReview.reviewedAt': dayjs().toDate(),
+      ...(data?.notes ? { 'managerReview.notes': data.notes } : {}),
+    };
+
+    if (data?.decision === 'reject') {
+      const reason = data.notes ?? '';
+      const rejected = await this.paymentDAO.update(
+        { _id: payment._id, cuid, status: payment.status, managerReviewRequired: true },
+        {
+          $set: { managerReviewRequired: false, ...review },
+          $push: {
+            notes: {
+              note: `Proof of payment rejected: ${reason}`,
+              author: reviewerId,
+              createdAt: dayjs().toDate(),
+            },
+          },
+        }
+      );
+      if (!rejected) {
+        throw new BadRequestError({ message: t('payment.errors.noReviewNeeded') });
+      }
+      this.emitterService.emit(EventTypes.PAYMENT_PROOF_REJECTED, {
+        cuid,
+        pytuid,
+        amount: payment.baseAmount,
+        currency: payment.currency,
+        tenantId: payment.tenant.toString(),
+        reason,
+      });
+      return { success: true, data: rejected, message: t('payment.success.proofRejected') };
+    }
+
+    // Approve: settle this charge through the manual-record path, with the tenant's receipt
+    const tenantProfile = (await this.profileDAO.findFirst(
+      { _id: payment.tenant },
+      { populate: { path: 'user', select: 'uid' } }
+    )) as IProfileWithUser | null;
+    const tenantUid = (tenantProfile?.user as any)?.uid;
+    if (!tenantUid) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Tenant' }) });
+    }
+    const result = await this.recordManualPayment(
+      cuid,
+      reviewerId,
+      reviewerId,
+      {
+        pytuid,
+        tenantUid,
+        paymentType: payment.paymentType,
+        paymentMethod:
+          payment.paymentMethod === PaymentMethod.ONLINE
+            ? PaymentMethod.BANK_TRANSFER
+            : payment.paymentMethod,
+        baseAmount: payment.baseAmount,
+        paidAt: payment.tenantProof!.paidAt,
+        receipt: payment.receipt,
+        // Saved with the settlement in one write, so the audit trail can't miss the reviewer
+        managerReview: {
+          reviewedBy: new Types.ObjectId(reviewerId),
+          reviewedAt: dayjs().toDate(),
+          ...(data?.notes ? { notes: data.notes } : {}),
+        },
+      },
+      // The manager confirmed it themselves — no second review needed
+      'pm_initiated'
+    );
+
+    this.emitterService.emit(EventTypes.PAYMENT_SUCCEEDED, {
+      cuid,
+      pytuid,
+      invoiceId: pytuid,
+      amount: payment.baseAmount,
+      currency: payment.currency,
+      paidAt: payment.tenantProof!.paidAt,
+      tenantId: payment.tenant.toString(),
+      paymentType: payment.paymentType,
+    });
+    return {
+      success: true,
+      data: result.data as IPaymentDocument,
+      message: t('payment.success.proofConfirmed'),
+    };
+  }
+
+  /** Proof is for money paid outside the app: an open tenant charge that isn't collected online. */
+  private async assertProofAllowed(payment: IPaymentDocument): Promise<void> {
+    const isOpenTenantCharge =
+      OPEN_CHARGE_STATUSES.includes(payment.status) &&
+      payment.paymentType !== PaymentRecordType.DEPOSIT_REFUND &&
+      !payment.vendorId &&
+      !payment.gatewayChargeId;
+    if (!isOpenTenantCharge) {
+      throw new BadRequestError({ message: t('payment.errors.proofNotAllowed') });
+    }
+
+    // Auto-debit leases are charged automatically; proof is for offline leases
+    if (payment.lease) {
+      const lease = await this.leaseDAO.findFirst({ _id: payment.lease, cuid: payment.cuid });
+      if (lease?.fees?.acceptedPaymentMethod === 'auto-debit') {
+        throw new BadRequestError({ message: t('payment.errors.proofNotAllowed') });
+      }
     }
   }
 
@@ -2161,15 +2422,19 @@ export class PaymentService implements ICronProvider {
         });
       }
 
+      // A tenant's proof of an offline payment is waiting: paying by card too would pay twice
+      if (payment.managerReviewRequired && payment.tenantProof) {
+        throw new BadRequestError({ message: t('payment.errors.proofAlreadySubmitted') });
+      }
+
       const CARD_CHECKOUT_ALLOWED_TYPES: string[] = [
         PaymentRecordType.RENT,
         PaymentRecordType.MAINTENANCE,
         PaymentRecordType.LATE_FEE,
+        PaymentRecordType.SECURITY_DEPOSIT, // Paystack accounts only — checked below
       ];
       if (!CARD_CHECKOUT_ALLOWED_TYPES.includes(payment.paymentType)) {
-        throw new BadRequestError({
-          message: `Card checkout is not supported for payment type: ${payment.paymentType}`,
-        });
+        throw new BadRequestError({ message: t('payment.errors.cardCheckoutTypeUnsupported') });
       }
 
       const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
@@ -2186,6 +2451,13 @@ export class PaymentService implements ICronProvider {
         throw new BadRequestError({
           message: 'Payment account not configured or not ready for charges',
         });
+      }
+
+      // Stripe deposits are invoiced and charged automatically. On Paystack accounts a card is only
+      // saved by paying one by card, so the tenant can pay the deposit (or rent) first, either way
+      const isPaystackAccount = paymentProcessor.provider === 'paystack';
+      if (payment.paymentType === PaymentRecordType.SECURITY_DEPOSIT && !isPaystackAccount) {
+        throw new BadRequestError({ message: t('payment.errors.cardCheckoutTypeUnsupported') });
       }
 
       const MONTH_NAMES = [
@@ -2284,6 +2556,19 @@ export class PaymentService implements ICronProvider {
         defaultCancelUrl
       );
 
+      if (paymentProcessor.provider === 'paystack') {
+        const checkout = await this.paystackPaymentService.createCardCheckout({
+          payment,
+          processor: paymentProcessor,
+          applicationFee: cardApplicationFee,
+          customerEmail,
+          successUrl,
+          cancelUrl,
+          tenantUid: uid,
+        });
+        return { success: true, data: checkout };
+      }
+
       // Use Stripe customer ID (if available) so the card is saved for future
       // charges (e.g., automatic ACSS-to-card retry when bank debit fails).
       const tenantCustomerId = tenantProfile.tenantInfo?.paymentGatewayCustomers?.get('platform');
@@ -2348,12 +2633,36 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
+   * The tenant's return page after a card checkout: confirms the payment right away instead of
+   * waiting for the webhook. Only the charge's own tenant can confirm it.
+   */
+  async confirmCardCheckout(
+    cuid: string,
+    pytuid: string,
+    tenantUserId: string,
+    reference: string
+  ): IPromiseReturnedData<{ status: PaymentRecordStatus }> {
+    const payment = await this.paymentDAO.findFirst({ pytuid, cuid, deletedAt: null });
+    if (!payment) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Payment' }) });
+    }
+    const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
+    if (!payment.tenant.equals(tenantProfile._id)) {
+      throw new BadRequestError({ message: t('payment.errors.checkoutNotFound') });
+    }
+
+    const { status } = await this.paystackPaymentService.confirmCheckout(payment, reference);
+    return { success: true, data: { status } };
+  }
+
+  /**
    * Expires the charge's previous card checkout session so it can no longer be paid. Refuses
    * when that session was already paid (the webhook is still confirming it) or when Stripe
    * can't be reached — leaving it open could let the tenant pay the same charge twice.
    */
   private async expireOpenCardCheckout(payment: IPaymentDocument): Promise<void> {
     if (!payment.cardCheckoutSessionId) return;
+    if (payment.cardCheckoutSessionId.startsWith(PAYSTACK_REFERENCE_PREFIX)) return;
 
     const result = await this.paymentGatewayService.expireCheckoutSession(
       IPaymentGatewayProvider.STRIPE,
@@ -2444,107 +2753,6 @@ export class PaymentService implements ICronProvider {
     });
   }
 
-  async generateTenantReceipt(
-    pytuid: string,
-    cuid: string,
-    tenantUserId: string
-  ): Promise<{ buffer: Buffer; filename: string }> {
-    try {
-      const tenantProfile = await this.profileDAO.findFirst(
-        { user: new Types.ObjectId(tenantUserId) },
-        { populate: { path: 'user', select: 'email' } }
-      );
-      if (!tenantProfile) throw new NotFoundError({ message: 'Tenant profile not found' });
-
-      const payment = await this.paymentDAO.findFirst(
-        { pytuid, cuid, tenant: tenantProfile._id, deletedAt: null },
-        { populate: [{ path: 'lease', select: 'leaseNumber property' }] }
-      );
-      if (!payment) throw new NotFoundError({ message: 'Payment not found' });
-      if ((payment.status as string) !== PaymentRecordStatus.PAID) {
-        throw new BadRequestError({ message: 'Receipt only available for paid payments' });
-      }
-
-      const tenantName =
-        `${tenantProfile.personalInfo?.firstName || ''} ${tenantProfile.personalInfo?.lastName || ''}`.trim() ||
-        'Tenant';
-      const lease = (payment as unknown as IPaymentPopulated).lease;
-      const propertyAddress =
-        typeof lease?.property?.address === 'string'
-          ? lease.property.address
-          : lease?.property?.address?.fullAddress || '';
-
-      const fmt = (cents: number) =>
-        `${payment.currency} ${FinancialCalculator.centsToDisplay(cents)}`;
-      const fmtDate = (d: Date) =>
-        d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-      const titleCase = (s: string) =>
-        s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-
-      const tenantFee = FinancialCalculator.tenantProcessingFee(payment);
-      const total = FinancialCalculator.paymentTotal(payment);
-
-      const referenceEntries: { key: string; value: string }[] = [];
-      if (lease?.leaseNumber) referenceEntries.push({ key: 'Lease', value: lease.leaseNumber });
-      if (payment.period)
-        referenceEntries.push({
-          key: 'Period',
-          value: `${payment.period.month}/${payment.period.year}`,
-        });
-      referenceEntries.push({ key: 'Due Date', value: fmtDate(payment.dueDate) });
-      if (payment.paidAt) referenceEntries.push({ key: 'Paid On', value: fmtDate(payment.paidAt) });
-
-      const lineItems = [
-        { description: titleCase(payment.paymentType as string), amount: fmt(payment.baseAmount) },
-      ];
-      if (tenantFee > 0) {
-        lineItems.push({ description: 'Processing Fee', amount: fmt(tenantFee) });
-      }
-
-      const renderData: InvoiceRenderData = {
-        companyName: 'Property Management',
-        documentTitle: 'Payment Receipt',
-        invoiceNumber: payment.invoiceNumber,
-        statusLabel: 'PAID',
-        statusKey: 'paid',
-        billTo: {
-          label: 'Tenant',
-          name: tenantName,
-          address: propertyAddress,
-        },
-        reference: {
-          label: 'Payment Reference',
-          entries: referenceEntries,
-        },
-        details: [{ key: 'Payment Type', value: titleCase(payment.paymentType as string) }],
-        detailsTitle: 'Payment Details',
-        lineItems,
-        lineItemsTitle: 'Amount Breakdown',
-        subtotals: tenantFee > 0 ? [{ label: 'Subtotal', amount: fmt(payment.baseAmount) }] : [],
-        totalAmount: fmt(total),
-        footerNote: 'This is an official payment receipt.',
-        accentColor: '#16a34a',
-        accentColorLight: '#4ade80',
-      };
-
-      const html = await this.invoiceTemplateRenderer.render(renderData);
-
-      const result = await this.pdfGeneratorService.generatePdf(html, {
-        format: 'A4',
-        printBackground: true,
-        margin: { top: '15mm', right: '15mm', bottom: '15mm', left: '15mm' },
-        displayHeaderFooter: false,
-      });
-
-      if (!result.success || !result.buffer) throw new Error('Failed to generate receipt PDF');
-
-      return { buffer: result.buffer, filename: `receipt-${payment.invoiceNumber}.pdf` };
-    } catch (error) {
-      this.log.error('Error generating tenant receipt', error);
-      throw error;
-    }
-  }
-
   // ── Payout Account ──────────────────────────────────────────────────
 
   async createConnectAccount(
@@ -2552,6 +2760,41 @@ export class PaymentService implements ICronProvider {
     data: { email: string; country: string }
   ): IPromiseReturnedData<any> {
     return this.payoutAccountService.createConnectAccount(cuid, data);
+  }
+
+  async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountInfo> {
+    return this.payoutAccountService.getPayoutAccountDetails(cuid);
+  }
+
+  async listPayoutBanks(cuid: string): IPromiseReturnedData<{ name: string; code: string }[]> {
+    return this.payoutAccountService.listPayoutBanks(cuid);
+  }
+
+  async resolvePayoutBankAccount(
+    cuid: string,
+    data: { bankCode: string; accountNumber: string }
+  ): IPromiseReturnedData<{ accountName: string }> {
+    return this.payoutAccountService.resolvePayoutBankAccount(cuid, data);
+  }
+
+  async updatePaystackPayoutBankAccount(
+    cuid: string,
+    actorId: string,
+    data: { bankCode: string; accountNumber: string }
+  ): IPromiseReturnedData<{ accountNumberLast4: string; accountName: string; bankName: string }> {
+    return this.payoutAccountService.updatePaystackPayoutBankAccount(cuid, actorId, data);
+  }
+
+  async createPaystackPayoutAccount(
+    cuid: string,
+    data: { bankCode: string; accountNumber: string }
+  ): IPromiseReturnedData<{
+    accountNumberLast4: string;
+    accountName: string;
+    accountId: string;
+    bankName: string;
+  }> {
+    return this.payoutAccountService.createPaystackPayoutAccount(cuid, data);
   }
 
   async getKycOnboardingLink(
@@ -2618,7 +2861,10 @@ export class PaymentService implements ICronProvider {
     });
   }
 
-  async payVendor(cuid: string, mruid: string): IPromiseReturnedData<null> {
+  async payVendor(
+    cuid: string,
+    mruid: string
+  ): IPromiseReturnedData<{ status: 'paid' | 'processing' }> {
     return this.maintenancePaymentService.payVendor(cuid, mruid);
   }
 

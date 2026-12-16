@@ -32,11 +32,17 @@ const setupServices = () => {
 
   const authCache = {
     invalidateUserCache: jest.fn().mockResolvedValue(undefined),
+    invalidateCurrentUser: jest.fn().mockResolvedValue({ success: true }),
   } as any;
 
   const mockEmailQueue = { addToEmailQueue: jest.fn() };
   const mockQueueFactory = { getQueue: jest.fn().mockReturnValue(mockEmailQueue) };
   const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(null) };
+  const s3Service = {
+    signFileUrls: jest.fn(async (items: any[]) =>
+      items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+    ),
+  };
 
   const clientService = new ClientService({
     clientDAO,
@@ -62,9 +68,18 @@ const setupServices = () => {
     vendorDAO: {} as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     queueFactory: mockQueueFactory as any,
+    s3Service: s3Service as any,
   });
 
-  return { clientService, clientDAO, userDAO, profileDAO, propertyDAO, paymentProcessorDAO };
+  return {
+    clientService,
+    clientDAO,
+    userDAO,
+    profileDAO,
+    propertyDAO,
+    paymentProcessorDAO,
+    authCache,
+  };
 };
 
 describe('ClientService Integration Tests - Write Operations', () => {
@@ -72,6 +87,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
   let clientDAO: ClientDAO;
   let userDAO: UserDAO;
   let paymentProcessorDAO: ReturnType<typeof setupServices>['paymentProcessorDAO'];
+  let authCache: ReturnType<typeof setupServices>['authCache'];
 
   beforeAll(async () => {
     setupAllExternalMocks();
@@ -80,6 +96,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
     clientDAO = services.clientDAO;
     userDAO = services.userDAO;
     paymentProcessorDAO = services.paymentProcessorDAO;
+    authCache = services.authCache;
   });
 
   beforeEach(async () => {
@@ -585,6 +602,110 @@ describe('ClientService Integration Tests - Write Operations', () => {
       const result = await clientService.assignUserRole(mockContext, user.uid, ROLES.MANAGER);
       expect(result.success).toBe(true);
     });
+
+    describe('changing an employee role', () => {
+      const contextFor = (actor: { uid: string; _id: { toString(): string } }, cuid: string) =>
+        ({
+          currentuser: {
+            uid: actor.uid,
+            sub: actor._id.toString(),
+            client: { cuid, role: ROLES.ADMIN },
+          },
+          request: { params: {}, url: '/test', method: 'POST', path: '/assign-role', query: {} },
+          requestId: 'req-role',
+        }) as any;
+      const connectionOf = async (uid: string, cuid: string) =>
+        (await userDAO.getUserByUId(uid))?.cuids?.find((c: any) => c.cuid === cuid);
+
+      it('promotes staff to admin by replacing the role, so the app treats them as admin', async () => {
+        const client = await createTestClient();
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        const staff = await createTestUser(client.cuid, { roles: [ROLES.STAFF] });
+
+        const result = await clientService.assignUserRole(
+          contextFor(admin, client.cuid),
+          staff.uid,
+          ROLES.ADMIN
+        );
+
+        expect(result.success).toBe(true);
+        const connection = await connectionOf(staff.uid, client.cuid);
+        expect(connection?.roles).toEqual([ROLES.ADMIN]);
+        expect(connection?.primaryRole).toBe(ROLES.ADMIN);
+        expect(authCache.invalidateCurrentUser).toHaveBeenCalledWith(
+          staff._id.toString(),
+          client.cuid
+        );
+      });
+
+      it('demotes a manager to staff', async () => {
+        const client = await createTestClient();
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+
+        await clientService.assignUserRole(
+          contextFor(admin, client.cuid),
+          manager.uid,
+          ROLES.STAFF
+        );
+
+        const connection = await connectionOf(manager.uid, client.cuid);
+        expect(connection?.roles).toEqual([ROLES.STAFF]);
+        expect(connection?.primaryRole).toBe(ROLES.STAFF);
+      });
+
+      it("refuses to change the account owner's role", async () => {
+        const client = await createTestClient();
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        const owner = await createTestUser(client.cuid, { roles: [ROLES.SUPER_ADMIN] });
+
+        await expect(
+          clientService.assignUserRole(contextFor(admin, client.cuid), owner.uid, ROLES.STAFF)
+        ).rejects.toThrow(ForbiddenError);
+        expect((await connectionOf(owner.uid, client.cuid))?.roles).toEqual([ROLES.SUPER_ADMIN]);
+      });
+
+      it('refuses to let someone change their own role', async () => {
+        const client = await createTestClient();
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+
+        await expect(
+          clientService.assignUserRole(contextFor(admin, client.cuid), admin.uid, ROLES.STAFF)
+        ).rejects.toThrow(ForbiddenError);
+      });
+
+      it('refuses to demote the last admin, so the account always keeps one', async () => {
+        const client = await createTestClient();
+        // The test client comes with its own admin; disconnect it so onlyAdmin really is the last
+        await userDAO.updateMany(
+          { cuids: { $elemMatch: { cuid: client.cuid, roles: ROLES.ADMIN } } },
+          { $set: { 'cuids.$.isConnected': false } }
+        );
+        // Made by a manager, so the only admin in the account is the one being demoted
+        const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+        const onlyAdmin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+
+        await expect(
+          clientService.assignUserRole(contextFor(manager, client.cuid), onlyAdmin.uid, ROLES.STAFF)
+        ).rejects.toThrow(/last administrator/);
+        expect((await connectionOf(onlyAdmin.uid, client.cuid))?.roles).toEqual([ROLES.ADMIN]);
+      });
+
+      it('demotes an admin when another admin remains', async () => {
+        const client = await createTestClient();
+        const manager = await createTestUser(client.cuid, { roles: [ROLES.MANAGER] });
+        const admin = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+
+        await clientService.assignUserRole(
+          contextFor(manager, client.cuid),
+          admin.uid,
+          ROLES.STAFF
+        );
+
+        expect((await connectionOf(admin.uid, client.cuid))?.roles).toEqual([ROLES.STAFF]);
+      });
+    });
   });
 
   describe('removeUserRole', () => {
@@ -815,6 +936,46 @@ describe('ClientService Integration Tests - Read Operations', () => {
       // Verify structured accountType
       expect(result.data.accountType).toBeDefined();
       expect(result.data.accountType.category).toMatch(/^(business|individual)$/);
+    });
+
+    it("returns a signed link for the account admin's avatar", async () => {
+      // The seeded client's admin is a placeholder id; point it at a real user with a profile
+      const adminId = seededData.users.admin1._id;
+      await Client.updateOne(
+        { cuid: seededData.clients.client1.cuid },
+        { $set: { accountAdmin: adminId } }
+      );
+      await Profile.updateOne(
+        { user: adminId },
+        {
+          $set: {
+            'personalInfo.avatar': {
+              url: 'https://bucket.s3.amazonaws.com/profile/admin.png',
+              filename: 'admin.png',
+              key: 'profile/admin.png',
+            },
+          },
+        }
+      );
+      const mockContext = {
+        currentuser: {
+          uid: seededData.users.admin1.uid,
+          sub: seededData.users.admin1._id.toString(),
+          client: { cuid: seededData.clients.client1.cuid, role: ROLES.ADMIN },
+        },
+        request: {
+          params: { cuid: seededData.clients.client1.cuid },
+          url: '/test',
+          method: 'GET',
+          path: '/client/details',
+          query: {},
+        },
+        requestId: 'req-123',
+      } as any;
+
+      const result = await clientService.getClientDetails(mockContext);
+
+      expect((result.data.accountAdmin as any).avatar.url).toBe('https://signed/profile/admin.png');
     });
 
     it('should include subscription details for super-admin', async () => {

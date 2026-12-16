@@ -1,10 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import Logger from 'bunyan';
+import * as Sentry from '@sentry/node';
+import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UploadQueue } from '@queues/upload.queue';
 import { createLogger, JOB_NAME } from '@utils/index';
 import { S3Service } from '@services/fileUpload/awsS3';
+import { shouldReportToSentry } from '@queues/base.queue';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { AssetService } from '@services/asset/asset.service';
@@ -188,10 +191,34 @@ export class MediaUploadService {
     const files = req.scannedFiles;
     if (!files || files.length === 0) return [];
 
-    return this.uploadFilesToS3(files, {
+    const results = await this.uploadFilesToS3(files, {
       ...resource,
       resourceType: this.determineMediaType(files[0].mimeType),
     });
+
+    // User uploads are virus-scanned in the background by the worker (scanFile no longer waits)
+    if (envVariables.CLAMAV.ENABLED) {
+      try {
+        const uploadQueue = this.queueFactory.getQueue('uploadQueue') as UploadQueue;
+        await uploadQueue.addToScanQueue({
+          keys: results.map((result) => result.key).filter((key): key is string => !!key),
+          resourceName: resource.resourceName,
+          resourceId: resource.resourceId,
+          uploadedBy: resource.actorId,
+        });
+      } catch (error) {
+        // Not fatal (the upload itself succeeded), but the file is now unscanned, so alert on it
+        this.logger.error({ error, resource }, 'Could not queue the virus scan for an upload');
+        if (shouldReportToSentry('media-scan-not-queued')) {
+          Sentry.withScope((scope) => {
+            scope.setFingerprint(['media-scan-not-queued']);
+            scope.setContext('upload', { ...resource });
+            Sentry.captureException(error);
+          });
+        }
+      }
+    }
+    return results;
   }
 
   /**
@@ -284,8 +311,7 @@ export class MediaUploadService {
 
     for (const file of files) {
       const routingInfo = this.getFileRouting(file.fieldName, context);
-      const roomSuffix = routingInfo.roomIndex !== undefined ? `_room${routingInfo.roomIndex}` : '';
-      const groupKey = `${routingInfo.resourceName}_${routingInfo.fieldName}${roomSuffix}`;
+      const groupKey = `${routingInfo.resourceName}_${routingInfo.fieldName}`;
 
       if (!groups[groupKey]) {
         groups[groupKey] = {
@@ -295,7 +321,6 @@ export class MediaUploadService {
             resourceId: routingInfo.resourceId,
             fieldName: routingInfo.fieldName,
             actorId: context.uploadedBy,
-            ...(routingInfo.roomIndex !== undefined && { roomIndex: routingInfo.roomIndex }),
           },
           fileGroup: [],
         };
@@ -317,17 +342,9 @@ export class MediaUploadService {
       resourceContext?: ResourceContext;
     }
   ): {
-    resourceName:
-      | 'property'
-      | 'profile'
-      | 'client'
-      | 'lease'
-      | 'maintenance'
-      | 'payment-invoice'
-      | 'inspection';
+    resourceName: 'property' | 'profile' | 'client' | 'lease' | 'maintenance' | 'payment-invoice';
     resourceId: string;
     fieldName: string;
-    roomIndex?: number;
   } {
     if (fieldName === 'identification.idimage' || fieldName.startsWith('identification.')) {
       return {
@@ -374,25 +391,6 @@ export class MediaUploadService {
         resourceName: 'maintenance',
         resourceId: context.primaryResourceId,
         fieldName: 'media',
-      };
-    }
-
-    if (context.resourceContext === ResourceContext.INSPECTION) {
-      // Room-targeted media: field names like rooms[2][media][0][file]
-      const roomMatch = fieldName.match(/^rooms\[(\d+)\]\[media\]/);
-      if (roomMatch) {
-        return {
-          resourceName: 'inspection',
-          resourceId: context.primaryResourceId,
-          fieldName: 'roomMedia',
-          roomIndex: parseInt(roomMatch[1], 10),
-        };
-      }
-
-      return {
-        resourceName: 'inspection',
-        resourceId: context.primaryResourceId,
-        fieldName: fieldName === 'reportDocument' ? 'reportDocument' : 'media',
       };
     }
 

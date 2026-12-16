@@ -13,7 +13,9 @@ import {
 } from './lease.interface';
 
 export enum EventTypes {
+  VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED = 'payout:vendor-bank-account-changed',
   MAINTENANCE_WORK_ORDER_SUBMITTED = 'maintenance:work_order:submitted',
+  MAINTENANCE_VENDOR_PAYOUT_FAILED = 'maintenance:vendor:payout-failed',
   MAINTENANCE_WORK_ORDER_APPROVED = 'maintenance:work_order:approved',
   MAINTENANCE_WORK_ORDER_REJECTED = 'maintenance:work_order:rejected',
   PAYMENT_DISPUTE_REVERSAL_FAILED = 'payment:dispute:reversal:failed',
@@ -36,6 +38,7 @@ export enum EventTypes {
   MAINTENANCE_REQUEST_CREATED = 'maintenance:request:created',
   MAINTENANCE_REQUEST_UPDATED = 'maintenance:request:updated',
   MAINTENANCE_FUNDS_AVAILABLE = 'maintenance:funds:available',
+  PAYOUT_BANK_ACCOUNT_CHANGED = 'payout:bank-account-changed',
   PAD_PRE_DEBIT_NOTIFICATION = 'pad:pre:debit:notification',
   LEASE_ESIGNATURE_REQUESTED = 'lease:esignature:requested',
   LEASE_ESIGNATURE_COMPLETED = 'lease:esignature:completed',
@@ -45,7 +48,6 @@ export enum EventTypes {
   PAYMENT_RETRIED_WITH_CARD = 'payment:retried:with:card',
   LEASE_ESIGNATURE_DECLINED = 'lease:esignature:declined',
   ACCOUNT_CLOSURE_INITIATED = 'account:closure:initiated',
-  PDF_GENERATION_REQUESTED = 'pdf:generation:requested',
   VACATE_REQUEST_SUBMITTED = 'vacate:request:submitted',
   MAINTENANCE_CHARGE_PAID = 'maintenance:charge:paid',
   PAYMENT_REQUEST_CREATED = 'payment:request:created',
@@ -57,11 +59,14 @@ export enum EventTypes {
   VACATE_REQUEST_REJECTED = 'vacate:request:rejected',
   GUEST_PASS_ACKNOWLEDGED = 'guestPass:acknowledged',
   INSPECTION_AI_ANALYZED = 'inspection:ai:analyzed',
+  PAYMENT_PROOF_REJECTED = 'payment:proof:rejected',
   DEPOSIT_REFUND_FAILED = 'deposit:refund:failed',
+  PAYMENT_REFUND_FAILED = 'payment:refund:failed',
   PAD_MANDATE_CONFIRMED = 'pad:mandate:confirmed',
   USER_SIGNUP_INITIATED = 'user:signup:initiated',
   LEASE_ESIGNATURE_SENT = 'lease:esignature:sent',
   PDF_GENERATION_FAILED = 'pdf:generation:failed',
+  PAYMENT_NEEDS_REVIEW = 'payment:needs:review',
   PAYMENT_DISPUTE_LOST = 'payment:dispute:lost',
   INSPECTION_SCHEDULED = 'inspection:scheduled',
   INSPECTION_SUBMITTED = 'inspection:submitted',
@@ -134,7 +139,6 @@ export type EventPayloadMap = {
   [EventTypes.EMAIL_SENT]: EmailSentPayload;
   [EventTypes.PDF_GENERATED]: PdfGeneratedPayload;
   [EventTypes.PDF_GENERATION_FAILED]: PdfGenerationFailedPayload;
-  [EventTypes.PDF_GENERATION_REQUESTED]: PdfGenerationRequestedPayload;
   [EventTypes.PROPERTY_CREATED]: PropertyCreatedPayload;
   [EventTypes.UNIT_ARCHIVED]: UnitChangedPayload;
   [EventTypes.UNIT_BATCH_CREATED]: UnitBatchChangedPayload;
@@ -189,6 +193,9 @@ export type EventPayloadMap = {
   [EventTypes.PAD_DEBIT_INITIATED]: PadDebitInitiatedPayload;
   [EventTypes.PAYMENT_RETRIED_WITH_CARD]: PaymentRetriedWithCardPayload;
   [EventTypes.DEPOSIT_REFUND_FAILED]: DepositRefundFailedPayload;
+  [EventTypes.PAYMENT_REFUND_FAILED]: PaymentRefundFailedPayload;
+  [EventTypes.PAYMENT_PROOF_REJECTED]: PaymentProofRejectedPayload;
+  [EventTypes.PAYMENT_NEEDS_REVIEW]: PaymentNeedsReviewPayload;
   [EventTypes.PAYMENT_REQUEST_CREATED]: PaymentRequestCreatedPayload;
   [EventTypes.PAYMENT_CANCELLED]: PaymentCancelledPayload;
   [EventTypes.MAINTENANCE_CHARGE_CREATED]: MaintenanceChargeCreatedPayload;
@@ -196,10 +203,13 @@ export type EventPayloadMap = {
   [EventTypes.MAINTENANCE_CHARGE_PAID]: MaintenanceChargePaidPayload;
   [EventTypes.MAINTENANCE_AUTO_VENDOR_PAID]: MaintenanceAutoVendorPaidPayload;
   [EventTypes.MAINTENANCE_VENDOR_PAID]: MaintenanceVendorPaidPayload;
+  [EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED]: MaintenanceVendorPayoutFailedPayload;
   [EventTypes.MAINTENANCE_FUNDS_AVAILABLE]: MaintenanceFundsAvailablePayload;
   [EventTypes.INVOICE_GENERATED]: InvoiceGeneratedPayload;
   [EventTypes.PAYOUT_FAILED]: PayoutFailedPayload;
   [EventTypes.PAYOUT_PAID]: PayoutPaidPayload;
+  [EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED]: PayoutBankAccountChangedPayload;
+  [EventTypes.VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED]: VendorPayoutBankAccountChangedPayload;
   [EventTypes.INVOICE_OVERDUE]: InvoiceOverduePayload;
   [EventTypes.GUEST_PASS_CREATED]: GuestPassCreatedPayload;
   [EventTypes.GUEST_PASS_VALIDATED]: GuestPassValidatedPayload;
@@ -375,6 +385,18 @@ export interface InvitationEventPayload {
   cuid: string; // Client unique ID
 }
 
+export interface PdfGenerationRequestedPayload {
+  reportOptions?: { includePhotos: boolean; forceRegenerate: boolean };
+  senderInfo?: {
+    email: string;
+    name: string;
+  };
+  jobId: string | number;
+  resource: ResourceInfo;
+  templateType?: string;
+  cuid: string;
+}
+
 export interface EmailFailedPayload {
   error: {
     message: string;
@@ -411,6 +433,15 @@ export interface PayoutFailedPayload {
   payoutId: string;
   currency: string;
   reason?: string;
+  cuid: string;
+}
+
+/** Money arrived that couldn't be recorded against its charge (wrong amount, unknown charge). */
+export interface PaymentNeedsReviewPayload {
+  reference: string; // the provider's transaction reference, to find it in their dashboard
+  currency: string;
+  pytuid?: string; // missing when no charge matched
+  amount: number; // cents
   cuid: string;
 }
 
@@ -572,7 +603,6 @@ export interface MaintenanceFeedbackSubmittedPayload {
   mruid: string;
   cuid: string;
 }
-
 export interface InspectionApprovedPayload {
   depositAmount?: number;
   refundAmount?: number;
@@ -583,6 +613,7 @@ export interface InspectionApprovedPayload {
   iuid: string;
   cuid: string;
 }
+
 export interface PaymentFailedPayload {
   hostedInvoiceUrl?: string;
   failureReason?: string;
@@ -613,17 +644,6 @@ export interface PaymentDisputeCreatedPayload {
   pytuid: string;
   amount: number;
   reason: string;
-  cuid: string;
-}
-
-export interface PdfGenerationRequestedPayload {
-  senderInfo?: {
-    email: string;
-    name: string;
-  };
-  jobId: string | number;
-  resource: ResourceInfo;
-  templateType?: string;
   cuid: string;
 }
 
@@ -765,6 +785,17 @@ export interface PaymentDisputeWonPayload {
   cuid: string;
 }
 
+/** A refund the payment provider accepted later failed, so the tenant's money did not go back. */
+/** A manager rejected a tenant's proof of payment; the charge is still owed. */
+export interface PaymentProofRejectedPayload {
+  currency: string;
+  tenantId: string; // Profile _id
+  amount: number; // cents
+  pytuid: string;
+  reason: string;
+  cuid: string;
+}
+
 export interface PadMandateConfirmedPayload {
   institutionName?: string;
   accountLast4?: string;
@@ -828,6 +859,17 @@ export interface MaintenanceChargePaidPayload {
   cuid: string;
 }
 
+/** The landlord's payout bank changed: managers are alerted, since this redirects where rent goes. */
+/** A vendor's payout bank changed: the vendor's account holder is alerted, since it decides
+ * where their money goes. */
+export interface VendorPayoutBankAccountChangedPayload {
+  accountNumberLast4: string;
+  recipientUserId: string;
+  bankName: string;
+  vuid: string;
+  cuid: string;
+}
+
 export interface LeaseExpiredPayload {
   reason: 'terminated' | 'expired';
   tenantId: string;
@@ -881,6 +923,15 @@ export interface DepositRefundFailedPayload {
   cuid: string;
 }
 
+/** A vendor bank transfer failed or was returned by the bank; the payout can be retried. */
+export interface MaintenanceVendorPayoutFailedPayload {
+  amountInCents: number;
+  reason?: string;
+  invuid: string;
+  mruid: string;
+  cuid: string;
+}
+
 export interface MaintenanceRequestAcceptedPayload {
   requestId: string;
   tenantId?: string;
@@ -910,6 +961,13 @@ export interface InspectionDisputedPayload {
   inspectorUid: string;
   tenantId: string;
   iuid: string;
+  cuid: string;
+}
+
+export interface PayoutBankAccountChangedPayload {
+  accountNumberLast4: string;
+  changedByUserId: string;
+  bankName: string;
   cuid: string;
 }
 
@@ -965,6 +1023,13 @@ export interface MaintenanceFundsAvailablePayload {
   amountInCents: number;
   invuid: string;
   mruid: string;
+  cuid: string;
+}
+
+export interface PaymentRefundFailedPayload {
+  currency: string;
+  amount: number; // cents
+  pytuid: string;
   cuid: string;
 }
 

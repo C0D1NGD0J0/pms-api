@@ -15,15 +15,20 @@ const DEFAULT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS ?? '300000',
  * Factory class to manage rate limiter instances.
  *
  * Uses Redis-backed storage (via the shared RedisService) to prevent the
- * in-memory buildup that caused OOM on long-running processes.
- * Call `setRedisService()` once during app init to wire up the Redis client;
- * until then the factory falls back to the default in-memory store.
+ * in-memory buildup that caused OOM on long-running processes, and so every API
+ * instance shares the same counts. Route files create their limiters at import time,
+ * before app init calls `setRedisService()`, so each store waits for that call instead
+ * of checking for Redis when it's built.
  */
 export class RateLimiterFactory {
   private static instance: RateLimiterFactory;
   private rateLimiterCache = new Map<string, any>();
   private speedLimiterCache = new Map<string, any>();
   private redisService: RedisService | null = null;
+  private resolveRedisService!: (redisService: RedisService) => void;
+  private readonly redisServiceReady = new Promise<RedisService>((resolve) => {
+    this.resolveRedisService = resolve;
+  });
 
   private constructor() {}
 
@@ -41,6 +46,7 @@ export class RateLimiterFactory {
    */
   public setRedisService(redisService: RedisService): void {
     this.redisService = redisService;
+    this.resolveRedisService(redisService);
   }
 
   /**
@@ -59,22 +65,17 @@ export class RateLimiterFactory {
   }
 
   /**
-   * Build a Redis-backed store for rate limiting.
-   * Falls back to the default in-memory store if Redis is unavailable (e.g. tests).
+   * Build a Redis-backed store for rate limiting. Tests use the default in-memory store.
    */
   private buildStore(prefix: string): RedisStore | undefined {
-    try {
-      if (process.env.NODE_ENV === 'test') return undefined;
-      if (!this.redisService?.client?.isReady) return undefined;
+    if (process.env.NODE_ENV === 'test') return undefined;
 
-      return new RedisStore({
-        sendCommand: (...args: string[]) => this.redisService!.client.sendCommand(args),
-        prefix: `rl:${prefix}:`,
-      });
-    } catch {
-      // Redis not connected — fall back to in-memory store
-      return undefined;
-    }
+    return new RedisStore({
+      // Resolved per command, so a limiter built before app init still ends up on Redis
+      sendCommand: async (...args: string[]) =>
+        (await this.redisServiceReady).client.sendCommand(args),
+      prefix: `rl:${prefix}:`,
+    });
   }
 
   /**
@@ -97,6 +98,8 @@ export class RateLimiterFactory {
       keyGenerator: options.keyGenerator,
       skip: options.skip ?? (() => process.env.NODE_ENV !== 'production'),
       ...(store ? { store } : {}),
+      // A Redis outage shouldn't turn every limited route into an error
+      passOnStoreError: true,
       handler: (_req, res, _next) => {
         const message = options.message || 'Too many requests, please try again later.';
         // Send Retry-After header in seconds

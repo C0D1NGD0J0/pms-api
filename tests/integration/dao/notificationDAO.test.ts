@@ -1157,6 +1157,27 @@ describe('NotificationDAO Integration Tests', () => {
       expect(found).toBeNull();
     });
 
+    it('deletes every expired notification, not just the first 20', async () => {
+      const expiredAt = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      await NotificationModel.insertMany(
+        Array.from({ length: 25 }, (_, i) => ({
+          nuid: `EXPIRED-${i}`,
+          cuid: testCuid,
+          recipientType: RecipientTypeEnum.INDIVIDUAL,
+          recipient: testUserId,
+          title: `Expired ${i}`,
+          message: 'Expired',
+          type: NotificationTypeEnum.INFO,
+          expiresAt: expiredAt,
+        }))
+      );
+
+      const result = await notificationDAO.cleanup(90);
+
+      expect(result.deletedCount).toBe(25);
+      expect(await NotificationModel.countDocuments({ cuid: testCuid })).toBe(0);
+    });
+
     it('should not cleanup recently deleted notifications', async () => {
       const recentDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000); // 30 days ago
       const created = await notificationDAO.create({

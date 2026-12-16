@@ -132,9 +132,15 @@ describe('AuthController Integration Tests', () => {
       twilioService: {} as any,
       featureFlagService: { isEnabled: jest.fn().mockReturnValue(false) } as any,
       webAuthnService: {} as any,
+      subscriptionDAO: {} as any,
     });
 
-    authController = new AuthController({ authService, webAuthnService: {} as any, userDAO });
+    authController = new AuthController({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
+      authService,
+      webAuthnService: {} as any,
+      userDAO,
+    });
 
     const testApp = createControllerTestApp({
       routes: [

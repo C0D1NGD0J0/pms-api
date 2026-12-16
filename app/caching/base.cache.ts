@@ -23,6 +23,18 @@ export class BaseCache implements IBaseCache {
   }
 
   /**
+   * Keys matching a pattern, read with SCAN in batches. Never use KEYS: it walks the whole
+   * keyspace in one go and blocks Redis for every other caller while it runs.
+   */
+  protected async scanKeys(pattern: string): Promise<string[]> {
+    const keys: string[] = [];
+    for await (const key of this.client.scanIterator({ MATCH: pattern, COUNT: 100 })) {
+      keys.push(key);
+    }
+    return keys;
+  }
+
+  /**
    * Handle errors consistently across cache operations
    */
   protected handleError(error: unknown, operation = 'operation'): ISuccessReturnData {

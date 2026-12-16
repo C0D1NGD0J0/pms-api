@@ -6,6 +6,7 @@ import { PropertyValidations } from '@shared/validations/PropertyValidation';
 import { PermissionResource, PermissionAction } from '@interfaces/utils.interface';
 import {
   requireActiveSubscription,
+  requirePropertyPermission,
   subscriptionEntitlements,
   requireNotSuspended,
   requireVerification,
@@ -365,10 +366,12 @@ router.patch(
   })
 );
 
+// Staff edit too (management any property, operations their assigned ones); their changes to
+// anything beyond descriptive fields wait for a manager's approval (property.service)
 router.patch(
   '/:cuid/:pid',
   basicLimiter(),
-  requirePermission(PermissionResource.PROPERTY, PermissionAction.UPDATE),
+  requirePropertyPermission(PermissionAction.UPDATE),
   requireActiveSubscription,
   idempotency,
   diskUpload(['documents[*].file', 'images[*].file']),

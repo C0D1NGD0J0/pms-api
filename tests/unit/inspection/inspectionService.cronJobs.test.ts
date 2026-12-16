@@ -173,7 +173,7 @@ describe('InspectionService Cron Jobs', () => {
           updatedAt: expect.objectContaining({ $lte: expect.any(Date) }),
           deletedAt: null,
         }),
-        { limit: 200 }
+        expect.objectContaining({ limit: 200, sort: { _id: 1 } })
       );
     });
 
@@ -430,12 +430,16 @@ describe('InspectionService Cron Jobs', () => {
       await expect(autoCloseHandler()).resolves.toBeUndefined();
     });
 
-    it('should request a batch limit of 200', async () => {
-      mockInspectionDAO.list.mockResolvedValue({ items: [], total: 0 });
+    it('reads every page instead of stopping at the first 200', async () => {
+      const fullPage = Array.from({ length: 200 }, () => makeStaleInspection());
+      mockInspectionDAO.list
+        .mockResolvedValueOnce({ items: fullPage, total: 201 })
+        .mockResolvedValueOnce({ items: [makeStaleInspection()], total: 201 });
 
       await autoCloseHandler();
 
-      expect(mockInspectionDAO.list).toHaveBeenCalledWith(expect.any(Object), { limit: 200 });
+      expect(mockInspectionDAO.list).toHaveBeenCalledTimes(2);
+      expect(mockInspectionDAO.updateById).toHaveBeenCalledTimes(201);
     });
   });
 
@@ -465,7 +469,7 @@ describe('InspectionService Cron Jobs', () => {
           scheduledDate: expect.objectContaining({ $lte: expect.any(Date) }),
           deletedAt: null,
         }),
-        { limit: 200 }
+        expect.objectContaining({ limit: 200, sort: { _id: 1 } })
       );
     });
 
@@ -617,12 +621,15 @@ describe('InspectionService Cron Jobs', () => {
       await expect(autoCancelHandler()).resolves.toBeUndefined();
     });
 
-    it('should request a batch limit of 200', async () => {
+    it('reads in pages of 200', async () => {
       mockInspectionDAO.list.mockResolvedValue({ items: [], total: 0 });
 
       await autoCancelHandler();
 
-      expect(mockInspectionDAO.list).toHaveBeenCalledWith(expect.any(Object), { limit: 200 });
+      expect(mockInspectionDAO.list).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ limit: 200 })
+      );
     });
   });
 });

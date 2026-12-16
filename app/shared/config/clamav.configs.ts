@@ -1,5 +1,6 @@
 import Logger from 'bunyan';
 import NodeClam from 'clamscan';
+import { Readable } from 'stream';
 import { createLogger } from '@utils/index';
 import { envVariables } from '@shared/config';
 
@@ -12,20 +13,17 @@ interface ScanResult {
 
 export class ClamScannerService {
   private clamscan: NodeClam | null = null;
-  private isInitialized: boolean = false;
-  private readonly options: Record<string, any>;
+  private initPromise: Promise<void> | null = null;
+  private readonly options: Record<string, any> = {};
   private readonly log: Logger;
-  private readonly isProductionFallback: boolean;
   private readonly isDisabled: boolean;
 
   constructor() {
     this.log = createLogger('ClamAVScannerService');
     this.isDisabled = !envVariables.CLAMAV.ENABLED;
-    this.isProductionFallback = false;
 
     if (this.isDisabled) {
       this.log.info('ClamAV is disabled via ENABLE_CLAMAV environment variable');
-      this.isInitialized = true;
       return;
     }
 
@@ -49,10 +47,6 @@ export class ClamScannerService {
 
     const envConfig = envVariables.SERVER.ENV === 'production' ? prodConfig : devConfig;
 
-    this.log.debug(
-      `ClamAV Environment: ${envVariables.SERVER.ENV}, using ${envVariables.SERVER.ENV === 'production' ? 'TCP' : 'socket'} connection`
-    );
-
     this.options = {
       removeInfected: false,
       quarantineInfected: false,
@@ -65,88 +59,61 @@ export class ClamScannerService {
       ...envConfig,
     };
 
-    new NodeClam()
-      .init(this.options)
-      .then((clam) => {
-        this.clamscan = clam;
-        this.isInitialized = true;
-        this.log.debug('ClamAV scanner initialized successfully');
-      })
-      .catch((err: any) => {
-        this.isInitialized = false;
+    // Start connecting now; a failure is logged and retried on the next scan
+    void this.ensureReady();
+  }
 
-        if (err.message?.includes('virus database') || err.message?.includes('freshclam')) {
-          this.log.error(
-            'ClamAV Error: Database is outdated or missing. Run "freshclam" on the server.'
-          );
-          throw new Error('ClamAV database requires update. Please run freshclam.');
-        } else if (
-          err.code === 'ECONNREFUSED' ||
-          err.code === 'ENOENT' ||
-          err.message?.includes('socket')
-        ) {
+  /** Disabled, or connected to clamd. */
+  isReady(): boolean {
+    return this.isDisabled || this.clamscan !== null;
+  }
+
+  /**
+   * Connects to clamd if not connected yet. Never throws: on failure it logs and leaves the
+   * scanner unavailable, and the next call tries again (so a restarted clamd is picked up).
+   */
+  async ensureReady(): Promise<boolean> {
+    if (this.isReady()) return true;
+
+    if (!this.initPromise) {
+      this.initPromise = new NodeClam()
+        .init(this.options)
+        .then((clam) => {
+          this.clamscan = clam;
+          this.log.info('ClamAV scanner initialized successfully');
+        })
+        .catch((err: any) => {
           const connectionInfo =
             envVariables.SERVER.ENV === 'production'
               ? `${envVariables.CLAMAV.HOST}:${envVariables.CLAMAV.PORT}`
               : `socket ${envVariables.CLAMAV.SOCKET}`;
-
           this.log.error(
-            `ClamAV Error: Could not connect to clamd daemon at ${connectionInfo}. Error: ${err.message}`
+            { err: err?.message },
+            err?.message?.includes('virus database') || err?.message?.includes('freshclam')
+              ? 'ClamAV database is outdated or missing. Run "freshclam" on the server.'
+              : `ClamAV could not connect to clamd at ${connectionInfo}`
           );
-          throw new Error(`ClamAV daemon connection failed at ${connectionInfo}: ${err.message}`);
-        } else {
-          this.log.error('ClamAV initialization failed:', err);
-          throw new Error(`ClamAV scanner failed to initialize: ${err.message}`);
-        }
-      });
+        })
+        .finally(() => {
+          this.initPromise = null;
+        });
+    }
+
+    await this.initPromise;
+    return this.isReady();
   }
 
-  isReady(): boolean {
-    return (
-      this.isInitialized && (this.isDisabled || this.isProductionFallback || this.clamscan !== null)
-    );
-  }
-
+  /** Scans a file on disk. Throws if scanning is on but clamd can't be reached. */
   async scanFile(filePath: string): Promise<ScanResult> {
-    if (!this.isInitialized) {
-      this.log.error('Scan attempt failed: ClamAV scanner not initialized');
-      throw new Error('ClamAV scanner is not initialized');
-    }
+    if (!filePath) throw new Error('No file path provided');
+    if (this.isDisabled) return { isInfected: false, viruses: [] };
 
-    if (!filePath) {
-      this.log.error('Scan attempt failed: No file path provided');
-      throw new Error('No file path provided');
-    }
-
-    if (this.isDisabled) {
-      this.log.info(`ClamAV disabled: Skipping virus scan for ${filePath}`);
-      return {
-        isInfected: false,
-        viruses: [],
-      };
-    }
-
-    if (this.isProductionFallback) {
-      this.log.info(
-        `Production fallback: Skipping virus scan for ${filePath} (ClamAV service unavailable)`
-      );
-      return {
-        isInfected: false,
-        viruses: [],
-      };
-    }
-
-    if (!this.clamscan) {
-      this.log.error('Scan attempt failed: ClamAV scanner not available');
-      throw new Error('ClamAV scanner is not available');
-    }
-
+    const clamscan = await this.getScanner();
     try {
-      const result = await this.clamscan.scanFile(filePath);
+      const result = await clamscan.scanFile(filePath);
       if (result.isInfected) {
         this.log.warn(`Virus detected in ${filePath}: ${result.viruses.join(', ')}`);
       }
-
       return result;
     } catch (error: any) {
       this.log.error(`Error scanning file ${filePath}:`, error);
@@ -155,5 +122,20 @@ export class ClamScannerService {
       }
       throw new Error(`Failed to scan file: ${error.message}`);
     }
+  }
+
+  /** Scans a stream, e.g. a file read straight from S3. Throws if clamd can't be reached. */
+  async scanStream(stream: Readable): Promise<ScanResult> {
+    if (this.isDisabled) return { isInfected: false, viruses: [] };
+
+    const clamscan = await this.getScanner();
+    const result = await clamscan.scanStream(stream);
+    return { isInfected: !!result.isInfected, viruses: result.viruses ?? [] };
+  }
+
+  private async getScanner(): Promise<NodeClam> {
+    await this.ensureReady();
+    if (!this.clamscan) throw new Error('ClamAV scanner is not available');
+    return this.clamscan;
   }
 }

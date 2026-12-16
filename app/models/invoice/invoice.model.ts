@@ -137,6 +137,8 @@ const InvoiceSchema = new Schema<IInvoiceDocument>(
     },
     vendorPaidAt: { type: Date },
     vendorPayoutTransferId: { type: String, sparse: true },
+    // Paystack only: the transfer's reference, matched by the transfer webhooks
+    vendorPayoutReference: { type: String, sparse: true, index: true },
   },
   {
     timestamps: true,

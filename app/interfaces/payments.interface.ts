@@ -55,6 +55,7 @@ export interface IPaymentDocument extends Document {
     gatewayRefundId?: string;
     failureReason?: string; // last gateway refund failure — cleared when a refund succeeds
     failedAt?: Date;
+    processedAt?: Date; // Paystack refund.processed: the money reached the tenant
   };
   splitInvoices?: {
     invoiceId: string;
@@ -105,6 +106,7 @@ export interface IPaymentDocument extends Document {
     description: string;
     amountInCents: number;
   }[];
+  tenantProof?: ITenantPaymentProof;
   stripePaymentMethodType?: string; // e.g. 'card', 'acss_debit', 'us_bank_account'
   managerReviewRequired?: boolean; // true for staff-initiated manual entries — PM must confirm
   paymentType: PaymentRecordType;
@@ -172,6 +174,8 @@ export interface IPaymentListItem {
 }
 
 export interface IManualPaymentFormData {
+  /** Set by the service when a manager approves a tenant's proof — never taken from a request */
+  managerReview?: { reviewedBy: Types.ObjectId; reviewedAt: Date; notes?: string };
   receipt?: {
     url?: string;
     filename?: string;
@@ -210,6 +214,8 @@ export interface IPaymentFormData {
 
 export interface IVendorEarningsResponse {
   stats: {
+    // Totals cover the account's own currency only, so naira and dollars are never added together
+    currency: string;
     totalPaidInCents: number;
     pendingPayoutInCents: number;
     completedJobs: number;
@@ -230,6 +236,7 @@ export interface IVendorEarningItem {
   status: PaymentRecordStatus;
   pytuid?: string | null;
   amountInCents: number;
+  currency: string;
   createdAt: Date;
   invuid: string;
   mruid: string;
@@ -245,6 +252,19 @@ export interface IPaymentPeriod {
 }
 
 /**
+ * Details a tenant gives when they send proof of a charge they paid outside the app (cash,
+ * cheque, bank transfer). The receipt goes in `receipt`; while the landlord checks it the charge
+ * stays owed with `managerReviewRequired` set, and the review lands in `managerReview`.
+ */
+export interface ITenantPaymentProof {
+  senderName: string;
+  submittedAt: Date;
+  reference: string; // bank transfer reference / cheque number
+  bankName: string;
+  paidAt: Date;
+}
+
+/**
  * Fully populated payment: tenant includes the populated User doc,
  * lease includes the populated Property and PropertyUnit docs.
  * Used for single-payment detail queries (getPaymentByUid).
@@ -252,6 +272,14 @@ export interface IPaymentPeriod {
 export interface IPaymentFullyPopulated extends Omit<IPaymentDocument, 'tenant' | 'lease'> {
   lease?: ILeaseDocumentPopulated;
   tenant: IProfileWithUser;
+}
+
+export interface ITenantPaymentProofInput {
+  senderName: string;
+  reference: string;
+  bankName: string;
+  amount: number; // cents
+  paidAt: Date;
 }
 
 /**

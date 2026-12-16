@@ -19,6 +19,18 @@ export interface PdfGenerationOptions extends Partial<PDFOptions> {
   footerTemplate?: string;
 }
 
+export interface PdfJobData {
+  /** Inspection reports only */
+  reportOptions?: { includePhotos: boolean; forceRegenerate: boolean };
+  senderInfo?: {
+    email: string;
+    name: string;
+  };
+  resource: ResourceInfo;
+  templateType?: string;
+  cuid: string;
+}
+
 export interface PdfGeneratorStats {
   lastError?: {
     message: string;
@@ -49,16 +61,6 @@ export interface PdfJobResult {
   pdfUrl?: string;
   s3Key?: string;
   error?: string;
-}
-
-export interface PdfJobData {
-  senderInfo?: {
-    email: string;
-    name: string;
-  };
-  resource: ResourceInfo;
-  templateType?: string;
-  cuid: string;
 }
 
 export interface BrowserLaunchConfig {

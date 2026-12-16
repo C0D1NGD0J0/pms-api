@@ -1,7 +1,7 @@
 import { Document, Types } from 'mongoose';
 import { IUserRoleType } from '@shared/constants/roles.constants';
 
-import { PaymentProcessorAccountType } from './paymentProcessor.interface';
+import { PaymentProcessorProvider } from './paymentProcessor.interface';
 import { IClientUserConnections, ICompanyProfile } from './client.interface';
 import { ISubscriptionEntitlements, ISubscriptionStatus, PlanName } from './subscription.interface';
 import {
@@ -82,14 +82,13 @@ export interface ICurrentUser {
     };
   };
 
-  /** Stripe Connect account status — only populated for super-admin with a payment processor */
+  /** Payout account status (Stripe Connect or Paystack) — only for super-admin with a payment processor */
   paymentProcessor?: {
+    provider: PaymentProcessorProvider;
     isSetup: boolean;
     chargesEnabled: boolean;
     payoutsEnabled: boolean;
     needsOnboarding: boolean;
-    accountId: string | null;
-    accountType: PaymentProcessorAccountType | null;
     onboardedAt: Date | null;
   };
 
@@ -122,6 +121,8 @@ export interface ICurrentUser {
   permissions: string[];
   gdpr?: IGDPRSettings;
   displayName: string;
+  /** S3 key of the avatar; /me signs it into avatarUrl and doesn't send it */
+  avatarKey?: string;
   avatarUrl: string;
   isActive: boolean;
   email: string;

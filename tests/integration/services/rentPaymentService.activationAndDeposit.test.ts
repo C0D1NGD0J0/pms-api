@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { t } from '@shared/languages';
 import { UserDAO } from '@dao/userDAO';
 import { LeaseDAO } from '@dao/leaseDAO';
 import mongoose, { Types } from 'mongoose';
@@ -125,6 +126,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
     });
 
     service = new RentPaymentService({
+      paystackPaymentService: {} as any,
       subscriptionPlanConfig,
       paymentGatewayService: paymentGatewayService as any,
       paymentWebhookService: { retryPaymentWithCard: jest.fn() } as any,
@@ -199,6 +201,31 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       expect(deposit.tenant.toString()).toBe(tenantProfileId.toString());
       expect(deposit.applicationFee).toBe(0);
       expect(paymentGatewayService.createCharge).toHaveBeenCalledTimes(2);
+    });
+
+    it('records the first month and the deposit for a Paystack account, with nothing at Stripe', async () => {
+      await PaymentProcessor.updateOne(
+        { cuid },
+        { $set: { provider: 'paystack', accountId: 'ACCT_landlord1', accountType: 'subaccount' } }
+      );
+      const lease = await createActiveLease({ 'fees.currency': 'NGN' });
+
+      await activate(lease);
+
+      // No invoice exists at Paystack: the saved card is charged on the due date
+      const [rent] = await paymentsOf(lease._id, PaymentRecordType.RENT);
+      expect(rent.gatewayPaymentId).toBeUndefined();
+      expect(rent.status).toBe(PaymentRecordStatus.PENDING);
+      expect(rent.paymentMethod).toBe(PaymentMethod.ONLINE);
+      expect(rent.isManualEntry).toBe(false);
+      expect(rent.baseAmount).toBe(RENT);
+
+      const [deposit] = await paymentsOf(lease._id, PaymentRecordType.SECURITY_DEPOSIT);
+      expect(deposit.baseAmount).toBe(SECURITY_DEPOSIT + PET_DEPOSIT);
+      expect(deposit.gatewayPaymentId).toBeUndefined();
+
+      expect(paymentGatewayService.createCustomer).not.toHaveBeenCalled();
+      expect(paymentGatewayService.createCharge).not.toHaveBeenCalled();
     });
 
     it('does not invoice the deposit again for a renewal lease', async () => {
@@ -295,7 +322,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           dueDate: notAnniversary.toDate(),
           period: { month: notAnniversary.month() + 1, year: notAnniversary.year() },
         } as any)
-      ).rejects.toThrow(/paid yearly/);
+      ).rejects.toThrow(t('payment.errors.annualPeriodRequired'));
     });
 
     it('bills the lease-year for its anniversary period and tags it annual', async () => {
@@ -541,6 +568,32 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
             expect.objectContaining({ description: 'Processing fee', amountInCents: fee })
           );
           expect(FinancialCalculator.paymentTotal(data)).toBe(RENT + fee);
+        });
+
+        it('never adds the bank fee on a Paystack account, which auto-debits by card', async () => {
+          await PaymentProcessor.updateOne(
+            { cuid },
+            {
+              $set: {
+                provider: 'paystack',
+                accountId: 'ACCT_landlord1',
+                accountType: 'subaccount',
+              },
+            }
+          );
+          const lease = await createActiveLease({
+            ...pastStart,
+            'fees.currency': 'NGN',
+            'fees.processingFeePayer': 'tenant',
+          });
+
+          const { data } = await createManualRequest(lease);
+
+          expect(data.tenantFee ?? 0).toBe(0);
+          expect(data.lineItems).not.toContainEqual(
+            expect.objectContaining({ description: 'Processing fee' })
+          );
+          expect(FinancialCalculator.paymentTotal(data)).toBe(RENT);
         });
 
         it('charges the tenant the fee once and leaves the landlord the full rent when paid', async () => {
@@ -812,6 +865,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       const [deposit] = await paymentsOf(lease._id, PaymentRecordType.SECURITY_DEPOSIT);
 
       const paymentService = new PaymentService({
+        paystackPaymentService: {} as any,
         rentPaymentService: service,
         paymentGatewayService: paymentGatewayService as any,
         subscriptionDAO: subscriptionDAO as any,
@@ -827,8 +881,6 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
         paymentWebhookService: {} as any,
         payoutAccountService: {} as any,
         paymentCronService: {} as any,
-        invoiceTemplateRenderer: {} as any,
-        pdfGeneratorService: {} as any,
         stripeService: {} as any,
         invoiceDAO: {} as any,
         propertyDAO: {} as any,

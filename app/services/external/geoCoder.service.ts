@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import Logger from 'bunyan';
 import { envVariables } from '@shared/config';
 import NodeGeocoder, { Entry } from 'node-geocoder';
+import { RedisService } from '@database/redis-setup';
 import { CircuitBreaker, createLogger } from '@utils/index';
 
 /**
@@ -14,13 +16,17 @@ export type GeocodeFailureReason = 'not_found' | 'unavailable';
 // Google statuses that mean "the address itself is the problem"; anything else is
 // treated as the service being unavailable.
 const NOT_FOUND_STATUSES = ['ZERO_RESULTS', 'INVALID_REQUEST'];
+// Each lookup is a paid Google call; an address's coordinates don't change, so keep them a month
+const GEOCODE_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export class GeoCoderService {
   private geocoder: NodeGeocoder.Geocoder;
   private readonly breaker: CircuitBreaker;
   private readonly log: Logger;
+  private readonly redisService?: RedisService;
 
-  constructor() {
+  constructor(redisService?: RedisService) {
+    this.redisService = redisService;
     const opts = {
       provider: 'google' as const,
       apiKey: envVariables.GEOCODER.PROVIDER_KEY,
@@ -58,14 +64,21 @@ export class GeoCoderService {
       throw new Error('Invalid location: Location must be a non-empty string');
     }
 
+    const cached = await this.getCachedLocation(location);
+    if (cached) {
+      return { data: cached, message: 'Address parsed successfully', success: true };
+    }
+
     try {
       const results = await this.breaker.exec(() => this.geocoder.geocode(location));
 
       if (!results || results.length === 0) {
         return this.failure('not_found', 'Address not found');
       }
+      const data = this.formatAddress(results[0]);
+      await this.cacheLocation(location, data);
       return {
-        data: this.formatAddress(results[0]),
+        data,
         message: 'Address parsed successfully',
         success: true,
       };
@@ -80,6 +93,35 @@ export class GeoCoderService {
         'Geocoding provider unavailable'
       );
       return this.failure('unavailable', 'Address lookup is temporarily unavailable');
+    }
+  }
+
+  /** Same address however it's typed: case and extra spaces don't matter. */
+  private cacheKey(location: string): string {
+    const normalized = location.trim().toLowerCase().replace(/\s+/g, ' ');
+    return `geo:${crypto.createHash('sha1').update(normalized).digest('hex')}`;
+  }
+
+  /** Only successful lookups are cached. A cache problem just means a fresh lookup. */
+  private async getCachedLocation(location: string): Promise<any | null> {
+    if (!this.redisService) return null;
+    try {
+      const cached = await this.redisService.client.get(this.cacheKey(location));
+      return cached ? JSON.parse(cached) : null;
+    } catch (err) {
+      this.log.warn({ err }, 'Could not read cached geocode');
+      return null;
+    }
+  }
+
+  private async cacheLocation(location: string, data: unknown): Promise<void> {
+    if (!this.redisService) return;
+    try {
+      await this.redisService.client.set(this.cacheKey(location), JSON.stringify(data), {
+        EX: GEOCODE_CACHE_TTL_SECONDS,
+      });
+    } catch (err) {
+      this.log.warn({ err }, 'Could not cache geocode');
     }
   }
 

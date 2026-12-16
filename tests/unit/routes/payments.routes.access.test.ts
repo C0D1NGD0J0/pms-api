@@ -16,6 +16,7 @@ jest.mock('@shared/middlewares', () => {
     requirePayoutAccess: next,
     diskUpload: () => next,
     scanFile: next,
+    scanFileNow: next,
   };
 });
 
@@ -58,6 +59,13 @@ const controllerMethods = [
   'downloadMyReceipt',
   'requestInstantPayout',
   'updatePayoutSchedule',
+  'getPayoutAccount',
+  'submitPaymentProof',
+  'confirmCardCheckout',
+  'listPayoutBanks',
+  'resolvePayoutBankAccount',
+  'createPaystackPayoutAccount',
+  'updatePaystackPayoutBankAccount',
 ] as const;
 
 const mockController = Object.fromEntries(
@@ -341,6 +349,213 @@ describe('payout routes', () => {
       expect(mockController.updatePayoutSchedule).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('tenant proof of payment routes', () => {
+  const proofUrl = `${base}/${PYTUID}/proof`;
+  const validProof = {
+    amount: 150000,
+    paidAt: '2026-11-27',
+    bankName: 'RBC',
+    senderName: 'Ada Obi',
+    reference: 'TRF-88213',
+  };
+
+  it('lets a tenant send proof (ownership is checked in the service)', async () => {
+    const res = await send('post', proofUrl, { role: ROLES.TENANT }, validProof);
+    expect(res.status).toBe(200);
+    expect(res.body.handledBy).toBe('submitPaymentProof');
+  });
+
+  it.each([
+    { ...validProof, amount: 0 },
+    { ...validProof, bankName: '' },
+    { ...validProof, senderName: undefined },
+    { ...validProof, reference: undefined },
+    { ...validProof, paidAt: '2099-01-01' },
+  ])('rejects proof body %o (every field is required)', async (body) => {
+    const res = await send('post', proofUrl, { role: ROLES.TENANT }, body);
+    expect(res.status).toBe(422);
+    expect(mockController.submitPaymentProof).not.toHaveBeenCalled();
+  });
+
+  it('lets a manager approve or reject proof through the review route, a reason required to reject', async () => {
+    const reviewUrl = `${base}/${PYTUID}/review`;
+    const approved = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'approve' }
+    );
+    expect(approved.body.handledBy).toBe('reviewPayment');
+
+    const rejected = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'reject', notes: 'Not on our statement' }
+    );
+    expect(rejected.body.handledBy).toBe('reviewPayment');
+
+    const noReason = await send(
+      'patch',
+      reviewUrl,
+      { role: ROLES.SUPER_ADMIN },
+      { decision: 'reject' }
+    );
+    expect(noReason.status).toBe(422);
+  });
+
+  it.each([ROLES.TENANT, ROLES.VENDOR, ROLES.STAFF])(
+    'forbids a %s from reviewing a proof',
+    async (role) => {
+      const res = await send(
+        'patch',
+        `${base}/${PYTUID}/review`,
+        { role },
+        { decision: 'approve' }
+      );
+      expect(res.status).toBe(403);
+      expect(mockController.reviewPayment).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('card checkout confirm route', () => {
+  const url = `${base}/${PYTUID}/card-checkout/confirm`;
+
+  it('lets the tenant confirm their checkout with a valid reference', async () => {
+    const res = await request(app)
+      .get(`${url}?reference=psk-0a1b2c3d4e5f6a7b8c9d`)
+      .set('x-test-role', ROLES.TENANT);
+    expect(res.body.handledBy).toBe('confirmCardCheckout');
+  });
+
+  it.each(['psk_0a1b2c3d4e5f6a7b8c9d', 'pi_123', 'psk-short'])(
+    'rejects reference %s',
+    async (reference) => {
+      const res = await request(app)
+        .get(`${url}?reference=${reference}`)
+        .set('x-test-role', ROLES.TENANT);
+      expect(res.status).toBe(422);
+      expect(mockController.confirmCardCheckout).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('Paystack payout bank account routes', () => {
+  const validBody = { bankCode: '058', accountNumber: '0123456789' };
+
+  it('shows payout account details to a billing manager only', async () => {
+    const allowed = await request(app)
+      .get(`${base}/payout-account`)
+      .set('x-test-role', ROLES.SUPER_ADMIN);
+    expect(allowed.body.handledBy).toBe('getPayoutAccount');
+
+    const tenant = await request(app)
+      .get(`${base}/payout-account`)
+      .set('x-test-role', ROLES.TENANT);
+    expect(tenant.status).toBe(403);
+  });
+
+  it('lets a billing manager list banks, check an account and save it', async () => {
+    const banks = await request(app)
+      .get(`${base}/payout-account/banks`)
+      .set('x-test-role', ROLES.SUPER_ADMIN);
+    expect(banks.body.handledBy).toBe('listPayoutBanks');
+
+    const resolved = await send(
+      'post',
+      `${base}/payout-account/banks/resolve`,
+      { role: ROLES.SUPER_ADMIN },
+      validBody
+    );
+    expect(resolved.body.handledBy).toBe('resolvePayoutBankAccount');
+
+    const saved = await send(
+      'post',
+      `${base}/payout-account/bank`,
+      { role: ROLES.SUPER_ADMIN },
+      validBody
+    );
+    expect(saved.status).toBe(200);
+    expect(saved.body.handledBy).toBe('createPaystackPayoutAccount');
+  });
+
+  it.each([ROLES.TENANT, ROLES.VENDOR, ROLES.STAFF])(
+    'forbids a %s from checking or saving a payout bank account',
+    async (role) => {
+      const resolved = await send(
+        'post',
+        `${base}/payout-account/banks/resolve`,
+        { role },
+        validBody
+      );
+      const saved = await send('post', `${base}/payout-account/bank`, { role }, validBody);
+      expect(resolved.status).toBe(403);
+      expect(saved.status).toBe(403);
+      expect(mockController.resolvePayoutBankAccount).not.toHaveBeenCalled();
+      expect(mockController.createPaystackPayoutAccount).not.toHaveBeenCalled();
+    }
+  );
+
+  it('lets only a billing manager change the payout bank account', async () => {
+    const allowed = await send(
+      'patch',
+      `${base}/payout-account/bank`,
+      { role: ROLES.SUPER_ADMIN },
+      validBody
+    );
+    expect(allowed.body.handledBy).toBe('updatePaystackPayoutBankAccount');
+
+    for (const role of [ROLES.TENANT, ROLES.VENDOR, ROLES.STAFF]) {
+      const res = await send('patch', `${base}/payout-account/bank`, { role }, validBody);
+      expect(res.status).toBe(403);
+    }
+    expect(mockController.updatePaystackPayoutBankAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an invalid account number when changing the bank', async () => {
+    const res = await send(
+      'patch',
+      `${base}/payout-account/bank`,
+      { role: ROLES.SUPER_ADMIN },
+      { bankCode: '058', accountNumber: '123' }
+    );
+    expect(res.status).toBe(422);
+    expect(mockController.updatePaystackPayoutBankAccount).not.toHaveBeenCalled();
+  });
+
+  it.each(['058', '035A', 'MFB51116M', '00zap', '09'])(
+    'accepts real Paystack bank code %s',
+    async (bankCode) => {
+      const res = await send(
+        'post',
+        `${base}/payout-account/bank`,
+        { role: ROLES.SUPER_ADMIN },
+        { bankCode, accountNumber: '0123456789' }
+      );
+      expect(res.status).toBe(200);
+    }
+  );
+
+  it.each([
+    { bankCode: '058-1', accountNumber: '0123456789' },
+    { bankCode: '0', accountNumber: '0123456789' },
+    { bankCode: '1234567890123', accountNumber: '0123456789' },
+    { bankCode: '058', accountNumber: '12345' },
+    { bankCode: '058', accountNumber: '01234567ab' },
+    { accountNumber: '0123456789' },
+  ])('rejects bank account body %o', async (body) => {
+    const res = await send(
+      'post',
+      `${base}/payout-account/bank`,
+      { role: ROLES.SUPER_ADMIN },
+      body
+    );
+    expect(res.status).toBe(422);
+    expect(mockController.createPaystackPayoutAccount).not.toHaveBeenCalled();
+  });
 });
 
 describe('invoice webhook production guard', () => {

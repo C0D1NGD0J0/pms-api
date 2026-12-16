@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { WEEKDAYS } from '@utils/constants';
+import { PAYSTACK_REFERENCE_PATTERN } from '@utils/paystackReference';
 
 import { calendarDate, safeString } from '../UtilsValidation';
 import { isAllowedCheckoutReturnUrl } from './checkoutReturnUrl';
@@ -14,6 +15,11 @@ export const cardCheckoutParams = z.object({
 
 const checkoutReturnUrl = z.string().trim().max(2048).refine(isAllowedCheckoutReturnUrl, {
   message: 'Return URL must be a path in this app or on the app domain',
+});
+
+// The reference a checkout was started with; the format lives in one place
+export const cardCheckoutConfirmQuery = z.object({
+  reference: z.string().trim().regex(PAYSTACK_REFERENCE_PATTERN, 'Invalid payment reference'),
 });
 
 export const cardCheckoutBody = z.object({
@@ -87,6 +93,26 @@ export const recordManualPayment = z
     path: ['leaseId'],
   });
 
+const proofText = (field: string) =>
+  safeString.pipe(
+    z
+      .string()
+      .trim()
+      .min(1, `${field} is required`)
+      .max(100, `${field} cannot exceed 100 characters`)
+  );
+
+// Tenant proof of an offline payment. The receipt file is required too (checked on upload).
+export const submitPaymentProof = z.object({
+  amount: z.coerce.number().int().min(1, 'Amount must be at least 1 cent'),
+  paidAt: calendarDate().refine(isNotFutureDate, {
+    message: 'Payment date cannot be in the future',
+  }),
+  bankName: proofText('Bank name'),
+  senderName: proofText('Sender name'),
+  reference: proofText('Reference'),
+});
+
 export const refundPayment = z.object({
   amount: z.number().int().positive('Refund amount must be positive').optional(),
   reason: z.string().trim().max(500, 'Reason cannot exceed 500 characters').optional(),
@@ -100,6 +126,20 @@ export const cancelPayment = z.object({
 export const createConnectAccount = z.object({
   email: z.string().email(),
   country: z.string().length(2).toUpperCase(),
+});
+
+// Nigerian account numbers (NUBAN) are 10 digits. Bank codes come from Paystack's bank list:
+// letters and digits, 2–9 characters as of 2026-11 (e.g. '058', '035A' ALAT, 'MFB51116M', '00zap'),
+// so they are not all numeric. The code is also checked against the active list on save.
+export const paystackBankAccount = z.object({
+  bankCode: z
+    .string()
+    .trim()
+    .regex(/^[0-9A-Za-z]{2,12}$/, 'Invalid bank code'),
+  accountNumber: z
+    .string()
+    .trim()
+    .regex(/^\d{10}$/, 'Account number must be 10 digits'),
 });
 
 export const payoutHistoryQuery = z.object({
@@ -133,6 +173,13 @@ export const releaseDeposit = z.object({
   reason: z.string().trim().max(500, 'Reason cannot exceed 500 characters').optional(),
 });
 
-export const reviewPayment = z.object({
-  notes: z.string().trim().max(500, 'Notes cannot exceed 500 characters').optional(),
-});
+export const reviewPayment = z
+  .object({
+    notes: z.string().trim().max(500, 'Notes cannot exceed 500 characters').optional(),
+    // reject is only for a tenant's proof of payment; the reason goes in notes
+    decision: z.enum(['approve', 'reject']).default('approve'),
+  })
+  .refine((data) => data.decision !== 'reject' || !!data.notes, {
+    message: 'A reason is required to reject',
+    path: ['notes'],
+  });

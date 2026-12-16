@@ -73,6 +73,7 @@ describe('ClientController Integration Tests', () => {
     } as any;
 
     const clientService = new ClientService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO,
       userDAO,
       profileDAO,
@@ -332,20 +333,19 @@ describe('ClientController Integration Tests', () => {
   });
 
   describe('POST /clients/:cuid/users/:uid/roles - assignUserRole', () => {
-    it('should assign new role to user successfully', async () => {
+    it("should replace an employee's role, so the new role takes effect", async () => {
       const response = await request(app)
         .post(`/api/v1/clients/${testClient.cuid}/users/${staffUser.uid}/roles`)
         .send({ role: ROLES.MANAGER })
         .expect(httpStatusCodes.OK);
 
       expect(response.body.success).toBe(true);
-      expect(response.body.data).toBeDefined();
 
-      // Verify role was added
+      // The app reads primaryRole: keeping "staff" next to "manager" left them working as staff
       const user = await User.findOne({ uid: staffUser.uid });
-      const clientRoles = user?.cuids.find((c) => c.cuid === testClient.cuid)?.roles;
-      expect(clientRoles).toContain(ROLES.MANAGER);
-      expect(clientRoles).toContain(ROLES.STAFF); // Original role should still be there
+      const connection = user?.cuids.find((c) => c.cuid === testClient.cuid);
+      expect(connection?.roles).toEqual([ROLES.MANAGER]);
+      expect(connection?.primaryRole).toBe(ROLES.MANAGER);
     });
 
     it('should not duplicate existing roles', async () => {
@@ -375,10 +375,11 @@ describe('ClientController Integration Tests', () => {
 
   describe('DELETE /clients/:cuid/users/:uid/roles/:role - removeUserRole', () => {
     it('should remove role from user successfully', async () => {
-      // First assign an additional role
-      await request(app)
-        .post(`/api/v1/clients/${testClient.cuid}/users/${managerUser.uid}/roles`)
-        .send({ role: ROLES.STAFF });
+      // A user holding two roles (assigning an employee role now replaces it)
+      await User.updateOne(
+        { uid: managerUser.uid, 'cuids.cuid': testClient.cuid },
+        { $set: { 'cuids.$.roles': [ROLES.MANAGER, ROLES.STAFF] } }
+      );
 
       // Then remove it
       const response = await request(app)

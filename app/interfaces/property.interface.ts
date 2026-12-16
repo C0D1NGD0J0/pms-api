@@ -129,12 +129,12 @@ export interface PropertyTypeRule {
 export interface CsvJobData {
   // User-confirmed header → field key mapping from the frontend's mapping step.
   columnMapping?: Record<string, string>;
-  /** The uploaded CSV's bytes; the worker writes them to a temp csvFilePath. */
-  csvContentBase64?: string;
   clientInfo: IClientInfo;
   /** Importer may approve properties (admin/manager), so imported properties start approved */
   autoApprove?: boolean;
   csvFilePath: string;
+  /** Where the API put the uploaded CSV in S3; the worker downloads it to a temp csvFilePath. */
+  csvS3Key?: string;
   jobId?: string;
   userId: string;
 }

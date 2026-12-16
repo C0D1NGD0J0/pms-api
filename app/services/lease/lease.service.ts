@@ -27,8 +27,11 @@ import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financi
 import { getUidsByUserId, getUserIdsByUid } from '@services/property/propertyHelpers';
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MediaUploadService, UserService, SMSService, S3Service } from '@services/index';
+import {
+  PAYSTACK_REFERENCE_PREFIX,
+  PaymentGatewayService,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   EventEmitterService,
   NotificationService,
@@ -75,6 +78,7 @@ import {
   PROPERTY_STAFF_ROLES,
   LEASE_CONSTANTS,
   calcDaysElapsed,
+  iterateInPages,
   createLogger,
   MoneyUtils,
   JOB_NAME,
@@ -112,6 +116,7 @@ import {
   validateLeaseTermination,
   handleClosedStatusUpdate,
   calculateRenewalMetadata,
+  getLeasePropertyCurrency,
   applyRentFrequencyRules,
   validateAnnualLeaseTerm,
   rejectRestrictedFields,
@@ -120,6 +125,7 @@ import {
   buildManualSignatures,
   constructActivityFeed,
   filterDocumentsByRole,
+  resolveLeaseCurrency,
   handleActiveUpdate,
   buildLeaseTimeline,
   getUserPermissions,
@@ -329,6 +335,12 @@ export class LeaseService {
       startDate: data.duration?.startDate,
       endDate: data.duration?.endDate,
     });
+    // The property's currency, or USD for an offline lease on a Nigerian property
+    leaseFees.currency = resolveLeaseCurrency(
+      (property.fees as any)?.currency ?? 'USD',
+      data.fees?.currency,
+      leaseFees.acceptedPaymentMethod
+    );
 
     if (!tenantInfo || !tenantInfo.tenantId) {
       throw new BadRequestError({
@@ -337,8 +349,7 @@ export class LeaseService {
       });
     }
 
-    // Always lock currency to the property's configured value — caller-supplied currency is ignored
-    data.fees.currency = (property.fees as any)?.currency ?? 'USD';
+    data.fees.currency = leaseFees.currency;
 
     // Prevent conflict of interest: user cannot create lease for themselves as tenant
     const tenantIdStr =
@@ -784,9 +795,15 @@ export class LeaseService {
         { user: lease.createdBy },
         {
           select:
-            'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar.url',
+            'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber personalInfo.avatar',
         }
       );
+      // The bucket is private: send short-lived signed avatar links
+      const avatars = [
+        createdBy?.personalInfo?.avatar,
+        (lease.tenantInfo as any)?.personalInfo?.avatar,
+      ].filter((avatar): avatar is { url: string; key: string } => !!avatar?.key);
+      await this.s3Service.signFileUrls(avatars);
 
       const response: any = {
         lease: {
@@ -950,17 +967,21 @@ export class LeaseService {
         });
       }
       if (cleanUpdateData.fees) {
-        // Enforce currency from property — same rule as createLease (line ~256)
-        // Guard: only run if the lease has a property reference (may be absent in test fixtures / legacy data)
-        if ((lease.property as any)?.id) {
-          const property = await this.propertyDAO.findFirst(
-            { _id: new Types.ObjectId((lease.property as any).id), cuid, deletedAt: null },
-            { select: 'fees' }
+        // Same currency rule as createLease; skipped when the lease has no property reference
+        // (test fixtures / legacy data)
+        const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, lease);
+        if (propertyCurrency) {
+          const fees = cleanUpdateData.fees as Partial<ILeaseFees>;
+          // An active lease keeps the currency its charges are billed in
+          const requestedCurrency =
+            lease.status === LeaseStatus.ACTIVE
+              ? lease.fees?.currency
+              : (fees.currency ?? lease.fees?.currency);
+          fees.currency = resolveLeaseCurrency(
+            propertyCurrency,
+            requestedCurrency,
+            fees.acceptedPaymentMethod ?? lease.fees?.acceptedPaymentMethod
           );
-          if (property) {
-            // Always lock currency to the property's configured value — caller-supplied currency is ignored
-            cleanUpdateData.fees!.currency = (property.fees as any)?.currency ?? 'USD';
-          }
         }
       }
 
@@ -1544,7 +1565,11 @@ export class LeaseService {
         continue;
       }
 
-      if (charge.gatewayPaymentId) {
+      // Unpaid Paystack charges have nothing to void at the provider
+      if (
+        charge.gatewayPaymentId &&
+        !charge.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX)
+      ) {
         const voidResult = this.paymentGatewayService
           ? await this.paymentGatewayService.cancelCharge(
               IPaymentGatewayProvider.STRIPE,
@@ -2897,7 +2922,8 @@ export class LeaseService {
           .endOf('day')
           .toDate();
 
-        const leases = await this.leaseDAO.list(
+        const leases = iterateInPages<ILeaseDocument>(
+          this.leaseDAO,
           {
             status: LeaseStatus.ACTIVE,
             'duration.endDate': {
@@ -2906,14 +2932,10 @@ export class LeaseService {
             },
             deletedAt: null,
           },
-          {
-            populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-          }
+          { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] }
         );
 
-        this.log.info(`Found ${leases.items.length} leases expiring in ~${threshold.days} days`);
-
-        for (const lease of leases.items) {
+        for await (const lease of leases) {
           try {
             // Check if expiry notice already sent for this threshold
             const alreadySent = await this.notificationService.hasLeaseExpiryNoticeBeenSent(
@@ -2963,7 +2985,8 @@ export class LeaseService {
         .toDate();
 
       // Find ACTIVE leases where endDate is between (today - GRACE_PERIOD_DAYS) and today
-      const leases = await this.leaseDAO.list(
+      const leases = iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': {
@@ -2972,14 +2995,10 @@ export class LeaseService {
           },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
+        { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] }
       );
 
-      this.log.info(`Found ${leases.items.length} leases in grace period`);
-
-      for (const lease of leases.items) {
+      for await (const lease of leases) {
         try {
           const alreadySent = await this.notificationService.hasLeaseExpiryNoticeBeenSent(
             lease._id,
@@ -3591,47 +3610,49 @@ export class LeaseService {
         .toDate();
 
       // Find active leases past the grace period (3+ days past end date)
-      const expiredLeases = await this.leaseDAO.list(
+      const leasePopulate = { populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'] };
+      // Collected up front: processing changes lease status, which would shift later pages
+      const expiredLeases: ILeaseDocument[] = [];
+      for await (const lease of iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': { $lt: gracePeriodDate },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
-      );
+        leasePopulate
+      )) {
+        expiredLeases.push(lease);
+      }
 
       // Smart grace period: also find leases within the grace window (0-3 days past)
       // that have an upcoming lease on the same unit — these skip the grace period
-      const recentlyPastLeases = await this.leaseDAO.list(
+      const recentlyPastLeases: ILeaseDocument[] = [];
+      for await (const lease of iterateInPages<ILeaseDocument>(
+        this.leaseDAO,
         {
           status: LeaseStatus.ACTIVE,
           'duration.endDate': { $lt: today, $gte: gracePeriodDate },
           deletedAt: null,
         },
-        {
-          populate: ['tenantInfo', 'propertyInfo', 'propertyUnitInfo'],
-        }
-      );
+        leasePopulate
+      )) {
+        recentlyPastLeases.push(lease);
+      }
 
-      if (recentlyPastLeases.items.length > 0) {
-        const conflictIds = await this.findLeasesWithUpcomingConflicts(
-          recentlyPastLeases.items as ILeaseDocument[]
-        );
-        for (const lease of recentlyPastLeases.items) {
+      if (recentlyPastLeases.length > 0) {
+        const conflictIds = await this.findLeasesWithUpcomingConflicts(recentlyPastLeases);
+        for (const lease of recentlyPastLeases) {
           if (conflictIds.has(lease._id.toString())) {
             this.log.info(
               `Lease ${lease.luid} has upcoming lease on same unit — skipping grace period`
             );
-            (expiredLeases.items as any[]).push(lease);
+            expiredLeases.push(lease);
           }
         }
       }
 
-      this.log.info(
-        `Found ${expiredLeases.items.length} leases to process (including grace skips)`
-      );
+      this.log.info(`Found ${expiredLeases.length} leases to process (including grace skips)`);
 
       let completedCount = 0;
       let expiredCount = 0;
@@ -3639,7 +3660,7 @@ export class LeaseService {
 
       const systemBotId = await getSystemBotUserId();
 
-      for (const lease of expiredLeases.items) {
+      for (const lease of expiredLeases) {
         try {
           const daysPastExpiry = calcDaysElapsed(lease.duration.endDate, today);
 
@@ -3950,7 +3971,7 @@ export class LeaseService {
       }
 
       this.log.info('Expired lease marking completed', {
-        total: expiredLeases.items.length,
+        total: expiredLeases.length,
         completed: completedCount,
         expired: expiredCount,
         errors: errorCount,

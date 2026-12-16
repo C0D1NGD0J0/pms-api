@@ -1,8 +1,9 @@
 import { Types } from 'mongoose';
 import { ProfileDAO } from '@dao/profileDAO';
-import { Profile, User } from '@models/index';
 import { clearTestDatabase } from '@tests/helpers';
 import { DataRetentionPolicy } from '@interfaces/profile.interface';
+import { PaymentProcessorAccountType } from '@interfaces/paymentProcessor.interface';
+import { PaymentProcessor, Subscription, Profile, Client, User } from '@models/index';
 
 describe('ProfileDAO Integration Tests', () => {
   let profileDAO: ProfileDAO;
@@ -489,6 +490,54 @@ describe('ProfileDAO Integration Tests', () => {
     });
   });
 
+  describe('tenantInfo.paystackCards (saved Paystack cards)', () => {
+    const savedCard = {
+      authorizationCode: 'AUTH_8dfhjjdt',
+      email: 'tenant@example.com',
+      brand: 'visa',
+      last4: '4081',
+      savedAt: new Date(),
+    };
+
+    it('saves a card but keeps it out of normal reads, since the code can charge the card', async () => {
+      // The same two writes the settlement uses: tenantInfo starts as null
+      await profileDAO.update(
+        { _id: testProfileId, tenantInfo: null },
+        { $set: { tenantInfo: {} } }
+      );
+      await profileDAO.update(
+        { _id: testProfileId },
+        { $set: { 'tenantInfo.paystackCards.ACCT_landlord1': savedCard } }
+      );
+
+      const normalRead = await profileDAO.findFirst({ _id: testProfileId });
+      expect(JSON.stringify(normalRead)).not.toContain('AUTH_8dfhjjdt');
+
+      const explicitRead: any = await Profile.findById(testProfileId)
+        .select('+tenantInfo.paystackCards')
+        .lean();
+      expect(explicitRead.tenantInfo.paystackCards.ACCT_landlord1).toMatchObject({
+        authorizationCode: 'AUTH_8dfhjjdt',
+        last4: '4081',
+      });
+    });
+
+    it('never includes saved cards in the current-user payload', async () => {
+      await profileDAO.update(
+        { _id: testProfileId, tenantInfo: null },
+        { $set: { tenantInfo: {} } }
+      );
+      await profileDAO.update(
+        { _id: testProfileId },
+        { $set: { 'tenantInfo.paystackCards.ACCT_landlord1': savedCard } }
+      );
+
+      const currentUser = await profileDAO.generateCurrentUserInfo(testUserId.toString());
+
+      expect(JSON.stringify(currentUser)).not.toContain('AUTH_8dfhjjdt');
+    });
+  });
+
   describe('generateCurrentUserInfo', () => {
     beforeEach(async () => {
       // Update user with proper client connections for testing
@@ -746,6 +795,134 @@ describe('ProfileDAO Integration Tests', () => {
         expect((result?.client as any)?.isPrimaryVendor).toBe(true);
         // subscription must still be absent for vendor
         expect((result as any)?.subscription).toBeUndefined();
+      });
+    });
+
+    describe('subscription on a linked account', () => {
+      it("shows the first account's plan on the linked account", async () => {
+        const sharedId = (
+          await Subscription.collection.insertOne({
+            cuid: 'FIRST_CUID',
+            client: new Types.ObjectId(),
+            planName: 'growth',
+            status: 'active',
+          })
+        ).insertedId;
+        await Client.collection.insertOne({
+          cuid: 'LINKED_CUID',
+          displayName: 'Lagos Homes',
+          accountAdmin: testUserId,
+          subscription: sharedId,
+        });
+        await User.updateOne(
+          { _id: testUserId },
+          {
+            activecuid: 'LINKED_CUID',
+            cuids: [
+              {
+                cuid: 'LINKED_CUID',
+                clientDisplayName: 'Lagos Homes',
+                roles: ['super-admin'],
+                primaryRole: 'super-admin',
+                isConnected: true,
+              },
+            ],
+          }
+        );
+
+        const result = await profileDAO.generateCurrentUserInfo(
+          testUserId.toString(),
+          'LINKED_CUID'
+        );
+
+        expect(result?.subscription?.plan?.name).toBe('growth');
+        expect((result?.client as any)?.subscription).toBeUndefined();
+      });
+    });
+
+    describe('paymentProcessor (payout account)', () => {
+      const makeSuperAdmin = () =>
+        User.updateOne(
+          { _id: testUserId },
+          {
+            cuids: [
+              {
+                cuid: 'TEST_CUID',
+                clientDisplayName: 'Test Client',
+                roles: ['super-admin'],
+                primaryRole: 'super-admin',
+                isConnected: true,
+              },
+            ],
+          }
+        );
+
+      it("shows the landlord's Paystack account status without bank details, ignoring a vendor's account", async () => {
+        await makeSuperAdmin();
+        // Inserted first so an unfiltered lookup would pick it up
+        await PaymentProcessor.create({
+          cuid: 'TEST_CUID',
+          client: new Types.ObjectId(),
+          ownerType: 'vendor',
+          vuid: 'VENDOR1',
+          accountId: 'acct_vendor_stripe',
+          chargesEnabled: false,
+          payoutsEnabled: false,
+        });
+        await PaymentProcessor.create({
+          cuid: 'TEST_CUID',
+          client: new Types.ObjectId(),
+          provider: 'paystack',
+          accountType: PaymentProcessorAccountType.SUBACCOUNT,
+          accountId: 'ACCT_landlord1',
+          chargesEnabled: true,
+          payoutsEnabled: true,
+          detailsSubmitted: true,
+          bankDetails: {
+            bankCode: '058',
+            bankName: 'Guaranty Trust Bank',
+            accountName: 'ADEBAYO TOLU',
+            accountNumberLast4: '6789',
+          },
+        });
+
+        const result = await profileDAO.generateCurrentUserInfo(testUserId.toString());
+
+        expect(result?.paymentProcessor).toEqual(
+          expect.objectContaining({
+            provider: 'paystack',
+            chargesEnabled: true,
+            needsOnboarding: false,
+          })
+        );
+        // Account and bank details are only served by GET /payout-account, never on the current user
+        const payload = JSON.stringify(result?.paymentProcessor);
+        expect(payload).not.toContain('ACCT_landlord1');
+        expect(payload).not.toContain('ADEBAYO');
+        expect(payload).not.toContain('6789');
+        expect((result?.paymentProcessor as any)?.bankSummary).toBeUndefined();
+      });
+
+      it('reports an existing account with no provider as stripe', async () => {
+        await makeSuperAdmin();
+        await PaymentProcessor.collection.insertOne({
+          cuid: 'TEST_CUID',
+          client: new Types.ObjectId(),
+          ppuid: 'PP_OLD',
+          accountId: 'acct_old_stripe',
+          accountType: 'express',
+          chargesEnabled: true,
+          payoutsEnabled: true,
+          detailsSubmitted: true,
+        });
+
+        const result = await profileDAO.generateCurrentUserInfo(testUserId.toString());
+
+        expect(result?.paymentProcessor).toEqual(
+          expect.objectContaining({ provider: 'stripe', isSetup: true })
+        );
+        expect(result?.paymentProcessor).not.toHaveProperty('accountId');
+        expect(result?.paymentProcessor).not.toHaveProperty('accountType');
       });
     });
 

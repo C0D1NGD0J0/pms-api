@@ -10,6 +10,7 @@ import { TwilioService } from '@services/external';
 import { NotFoundError } from '@shared/customErrors';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { calcPercentage, createLogger } from '@utils/index';
+import { PAYSTACK_COUNTRY_CODES } from '@utils/marketRules';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { SubscriptionPlanConfig } from '@services/subscription';
@@ -200,7 +201,10 @@ export class SMSService implements ICronProvider {
     // pumping to premium-rate numbers), and each user gets a few per day however often they
     // change their profile phone
     const phoneCountry = parsePhoneNumberFromString(phone)?.country;
-    if (!phoneCountry || !STRIPE_SUPPORTED_COUNTRY_CODES.includes(phoneCountry)) {
+    const smsCountries = this.featureFlagService.isEnabled(FeatureFlag.PAYSTACK)
+      ? [...STRIPE_SUPPORTED_COUNTRY_CODES, ...PAYSTACK_COUNTRY_CODES]
+      : STRIPE_SUPPORTED_COUNTRY_CODES;
+    if (!phoneCountry || !smsCountries.includes(phoneCountry)) {
       return {
         success: false,
         error: 'unsupported_country',

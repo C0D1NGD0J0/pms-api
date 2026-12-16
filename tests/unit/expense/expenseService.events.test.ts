@@ -58,6 +58,7 @@ const makeService = (overrides: Record<string, any> = {}) => {
       propertyUnitDAO: { findFirst: jest.fn() } as any,
       paymentDAO: {} as any,
       emitterService,
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     }),
     expenseDAO,
     emitterService,
@@ -140,5 +141,41 @@ describe('ExpenseService — event emission', () => {
 
     await expect(service.updateExpense(EXPUID, CUID, { description: 'x' })).rejects.toThrow();
     expect(emitterService.emit).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExpenseService — expense currency', () => {
+  const baseExpense = {
+    pid: 'PROPERTYPID1',
+    amount: 25000,
+    category: 'repairs_maintenance' as any,
+    date: new Date(),
+    description: 'Faucet replaced',
+    paymentMethod: 'card' as any,
+  };
+  const serviceWithPropertyCurrency = (currency: string) => {
+    const expenseDAO = makeMockDAO();
+    expenseDAO.insert.mockReturnValue(Promise.resolve(makeExpenseDoc()));
+    const { service } = makeService({ expenseDAO });
+    (service as any).propertyDAO.findFirst.mockReturnValue(
+      Promise.resolve({ _id: new Types.ObjectId(), cuid: CUID, fees: { currency } })
+    );
+    return { service, expenseDAO };
+  };
+
+  it("uses the property's currency when the form sends none", async () => {
+    const { service, expenseDAO } = serviceWithPropertyCurrency('CAD');
+
+    await service.createExpense(CUID, USER_ID, baseExpense as any);
+
+    expect(expenseDAO.insert).toHaveBeenCalledWith(expect.objectContaining({ currency: 'CAD' }));
+  });
+
+  it('keeps a currency that was sent', async () => {
+    const { service, expenseDAO } = serviceWithPropertyCurrency('CAD');
+
+    await service.createExpense(CUID, USER_ID, { ...baseExpense, currency: 'USD' } as any);
+
+    expect(expenseDAO.insert).toHaveBeenCalledWith(expect.objectContaining({ currency: 'USD' }));
   });
 });

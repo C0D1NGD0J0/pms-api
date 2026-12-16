@@ -58,6 +58,37 @@ describe('ClientDAO Integration Tests', () => {
     });
   });
 
+  describe('hasLinkedAccount', () => {
+    const ownerId = new Types.ObjectId();
+    const insertAccount = (cuid: string, subscription?: Types.ObjectId) =>
+      Client.collection.insertOne({
+        cuid,
+        displayName: cuid,
+        accountAdmin: ownerId,
+        ...(subscription && { subscription }),
+      });
+
+    it('is true for the first account once the owner has a linked account', async () => {
+      await insertAccount('FIRST_ACCT');
+      await insertAccount('LINKED_ACCT', new Types.ObjectId());
+      const first = await Client.findOne({ cuid: 'FIRST_ACCT' }).lean();
+
+      expect(await clientDAO.hasLinkedAccount(first as any)).toBe(true);
+    });
+
+    it('is false for the linked account itself and for owners without one', async () => {
+      await insertAccount('SOLO_ACCT');
+      await insertAccount('LINKED_ACCT', new Types.ObjectId());
+
+      const linked = await Client.findOne({ cuid: 'LINKED_ACCT' }).lean();
+      expect(await clientDAO.hasLinkedAccount(linked as any)).toBe(false);
+
+      await Client.deleteOne({ cuid: 'LINKED_ACCT' });
+      const solo = await Client.findOne({ cuid: 'SOLO_ACCT' }).lean();
+      expect(await clientDAO.hasLinkedAccount(solo as any)).toBe(false);
+    });
+  });
+
   describe('getClientByCuid', () => {
     it('should find client by cuid', async () => {
       await Client.create({

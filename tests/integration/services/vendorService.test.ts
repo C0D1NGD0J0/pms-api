@@ -2,6 +2,7 @@ import { ForbiddenError } from '@shared/customErrors';
 import { ROLES } from '@shared/constants/roles.constants';
 import { Profile, Client, Vendor, User } from '@models/index';
 import { mockQueueFactory } from '@tests/setup/externalMocks';
+import { createTestProfile } from '@tests/setup/testFactories';
 import { VendorService } from '@services/vendor/vendor.service';
 import { ProfileDAO, VendorDAO, ClientDAO, UserDAO } from '@dao/index';
 import { PermissionService } from '@services/permission/permission.service';
@@ -72,6 +73,11 @@ const setupServices = () => {
     } as any,
     queueFactory: mockQueueFactory as any,
     emitterService: {} as any,
+    s3Service: {
+      signFileUrls: jest.fn(async (items: any[]) =>
+        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+      ),
+    },
   } as any);
 
   return { vendorService, vendorDAO, userDAO, clientDAO, profileDAO, geoCoderService };
@@ -590,6 +596,27 @@ describe('VendorService Integration Tests - Read Operations', () => {
       expect(result.data!.vendorInfo).toBeDefined();
       expect(result.data!.vendorInfo!.companyName).toBe('Test Vendor Company');
       expect(result.data!.profile).toBeDefined();
+    });
+
+    it("returns a signed link for the vendor account holder's avatar", async () => {
+      const profile = await createTestProfile(testVendorUser._id, testClient._id);
+      await Profile.updateOne(
+        { _id: profile._id },
+        {
+          $set: {
+            'personalInfo.avatar': {
+              url: 'https://bucket.s3.amazonaws.com/profile/vendor.png',
+              filename: 'vendor.png',
+              key: 'profile/vendor.png',
+            },
+          },
+        }
+      );
+
+      const result = await vendorService.getVendorInfo(testClient.cuid, testVendor.vuid);
+
+      expect((result.data!.profile as any).avatar).toBe('https://signed/profile/vendor.png');
+      await Profile.deleteOne({ _id: profile._id });
     });
 
     it('should throw NotFoundError when vendor not found', async () => {

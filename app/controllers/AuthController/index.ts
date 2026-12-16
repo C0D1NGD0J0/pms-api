@@ -2,6 +2,7 @@ import { UserDAO } from '@dao/index';
 import { t } from '@shared/languages';
 import { Response, Request } from 'express';
 import { AuthService } from '@services/index';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { AppRequest } from '@interfaces/utils.interface';
 import { WebAuthnService } from '@services/auth/webauthn.service';
 import { httpStatusCodes, setAuthCookies, JWT_KEY_NAMES } from '@utils/index';
@@ -9,6 +10,7 @@ import { httpStatusCodes, setAuthCookies, JWT_KEY_NAMES } from '@utils/index';
 interface IConstructor {
   webAuthnService: WebAuthnService;
   authService: AuthService;
+  s3Service: S3Service;
   userDAO: UserDAO;
 }
 
@@ -16,17 +18,23 @@ export class AuthController {
   private readonly webAuthnService: WebAuthnService;
   private readonly authService: AuthService;
   private readonly userDAO: UserDAO;
+  private readonly s3Service: S3Service;
 
-  constructor({ authService, webAuthnService, userDAO }: IConstructor) {
+  constructor({ authService, webAuthnService, userDAO, s3Service }: IConstructor) {
     this.authService = authService;
     this.webAuthnService = webAuthnService;
     this.userDAO = userDAO;
+    this.s3Service = s3Service;
   }
 
   signup = async (req: Request, res: Response) => {
     const signupData = req.body;
     const { data: emailData, ...rest } = await this.authService.signup(signupData);
     res.status(httpStatusCodes.OK).json(rest);
+  };
+
+  getSignupCountries = async (_req: Request, res: Response) => {
+    res.status(httpStatusCodes.OK).json(this.authService.getSignupCountries());
   };
 
   login = async (req: Request, res: Response) => {
@@ -71,7 +79,14 @@ export class AuthController {
     }
 
     // strip entitlements from /me response — now served via GET /subscriptions/:cuid/entitlements
-    const { permissions, gdpr, ...userData } = currentuser as any;
+    const { permissions, gdpr, avatarKey, ...userData } = currentuser as any;
+    // The bucket is private: sign the avatar here, not in the cached user (links expire in 1 h)
+    if (avatarKey) {
+      const [avatar] = await this.s3Service.signFileUrls([
+        { url: userData.avatarUrl, key: avatarKey },
+      ]);
+      userData.avatarUrl = avatar.url;
+    }
     if (userData.subscription) {
       const { entitlements, paymentFlow, ...planData } = userData.subscription;
       userData.subscription = planData;
@@ -102,6 +117,33 @@ export class AuthController {
       success: true,
       msg: result.message,
       activeAccount: result.data.activeAccount,
+    });
+  };
+
+  /** Creates the owner's linked account, then switches the session to it. */
+  addLinkedAccount = async (req: AppRequest, res: Response) => {
+    const { currentuser } = req.context;
+    if (!currentuser || currentuser.client.cuid !== req.params.cuid) {
+      return res.status(httpStatusCodes.UNAUTHORIZED).json({
+        success: false,
+        message: t('common.errors.unauthorized'),
+      });
+    }
+
+    const created = await this.authService.addLinkedAccount(
+      currentuser.sub,
+      currentuser.client.cuid,
+      req.body
+    );
+    const switched = await this.authService.switchActiveAccount(currentuser.sub, created.data.cuid);
+    res = setAuthCookies(
+      { accessToken: switched.data.accessToken, refreshToken: switched.data.refreshToken },
+      res
+    );
+    res.status(httpStatusCodes.CREATED).json({
+      success: true,
+      msg: created.message,
+      activeAccount: switched.data.activeAccount,
     });
   };
 

@@ -422,18 +422,6 @@ export class PropertyCache extends BaseCache {
     }
   }
 
-  /**
-   * Non-blocking key scan using SCAN cursor iteration instead of KEYS.
-   * KEYS is O(N) and blocks the Redis event loop; SCAN iterates in batches.
-   */
-  private async scanKeys(pattern: string): Promise<string[]> {
-    const keys: string[] = [];
-    for await (const key of this.client.scanIterator({ MATCH: pattern, COUNT: 100 })) {
-      keys.push(key);
-    }
-    return keys;
-  }
-
   private generateListKeyFromPagination(pagination: IPaginationQuery): string {
     const pstring = this.hashData(pagination);
     return `q:${pstring}`;

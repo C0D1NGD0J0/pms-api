@@ -9,13 +9,18 @@ import {
   RecipientTypeEnum,
 } from '@interfaces/notification.interface';
 import {
+  VendorPayoutBankAccountChangedPayload,
   PaymentMethodSetupCompletedPayload,
   SubscriptionRenewalUpcomingPayload,
+  PayoutBankAccountChangedPayload,
   PadPreDebitNotificationPayload,
   PaymentRetriedWithCardPayload,
   PaymentRequestCreatedPayload,
+  PaymentProofRejectedPayload,
   DepositRefundFailedPayload,
+  PaymentRefundFailedPayload,
   PadMandateConfirmedPayload,
+  PaymentNeedsReviewPayload,
   PadDebitInitiatedPayload,
   PaymentCancelledPayload,
   PaymentSucceededPayload,
@@ -39,6 +44,7 @@ import {
   isAutoDebitPayment,
   notifyAnnouncement,
   formatNoticeAmount,
+  notifyIndividuals,
   formatNoticeDate,
   ITenantRecipient,
   getPayeeDetails,
@@ -635,6 +641,46 @@ export async function handlePaymentOverdue(
   }
 }
 
+/** A card payment arrived that couldn't be recorded — managers must record or refund it. */
+/** A manager rejected the tenant's proof — the tenant is told why (in-app + email). */
+export async function handlePaymentProofRejected(
+  ctx: INotificationContext,
+  payload: PaymentProofRejectedPayload
+): Promise<void> {
+  try {
+    const { cuid, pytuid, amount, tenantId, reason } = payload;
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    const fmt = formatNoticeAmount(amount, currency);
+
+    const tenant = await resolveTenantRecipient(ctx, tenantId);
+    if (!tenant) {
+      ctx.log.warn({ tenantId, pytuid }, 'Payment proof rejected: tenant not found — not notified');
+      return;
+    }
+    const paymentUrl = buildTenantPaymentsUrl(cuid, tenant, pytuid);
+
+    await notifyTenantInApp(
+      ctx,
+      cuid,
+      tenant,
+      getFormattedNotification('payment.proofRejectedTenant', { amount: fmt, reason }),
+      { pytuid, ...(paymentUrl && { hostedInvoiceUrl: paymentUrl }) }
+    );
+
+    if (!tenant.email) return;
+    // The existing payment-failed email, with the rejection as the reason and no Pay button
+    ctx.emailQueue.addToEmailQueue('paymentFailed', {
+      to: tenant.email,
+      requestId: ctx.requestId,
+      emailType: MailType.PAYMENT_FAILED,
+      subject: '',
+      data: { tenantName: tenant.firstName, amount: fmt, failureReason: reason, reference: pytuid },
+    });
+  } catch (error) {
+    ctx.log.error({ error, payload }, 'Error sending payment proof rejected notification');
+  }
+}
+
 /** A pre-authorized (ACSS) debit has been submitted to the bank and is processing. */
 export async function handlePadDebitInitiated(
   ctx: INotificationContext,
@@ -786,6 +832,101 @@ export async function handleInvoiceOverdue(
     );
   } catch (error) {
     ctx.log.error('Error sending invoice overdue notification', { error, payload });
+  }
+}
+
+export async function handlePaymentNeedsReview(
+  ctx: INotificationContext,
+  payload: PaymentNeedsReviewPayload
+): Promise<void> {
+  try {
+    const { cuid, pytuid, amount, reference } = payload;
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    await notifyAnnouncement(
+      ctx,
+      cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.paymentNeedsReview',
+      { amount: formatNoticeAmount(amount, currency), reference },
+      MGMT_ROLES,
+      { pytuid, reference },
+      NotificationPriorityEnum.HIGH,
+      FINANCE_DEPARTMENTS,
+      true
+    );
+  } catch (error) {
+    ctx.log.error({ error, payload }, 'Error sending payment needs review notification');
+  }
+}
+
+export async function handleVendorPayoutBankAccountChanged(
+  ctx: INotificationContext,
+  payload: VendorPayoutBankAccountChangedPayload
+): Promise<void> {
+  try {
+    await notifyIndividuals(
+      ctx,
+      payload.cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.vendorPayoutBankAccountChanged',
+      { bankName: payload.bankName, last4: payload.accountNumberLast4 },
+      [payload.recipientUserId],
+      { vuid: payload.vuid },
+      NotificationPriorityEnum.HIGH,
+      true // a security alert: sent even if payment notifications are muted
+    );
+  } catch (error) {
+    ctx.log.error('Error sending vendor payout bank account changed notification', {
+      error,
+      payload,
+    });
+  }
+}
+
+export async function handlePayoutBankAccountChanged(
+  ctx: INotificationContext,
+  payload: PayoutBankAccountChangedPayload
+): Promise<void> {
+  try {
+    await notifyAnnouncement(
+      ctx,
+      payload.cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.payoutBankAccountChanged',
+      { bankName: payload.bankName, last4: payload.accountNumberLast4 },
+      MGMT_ROLES,
+      { changedByUserId: payload.changedByUserId },
+      NotificationPriorityEnum.HIGH,
+      FINANCE_DEPARTMENTS,
+      true // a security alert: sent even if payment notifications are muted
+    );
+  } catch (error) {
+    ctx.log.error({ error, payload }, 'Error sending payout bank account changed notification');
+  }
+}
+
+/** A refund failed after the provider accepted it — managers must refund the tenant another way. */
+export async function handlePaymentRefundFailed(
+  ctx: INotificationContext,
+  payload: PaymentRefundFailedPayload
+): Promise<void> {
+  try {
+    const { cuid, pytuid, amount } = payload;
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    await notifyAnnouncement(
+      ctx,
+      cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.refundFailed',
+      { amount: formatNoticeAmount(amount, currency), pytuid },
+      MGMT_ROLES,
+      { pytuid },
+      NotificationPriorityEnum.HIGH,
+      FINANCE_DEPARTMENTS,
+      true
+    );
+  } catch (error) {
+    ctx.log.error({ error, payload }, 'Error sending refund failed notification');
   }
 }
 

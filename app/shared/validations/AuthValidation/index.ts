@@ -4,6 +4,7 @@ import {
   SetupPaymentIntentSchema,
   completeOnboardingSchema,
   AccountActivationSchema,
+  AddLinkedAccountSchema,
   EmailChangeTokenSchema,
   ResendActivationSchema,
   PasskeyRegVerifySchema,
@@ -23,6 +24,7 @@ export class AuthValidations {
   static consentBody = ConsentBodySchema;
   static resendActivation = ResendActivationSchema;
   static switchClientAccount = SwitchClientAccountSchema;
+  static addLinkedAccount = AddLinkedAccountSchema;
   static setupPaymentIntent = SetupPaymentIntentSchema;
   static emailValidation = ForgotPasswordSchema;
   static resetPassword = ResetPasswordSchema;

@@ -11,6 +11,7 @@ import {
   generatePendingChangesPreview,
   calculateFinancialSummary,
   assertAnnualRentAvailable,
+  getLeasePropertyCurrency,
   calculateRenewalMetadata,
   calculateNextPaymentDate,
   findActiveLeaseAgreement,
@@ -22,10 +23,12 @@ import {
   buildManualSignatures,
   filterDocumentsByRole,
   validateAllowedFields,
+  resolveLeaseCurrency,
   hasHighImpactChanges,
   sanitizeUpdateData,
   findActiveLeasePDF,
   hasLeaseBeenSigned,
+  filterLeaseByRole,
 } from '@services/lease/leaseHelpers';
 
 describe('Lease Helpers', () => {
@@ -696,5 +699,115 @@ describe('getLeaseMarketAddress', () => {
     } as any);
 
     expect(address).toBe('12 Admiralty Way, Lagos, Nigeria');
+  });
+});
+
+describe('resolveLeaseCurrency', () => {
+  const currencyError = (fn: () => void): string[] => {
+    try {
+      fn();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ValidationRequestError);
+      return Object.keys((error as ValidationRequestError).errorInfo ?? {});
+    }
+    return [];
+  };
+
+  it("uses the property's currency by default", () => {
+    expect(resolveLeaseCurrency('NGN', undefined, 'auto-debit')).toBe('NGN');
+    expect(resolveLeaseCurrency('CAD', 'CAD', 'auto-debit')).toBe('CAD');
+  });
+
+  it('lets a Nigerian property bill in USD when rent is paid outside the app', () => {
+    expect(resolveLeaseCurrency('NGN', 'USD', 'bank-transfer')).toBe('USD');
+    expect(resolveLeaseCurrency('NGN', 'usd', 'cash')).toBe('USD');
+  });
+
+  it('refuses USD with automatic debit, which is naira only', () => {
+    expect(currencyError(() => resolveLeaseCurrency('NGN', 'USD', 'auto-debit'))).toEqual([
+      'fees.currency',
+    ]);
+    expect(currencyError(() => resolveLeaseCurrency('NGN', 'USD', undefined))).toEqual([
+      'fees.currency',
+    ]);
+  });
+
+  it('ignores any other requested currency, as before', () => {
+    expect(resolveLeaseCurrency('CAD', 'USD', 'bank-transfer')).toBe('CAD');
+    expect(resolveLeaseCurrency('NGN', 'EUR', 'bank-transfer')).toBe('NGN');
+  });
+});
+
+describe('getLeasePropertyCurrency', () => {
+  const propertyId = new Types.ObjectId();
+
+  it("reads the property record's currency", async () => {
+    const propertyDAO = {
+      findFirst: jest.fn().mockResolvedValue({ fees: { currency: 'NGN' } }),
+    } as any;
+
+    const currency = await getLeasePropertyCurrency(propertyDAO, {
+      cuid: 'C1',
+      property: { id: propertyId },
+    } as any);
+
+    expect(currency).toBe('NGN');
+    expect(propertyDAO.findFirst).toHaveBeenCalledWith(
+      { _id: propertyId, cuid: 'C1', deletedAt: null },
+      { select: 'fees' }
+    );
+  });
+
+  it('returns nothing when the lease has no property reference', async () => {
+    const propertyDAO = { findFirst: jest.fn() } as any;
+
+    expect(await getLeasePropertyCurrency(propertyDAO, { cuid: 'C1' } as any)).toBeUndefined();
+    expect(propertyDAO.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('filterLeaseByRole — requests and signatures', () => {
+  const signedAt = new Date('2026-11-02T12:00:00Z');
+  const lease = {
+    _id: new Types.ObjectId(),
+    luid: 'LEASE0000001',
+    status: LeaseStatus.ACTIVE,
+    signatures: [{ role: 'tenant', signatureMethod: 'electronic', signedAt }],
+    renewalRequest: { status: 'pending', requestedTermMonths: 12, submittedAt: signedAt },
+    vacateRequest: { status: 'pending', reason: 'Relocating', submittedAt: signedAt },
+    internalNotes: 'Staff only',
+  } as any;
+  const filter = (role: IUserRole) => filterLeaseByRole(lease, 'user-id', role) as any;
+
+  it.each([IUserRole.TENANT, IUserRole.STAFF, IUserRole.MANAGER, IUserRole.SUPER_ADMIN])(
+    'gives %s the pending renewal and vacate requests',
+    (role) => {
+      expect(filter(role).renewalRequest).toEqual(lease.renewalRequest);
+      expect(filter(role).vacateRequest).toEqual(lease.vacateRequest);
+    }
+  );
+
+  it.each([IUserRole.SUPER_ADMIN, IUserRole.ADMIN, IUserRole.MANAGER, IUserRole.STAFF])(
+    'gives %s the signatures and internal notes',
+    (role) => {
+      expect(filter(role).signatures).toEqual(lease.signatures);
+      expect(filter(role).internalNotes).toBe('Staff only');
+    }
+  );
+
+  it('leaves out requests that were never made (empty subdocuments)', () => {
+    const noRequests = {
+      ...lease,
+      vacateRequest: { decision: {} },
+      renewalRequest: { decision: {} },
+    };
+    const filtered = filterLeaseByRole(noRequests, 'user-id', IUserRole.TENANT) as any;
+    expect(filtered.vacateRequest).toBeUndefined();
+    expect(filtered.renewalRequest).toBeUndefined();
+  });
+
+  it('keeps signatures and internal notes from tenants', () => {
+    expect(filter(IUserRole.TENANT).signatures).toBeUndefined();
+    expect(filter(IUserRole.TENANT).internalNotes).toBeUndefined();
   });
 });

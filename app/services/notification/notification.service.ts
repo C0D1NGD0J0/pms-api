@@ -73,28 +73,11 @@ import {
   notifyApprovalNeeded as notifyApprovalNeededFn,
 } from './notification.property';
 import {
-  handlePaymentMethodSetupCompleted,
-  handleSubscriptionRenewalUpcoming,
-  handlePadPreDebitNotification,
-  handlePaymentRetriedWithCard,
-  handlePaymentRequestCreated,
-  handleDepositRefundFailed,
-  handlePadMandateConfirmed,
-  handlePadDebitInitiated,
-  handlePaymentSucceeded,
-  handlePaymentCancelled,
-  handlePaymentRefunded,
-  handlePaymentOverdue,
-  handleInvoiceOverdue,
-  handlePaymentFailed,
-  handlePayoutFailed,
-  handlePayoutPaid,
-} from './notification.payment.handlers';
-import {
   handleMaintenanceFundsAvailable,
   handleMaintenanceChargeSkipped,
   handleMaintenanceChargeCreated,
   handleMaintenanceChargePaid,
+  handleVendorPayoutFailed,
   handleWorkOrderSubmitted,
   handleMRUpdatedByTenant,
   handleWorkOrderApproved,
@@ -113,6 +96,29 @@ import {
   handleMRWorkDone,
   handleMRCreated,
 } from './notification.maintenance.handlers';
+import {
+  handleVendorPayoutBankAccountChanged,
+  handlePaymentMethodSetupCompleted,
+  handleSubscriptionRenewalUpcoming,
+  handlePayoutBankAccountChanged,
+  handlePadPreDebitNotification,
+  handlePaymentRetriedWithCard,
+  handlePaymentRequestCreated,
+  handlePaymentProofRejected,
+  handleDepositRefundFailed,
+  handlePaymentRefundFailed,
+  handlePadMandateConfirmed,
+  handlePaymentNeedsReview,
+  handlePadDebitInitiated,
+  handlePaymentSucceeded,
+  handlePaymentCancelled,
+  handlePaymentRefunded,
+  handlePaymentOverdue,
+  handleInvoiceOverdue,
+  handlePaymentFailed,
+  handlePayoutFailed,
+  handlePayoutPaid,
+} from './notification.payment.handlers';
 
 interface IConstructor {
   maintenanceRequestDAO: MaintenanceRequestDAO;
@@ -1561,6 +1567,9 @@ export class NotificationService {
     this.emitterService.on(EventTypes.MAINTENANCE_FUNDS_AVAILABLE, (p) =>
       handleMaintenanceFundsAvailable(ctx, p)
     );
+    this.emitterService.on(EventTypes.MAINTENANCE_VENDOR_PAYOUT_FAILED, (p) =>
+      handleVendorPayoutFailed(ctx, p)
+    );
     this.emitterService.on(EventTypes.MAINTENANCE_AUTO_VENDOR_PAID, (p) =>
       handleAutoVendorPaid(ctx, p)
     );
@@ -1588,6 +1597,12 @@ export class NotificationService {
     this.emitterService.on(EventTypes.PAYMENT_CANCELLED, (p) => handlePaymentCancelled(ctx, p));
     this.emitterService.on(EventTypes.PAYOUT_FAILED, (p) => handlePayoutFailed(ctx, p));
     this.emitterService.on(EventTypes.PAYOUT_PAID, (p) => handlePayoutPaid(ctx, p));
+    this.emitterService.on(EventTypes.PAYOUT_BANK_ACCOUNT_CHANGED, (p) =>
+      handlePayoutBankAccountChanged(ctx, p)
+    );
+    this.emitterService.on(EventTypes.VENDOR_PAYOUT_BANK_ACCOUNT_CHANGED, (p) =>
+      handleVendorPayoutBankAccountChanged(ctx, p)
+    );
     this.emitterService.on(EventTypes.INVOICE_OVERDUE, (p) => handleInvoiceOverdue(ctx, p));
     this.emitterService.on(EventTypes.PAD_MANDATE_CONFIRMED, (p) =>
       handlePadMandateConfirmed(ctx, p)
@@ -1601,6 +1616,15 @@ export class NotificationService {
     );
     this.emitterService.on(EventTypes.DEPOSIT_REFUND_FAILED, (p) =>
       handleDepositRefundFailed(ctx, p)
+    );
+    this.emitterService.on(EventTypes.PAYMENT_REFUND_FAILED, (p) =>
+      handlePaymentRefundFailed(ctx, p)
+    );
+    this.emitterService.on(EventTypes.PAYMENT_PROOF_REJECTED, (p) =>
+      handlePaymentProofRejected(ctx, p)
+    );
+    this.emitterService.on(EventTypes.PAYMENT_NEEDS_REVIEW, (p) =>
+      handlePaymentNeedsReview(ctx, p)
     );
     this.emitterService.on(EventTypes.SUBSCRIPTION_RENEWAL_UPCOMING, (p) =>
       handleSubscriptionRenewalUpcoming(ctx, p)

@@ -4,6 +4,7 @@ import { IBaseUserProfile } from '@interfaces/user.interface';
 import { mockQueueFactory } from '@tests/setup/externalMocks';
 import { VendorService } from '@services/vendor/vendor.service';
 import { beforeAll, describe, expect, it } from '@jest/globals';
+import { createTestTenantUser } from '@tests/setup/testFactories';
 import { PermissionService } from '@services/permission/permission.service';
 import {
   MaintenanceRequest,
@@ -66,6 +67,11 @@ const setupServices = () => {
   } as any);
 
   const userService = new UserService({
+    s3Service: {
+      signFileUrls: jest.fn(async (items: any[]) =>
+        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+      ),
+    } as any,
     propertyUnitDAO,
     inspectionDAO,
     clientDAO,
@@ -75,8 +81,8 @@ const setupServices = () => {
     userCache,
     permissionService,
     vendorService,
-    leaseDAO: {} as any,
-    paymentDAO: {} as any,
+    leaseDAO: { list: jest.fn().mockResolvedValue({ items: [] }) } as any,
+    paymentDAO: { list: jest.fn().mockResolvedValue({ items: [] }) } as any,
     subscriptionDAO: { findFirst: jest.fn().mockResolvedValue(null) } as any,
     paymentProcessorDAO: {} as any,
     maintenanceRequestDAO,
@@ -84,17 +90,19 @@ const setupServices = () => {
     queueFactory: { getQueue: jest.fn().mockReturnValue({ addToEmailQueue: jest.fn() }) } as any,
   });
 
-  return { userService, userDAO, clientDAO, profileDAO, propertyDAO, vendorDAO };
+  return { userService, userDAO, clientDAO, profileDAO, propertyDAO, vendorDAO, userCache };
 };
 
 describe('UserService Integration Tests - Read Operations', () => {
   let userService: UserService;
+  let userCache: ReturnType<typeof setupServices>['userCache'];
   let seededData: SeededTestData;
 
   beforeAll(async () => {
     setupAllExternalMocks();
     const services = setupServices();
     userService = services.userService;
+    userCache = services.userCache;
     seededData = await seedTestData();
   });
   describe('getUsersByRole', () => {
@@ -190,6 +198,35 @@ describe('UserService Integration Tests - Read Operations', () => {
     });
   });
 
+  describe('getTenantsByClient', () => {
+    it('returns signed avatar links for tenants in the list', async () => {
+      const tenant = await createTestTenantUser(
+        seededData.clients.client1.cuid,
+        seededData.clients.client1._id
+      );
+      await Profile.updateOne(
+        { user: tenant._id },
+        {
+          $set: {
+            'personalInfo.avatar': {
+              url: 'https://bucket.s3.amazonaws.com/profile/tenant.png',
+              filename: 'tenant.png',
+              key: 'profile/tenant.png',
+            },
+          },
+        }
+      );
+
+      const result = await userService.getTenantsByClient(seededData.clients.client1.cuid, {}, {
+        limit: 50,
+        skip: 0,
+      } as any);
+
+      const listed = result.data.items.find((item: any) => item.uid === tenant.uid);
+      expect(listed.avatar.url).toBe('https://signed/profile/tenant.png');
+    });
+  });
+
   describe('getClientUserInfo', () => {
     it('should return user details for valid user', async () => {
       const mockCurrentUser = {
@@ -225,6 +262,47 @@ describe('UserService Integration Tests - Read Operations', () => {
       expect((result.data.profile as unknown as IBaseUserProfile).uid).toBe(
         seededData.users.staff1.uid
       );
+    });
+
+    it('signs the avatar in the response but caches the stored url', async () => {
+      const storedUrl = 'https://bucket.s3.amazonaws.com/profile/staff.png';
+      await Profile.updateOne(
+        { user: seededData.users.staff1._id },
+        {
+          $set: {
+            'personalInfo.avatar': {
+              url: storedUrl,
+              filename: 'staff.png',
+              key: 'profile/staff.png',
+            },
+          },
+        }
+      );
+      const mockCurrentUser = {
+        uid: seededData.users.admin1.uid,
+        sub: seededData.users.admin1._id.toString(),
+        client: { cuid: seededData.clients.client1.cuid, role: 'admin' as any },
+        clients: [
+          { cuid: seededData.clients.client1.cuid, roles: [ROLES.ADMIN], isConnected: true },
+        ],
+      } as any;
+
+      // Redis stores a serialized copy at write time; snapshot it the same way
+      let cached: any;
+      userCache.cacheUserDetail.mockImplementationOnce(
+        async (_cuid: string, _uid: string, data: any) => {
+          cached = JSON.parse(JSON.stringify(data));
+        }
+      );
+
+      const result = await userService.getClientUserInfo(
+        seededData.clients.client1.cuid,
+        seededData.users.staff1.uid,
+        mockCurrentUser
+      );
+
+      expect((result.data.profile as any).avatar.url).toBe('https://signed/profile/staff.png');
+      expect(cached.profile.avatar.url).toBe(storedUrl);
     });
 
     it('should fail when user does not exist', async () => {

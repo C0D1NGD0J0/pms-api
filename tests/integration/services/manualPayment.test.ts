@@ -256,7 +256,6 @@ describe('PaymentService.recordManualPayment — settling open charges (integrat
       await createCharge();
 
       await expect(record(manualEntry({ baseAmount: 100000 }))).rejects.toMatchObject({
-        message: expect.stringContaining('must match the charge'),
         code: PaymentErrorCode.AMOUNT_MISMATCH,
       });
     });

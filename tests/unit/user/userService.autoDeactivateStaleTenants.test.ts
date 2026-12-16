@@ -20,7 +20,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
       getUserById: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
-      listUsers: jest.fn().mockResolvedValue({ items: [] }),
+      list: jest.fn().mockResolvedValue({ items: [] }),
     } as any;
 
     mockEmitterService = {
@@ -30,6 +30,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
     } as any;
 
     userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       userDAO: mockUserDAO,
       leaseDAO: {} as any,
       clientDAO: {} as any,
@@ -73,7 +74,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
     const userId = new Types.ObjectId();
     const cuid = 'CLIENT-A';
 
-    mockUserDAO.listUsers.mockResolvedValue({
+    mockUserDAO.list.mockResolvedValue({
       items: [
         {
           _id: userId,
@@ -108,7 +109,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
   it('should not deactivate users less than 30 days past lease expiry', async () => {
     const userId = new Types.ObjectId();
 
-    mockUserDAO.listUsers.mockResolvedValue({
+    mockUserDAO.list.mockResolvedValue({
       items: [
         {
           _id: userId,
@@ -138,7 +139,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
     const staleCuid = 'CLIENT-STALE';
     const freshCuid = 'CLIENT-FRESH';
 
-    mockUserDAO.listUsers.mockResolvedValue({
+    mockUserDAO.list.mockResolvedValue({
       items: [
         {
           _id: userId,
@@ -178,7 +179,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
   });
 
   it('should do nothing when no stale tenants are found', async () => {
-    mockUserDAO.listUsers.mockResolvedValue({ items: [] } as any);
+    mockUserDAO.list.mockResolvedValue({ items: [] } as any);
 
     const handler = getCronHandler();
     await handler();
@@ -191,7 +192,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
     const userId1 = new Types.ObjectId();
     const userId2 = new Types.ObjectId();
 
-    mockUserDAO.listUsers.mockResolvedValue({
+    mockUserDAO.list.mockResolvedValue({
       items: [
         {
           _id: userId1,
@@ -243,7 +244,7 @@ describe('UserService.autoDeactivateStaleTenants', () => {
   it('should skip cache invalidation when user has no uid', async () => {
     const userId = new Types.ObjectId();
 
-    mockUserDAO.listUsers.mockResolvedValue({
+    mockUserDAO.list.mockResolvedValue({
       items: [
         {
           _id: userId,

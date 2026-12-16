@@ -47,8 +47,6 @@ export class InvitationQueue extends BaseQueue {
         attempts: 1, // no retries for CSV validation
         timeout: 60000,
         backoff: { type: 'fixed', delay: 10000 },
-        removeOnComplete: 100,
-        removeOnFail: 500,
         delay: 5000,
       }
     );
@@ -64,8 +62,6 @@ export class InvitationQueue extends BaseQueue {
         // cancel the running handler — so run once, with room for large files.
         attempts: 1,
         timeout: 15 * 60 * 1000,
-        removeOnComplete: 100,
-        removeOnFail: 500,
         delay: 5000,
       }
     );

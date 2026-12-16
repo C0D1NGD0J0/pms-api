@@ -2,7 +2,10 @@ import Logger from 'bunyan';
 import { Response, Request } from 'express';
 import { createLogger } from '@utils/index';
 import { envVariables } from '@shared/config';
+import { QueueFactory } from '@services/queue';
+import { QUEUE_NAMES } from '@utils/constants';
 import { IdempotencyCache } from '@caching/index';
+import { PaymentQueue } from '@queues/payment.queue';
 import { LeaseService } from '@services/lease/lease.service';
 import { SMSService } from '@services/smsService/sms.service';
 import { ClientService } from '@services/client/client.service';
@@ -12,12 +15,16 @@ import { StripeService } from '@services/external/stripe/stripe.service';
 import { BoldSignService } from '@services/external/esignature/boldSign.service';
 import { SubscriptionService } from '@services/subscription/subscription.service';
 import { PaymentWebhookService } from '@services/payments/paymentWebhook.service';
+import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { IInvoiceWebhookPayload, InvoiceSource } from '@interfaces/maintenanceRequest.interface';
 import { MaintenanceInvoiceService } from '@services/maintenanceRequest/maintenanceInvoice.service';
 
 interface IConstructor {
   maintenanceInvoiceService: MaintenanceInvoiceService;
+  paystackPaymentService: PaystackPaymentService;
   paymentWebhookService: PaymentWebhookService;
+  paymentGatewayService: PaymentGatewayService;
   subscriptionService: SubscriptionService;
   idempotencyCache: IdempotencyCache;
   boldSignService: BoldSignService;
@@ -25,6 +32,7 @@ interface IConstructor {
   twilioService: TwilioService;
   stripeService: StripeService;
   clientService: ClientService;
+  queueFactory: QueueFactory;
   leaseService: LeaseService;
   smsService: SMSService;
 }
@@ -36,6 +44,9 @@ export class WebhookController {
   private subscriptionService: SubscriptionService;
   private paymentService: PaymentService;
   private paymentWebhookService: PaymentWebhookService;
+  private paystackPaymentService: PaystackPaymentService;
+  private queueFactory: QueueFactory;
+  private paymentGatewayService: PaymentGatewayService;
   private clientService: ClientService;
   private idempotencyCache: IdempotencyCache;
   private maintenanceInvoiceService: MaintenanceInvoiceService;
@@ -50,6 +61,9 @@ export class WebhookController {
     stripeService,
     paymentService,
     paymentWebhookService,
+    paystackPaymentService,
+    queueFactory,
+    paymentGatewayService,
     twilioService,
     clientService,
     idempotencyCache,
@@ -62,6 +76,9 @@ export class WebhookController {
     this.subscriptionService = subscriptionService;
     this.paymentService = paymentService;
     this.paymentWebhookService = paymentWebhookService;
+    this.paystackPaymentService = paystackPaymentService;
+    this.queueFactory = queueFactory;
+    this.paymentGatewayService = paymentGatewayService;
     this.twilioService = twilioService;
     this.clientService = clientService;
     this.idempotencyCache = idempotencyCache;
@@ -127,6 +144,57 @@ export class WebhookController {
         success: false,
         message: 'Internal server error',
       });
+    }
+  };
+
+  handlePaystackWebhook = async (req: Request, res: Response): Promise<Response> => {
+    const signature = req.headers['x-paystack-signature'];
+    const rawBody = (req as any).rawBody;
+    if (!rawBody) {
+      return res.status(400).json({ success: false, message: 'Invalid webhook request' });
+    }
+
+    let event;
+    try {
+      event = this.paymentGatewayService.verifyPaystackWebhook(
+        rawBody,
+        typeof signature === 'string' ? signature : undefined
+      );
+    } catch (verificationError: any) {
+      this.log.warn({ error: verificationError.message }, 'Paystack webhook rejected');
+      return res
+        .status(verificationError.statusCode || 401)
+        .json({ success: false, message: verificationError.message });
+    }
+
+    // Paystack events carry no event id; the event name plus the object's id is unique per event.
+    // An event with neither is queued without a key (handlers are safe to repeat).
+    const data = event.data as Record<string, any>;
+    const objectId = data?.id ?? data?.reference;
+    const eventKey = objectId ? `paystack:${event.event}:${objectId}` : undefined;
+    if (!eventKey) {
+      this.log.warn(
+        { event: event.event },
+        'Paystack event has no id or reference — not deduplicated'
+      );
+    }
+
+    if (eventKey && !(await this.idempotencyCache.claimWebhookEvent(eventKey))) {
+      this.log.info({ eventKey }, 'Duplicate Paystack webhook — skipping');
+      return res.status(200).json({ success: true, received: true });
+    }
+
+    // Handled by the payment worker (with retries), so Paystack gets its answer right away
+    try {
+      const paymentQueue = this.queueFactory.getQueue(QUEUE_NAMES.PAYMENT_QUEUE) as PaymentQueue;
+      await paymentQueue.addPaystackWebhookJob({ event, eventKey });
+      if (eventKey) await this.idempotencyCache.markWebhookProcessed(eventKey);
+      return res.status(200).json({ success: true, received: true });
+    } catch (error: any) {
+      if (eventKey) await this.idempotencyCache.releaseWebhookClaim(eventKey);
+      this.log.error({ error, eventKey }, 'Could not queue Paystack webhook');
+      // Paystack retries non-200 responses
+      return res.status(500).json({ success: false, message: 'Webhook processing failed' });
     }
   };
 

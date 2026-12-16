@@ -94,6 +94,15 @@ export interface ISubscriptionPlansConfig {
 }
 
 export interface ISubscriptionPlanUsage {
+  verification: {
+    isVerified: boolean;
+    requiresVerification: boolean;
+    gracePeriodExpired: boolean;
+    daysRemaining: number | null;
+    /** How an unverified account gets verified; null once verified */
+    method: 'identity' | 'bank_account' | null;
+    accountCreatedAt: Date;
+  };
   manualRecords: {
     countThisPeriod: number;
     quota: number; // -1 = unlimited
@@ -117,13 +126,6 @@ export interface ISubscriptionPlanUsage {
     percentUsed: number;
     resetDate: Date | null;
     enabled: boolean; // derived from smsQuota > 0
-  };
-  verification: {
-    isVerified: boolean;
-    requiresVerification: boolean;
-    gracePeriodExpired: boolean;
-    daysRemaining: number | null;
-    accountCreatedAt: Date;
   };
   reportGenerationUsage: {
     countThisPeriod: number;

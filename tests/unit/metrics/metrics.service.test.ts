@@ -89,7 +89,7 @@ const mockInspectionDAO = {
 } as any;
 const mockClientDAO = {
   getActiveCuids: jest.fn().mockReturnValue(Promise.resolve(['cuid1', 'cuid2'])),
-  findFirst: jest.fn().mockReturnValue(Promise.resolve({ settings: { currency: 'USD' } })),
+  findFirst: jest.fn().mockReturnValue(Promise.resolve({ settings: { defaultCurrency: 'USD' } })),
 } as any;
 
 const mockMetricsDAO = {
@@ -100,6 +100,19 @@ const mockMetricsDAO = {
 
 const mockSSEService = {
   broadcastToClient: jest.fn().mockReturnValue(Promise.resolve(undefined)),
+} as any;
+
+// In-memory Redis stand-in for the dashboard stats cache
+const redisStore = new Map<string, string>();
+const mockRedisService = {
+  client: {
+    get: jest.fn(async (key: string) => redisStore.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      redisStore.set(key, value);
+      return 'OK';
+    }),
+    del: jest.fn(async (key: string) => (redisStore.delete(key) ? 1 : 0)),
+  },
 } as any;
 
 // Simple synchronous event emitter for testing
@@ -132,6 +145,7 @@ function makeService(): MetricsService {
     leaseDAO: mockLeaseDAO,
     userDAO: mockUserDAO,
     sseService: mockSSEService,
+    redisService: mockRedisService,
     expenseDAO: {
       getExpenseStats: jest
         .fn()
@@ -151,6 +165,7 @@ describe('MetricsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    redisStore.clear();
     // Reset listeners between tests
     Object.keys(listeners).forEach((k) => delete listeners[k]);
     service = makeService();
@@ -163,6 +178,35 @@ describe('MetricsService', () => {
   // ─── getDashboardStats ────────────────────────────────────────────────────
 
   describe('getDashboardStats', () => {
+    it('serves the second request from the cache without querying again', async () => {
+      await service.getDashboardStats('cuid123');
+      await service.getDashboardStats('cuid123');
+
+      expect(mockLeaseDAO.getLeaseStats).toHaveBeenCalledTimes(1);
+    });
+
+    it('recomputes after a live dashboard update clears the cache', async () => {
+      service.registerEventListeners();
+      await service.getDashboardStats('cuid123');
+
+      mockEmitterService.emit(EventTypes.PAYMENT_SUCCEEDED, { cuid: 'cuid123' });
+      await new Promise((resolve) => setImmediate(resolve));
+      await service.getDashboardStats('cuid123');
+
+      expect(mockLeaseDAO.getLeaseStats).toHaveBeenCalledTimes(2);
+    });
+
+    it('recomputes after a count-changing event with no live update (e.g. lease ended)', async () => {
+      service.registerEventListeners();
+      await service.getDashboardStats('cuid123');
+
+      mockEmitterService.emit(EventTypes.LEASE_TERMINATED, { cuid: 'cuid123' });
+      await new Promise((resolve) => setImmediate(resolve));
+      await service.getDashboardStats('cuid123');
+
+      expect(mockLeaseDAO.getLeaseStats).toHaveBeenCalledTimes(2);
+    });
+
     it('should run all 6 DAO aggregations in parallel and return IDashboardStats', async () => {
       const stats = await service.getDashboardStats('cuid123');
 
@@ -208,6 +252,49 @@ describe('MetricsService', () => {
       expect(stats.inspections.byType).toEqual(mockInspectionStats.byType);
 
       expect(stats.generatedAt).toBeInstanceOf(Date);
+    });
+
+    it("keeps a naira account's headline totals in naira, leaving USD leases out", async () => {
+      mockClientDAO.findFirst.mockReturnValueOnce(
+        Promise.resolve({ settings: { defaultCurrency: 'NGN' } })
+      );
+      mockLeaseDAO.getLeaseStats.mockReturnValueOnce(
+        Promise.resolve({
+          ...mockLeaseStats,
+          monthlyRentByCurrency: [
+            { currency: 'USD', total: 666700 },
+            { currency: 'NGN', total: 250000000 },
+          ],
+        })
+      );
+      mockPaymentDAO.getPaymentStats.mockReturnValueOnce(
+        Promise.resolve({
+          ...mockPaymentStats,
+          byCurrency: [
+            { currency: 'USD', totalRevenue: 8000000, monthRevenue: 0, pendingAmount: 8000000 },
+            { currency: 'NGN', totalRevenue: 500000000, monthRevenue: 250000000, pendingAmount: 0 },
+          ],
+        })
+      );
+
+      const stats = await service.getDashboardStats('cuid123');
+
+      expect(stats.primaryCurrency).toBe('NGN');
+      expect(stats.leases.totalMonthlyRent).toBe(250000000);
+      expect(stats.payments.totalRevenue).toBe(500000000);
+      expect(stats.payments.pendingAmount).toBe(0);
+      expect(stats.payments.byCurrency).toHaveLength(2);
+    });
+
+    it('shows zero, not another currency, when the account has no payments in its own currency', async () => {
+      mockClientDAO.findFirst.mockReturnValueOnce(
+        Promise.resolve({ settings: { defaultCurrency: 'NGN' } })
+      );
+
+      const stats = await service.getDashboardStats('cuid123');
+
+      expect(stats.payments.totalRevenue).toBe(0);
+      expect(stats.leases.totalMonthlyRent).toBe(0);
     });
   });
 
@@ -302,7 +389,8 @@ describe('MetricsService', () => {
       };
 
       mockEmitterService.emit(EventTypes.PAYMENT_SUCCEEDED, payload);
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -313,7 +401,8 @@ describe('MetricsService', () => {
 
     it('should push invalidate for PAYMENT_REFUNDED', async () => {
       mockEmitterService.emit(EventTypes.PAYMENT_REFUNDED, { cuid: 'cuid123', amount: 500 });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -329,7 +418,8 @@ describe('MetricsService', () => {
         category: 'plumbing',
         mruid: 'MR-001',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -346,7 +436,8 @@ describe('MetricsService', () => {
         cuid: 'cuid123',
         mruid: 'MR-001',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -362,7 +453,8 @@ describe('MetricsService', () => {
         previousStatus: 'available',
         newStatus: 'occupied',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -381,7 +473,8 @@ describe('MetricsService', () => {
         previousStatus: 'occupied',
         newStatus: 'available',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -402,7 +495,8 @@ describe('MetricsService', () => {
         tenantId: 'tenant1',
         iuid: 'INS-001',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -420,7 +514,8 @@ describe('MetricsService', () => {
         tenantId: 'tenant1',
         iuid: 'INS-001',
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).toHaveBeenCalledWith(
         'cuid123',
@@ -434,7 +529,8 @@ describe('MetricsService', () => {
         amount: 500,
         paidAt: new Date().toISOString(),
       });
-      await Promise.resolve();
+      // The cache is cleared before the live update is sent
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(mockSSEService.broadcastToClient).not.toHaveBeenCalled();
     });
@@ -445,7 +541,8 @@ describe('MetricsService', () => {
   describe('destroy', () => {
     it('should remove all event listeners', async () => {
       await service.destroy();
-      expect(mockEmitterService.off).toHaveBeenCalledTimes(18);
+      // 18 live-update listeners + 12 cache-clearing listeners
+      expect(mockEmitterService.off).toHaveBeenCalledTimes(30);
     });
   });
 

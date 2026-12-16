@@ -48,7 +48,16 @@
       "noPaymentMethodForManager": "Aucun mode de paiement trouvé pour ce gestionnaire immobilier.",
       "tenantOnlyFirstPayment": "Seuls les locataires peuvent effectuer un premier paiement.",
       "insufficientRole": "Votre rôle ne permet pas cette action",
-      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action"
+      "forbidden": "Vous n'avez pas l'autorisation d'effectuer cette action",
+      "linkedAccount": {
+        "ownerOnly": "Seul le propriétaire du compte peut ajouter un compte lié.",
+        "limitReached": "Vous avez déjà un compte lié. Chaque propriétaire de compte peut en avoir un.",
+        "paidPlanRequired": "Un compte lié utilise votre forfait actuel ; il faut donc un forfait payant actif.",
+        "sameMarket": "Un compte lié sert aux propriétés de l'autre région : ajoutez un compte nigérian depuis un compte hors Nigeria, ou l'inverse.",
+        "keepPaidPlan": "Ce forfait est partagé avec votre compte lié ; il ne peut pas passer au forfait gratuit.",
+        "closeLinkedFirst": "Fermez d'abord votre compte lié. Il utilise le forfait de ce compte."
+      },
+      "signupCountryRequired": "Veuillez indiquer votre pays dans votre emplacement, par exemple « Lagos, Nigeria ». Votre pays détermine la devise de votre compte et la façon dont les loyers sont encaissés."
     },
     "success": {
       "tokenRefreshed": "Jeton rafraîchi avec succès",
@@ -63,7 +72,8 @@
       "logoutSuccessful": "Déconnexion réussie.",
       "onboardingCompleted": "Intégration complétée avec succès.",
       "loginTypeResolved": "Veuillez saisir votre mot de passe.",
-      "activationLinkSent": "Le lien d’activation a été envoyé à {{email}}."
+      "activationLinkSent": "Le lien d’activation a été envoyé à {{email}}.",
+      "linkedAccountCreated": "Compte lié créé"
     }
   },
   "connection": {
@@ -101,6 +111,9 @@
       "userNotInClient": "L'utilisateur n'est pas connecté à ce client",
       "userAlreadyHasRole": "L'utilisateur a déjà le rôle {{role}}",
       "cannotRemoveLastAdmin": "Impossible de supprimer le rôle administrateur du dernier administrateur",
+      "cannotChangeOwnRole": "Vous ne pouvez pas modifier votre propre rôle",
+      "cannotChangeAccountOwnerRole": "Le rôle du propriétaire du compte ne peut pas être modifié",
+      "cannotDemoteLastAdmin": "Impossible de modifier le rôle du dernier administrateur",
       "cannotDisconnectLastAdmin": "Impossible de déconnecter le dernier administrateur",
       "roleNotFound": "L'utilisateur ne possède pas le rôle spécifié",
       "cannotDeleteAccountOwner": "Impossible de supprimer le propriétaire du compte. Veuillez transférer la propriété à un autre administrateur ou fermer votre compte.",
@@ -119,10 +132,12 @@
       "fetchFailed": "Impossible de charger les informations du compte",
       "missingParameters": "Des informations de compte obligatoires sont manquantes",
       "cannotArchiveSelf": "Vous ne pouvez pas archiver votre propre compte",
-      "userNotFoundInClient": "Utilisateur introuvable dans ce compte"
+      "userNotFoundInClient": "Utilisateur introuvable dans ce compte",
+      "verifyWithBankAccount": "Votre compte est vérifié lorsque vous ajoutez votre compte bancaire de versement. Allez dans Paramètres du compte → Paiement pour l'ajouter."
     },
     "success": {
       "roleAssigned": "Rôle {{role}} assigné avec succès",
+      "roleChanged": "Rôle modifié en {{role}}",
       "roleRemoved": "Rôle {{role}} supprimé avec succès",
       "departmentAssigned": "[FR] Department '{{department}}' assigned successfully"
     },
@@ -183,7 +198,9 @@
       "unableToValidateCsv": "Impossible de valider le fichier CSV",
       "fileTooLarge": "Le fichier est trop volumineux. La taille maximale est de 10 Mo",
       "unknownError": "Une erreur s’est produite. Veuillez réessayer",
-      "notPropertyOwner": "Vous ne pouvez archiver que les propriétés que vous avez créées"
+      "notPropertyOwner": "Vous ne pouvez archiver que les propriétés que vous avez créées",
+      "departmentNotAllowed": "Vous n'êtes pas autorisé à créer des propriétés. Seul le personnel des services Opérations ou Gestion peut créer des propriétés.",
+      "alreadyOccupied": "La propriété est déjà indiquée comme occupée"
     },
     "success": {
       "csvImportStarted": "Tâche d'importation CSV démarrée",
@@ -363,7 +380,8 @@
       "fileNotFound": "Fichier {{filename}} introuvable",
       "fileTypeNotSupported": "Type de fichier non pris en charge. Types autorisés: {{allowedTypes}}",
       "invalidFileTypeForField": "Pour le champ \"{{fieldname}}\", seuls ces types de fichiers sont autorisés: {{fileTypes}}",
-      "fileSizeExceeded": "{{filename}} dépasse la taille maximale autorisée de {{maxSize}}MB pour le champ \"{{fieldname}}\""
+      "fileSizeExceeded": "{{filename}} dépasse la taille maximale autorisée de {{maxSize}}MB pour le champ \"{{fieldname}}\"",
+      "scanUnavailable": "L'analyse des fichiers est temporairement indisponible. Veuillez réessayer dans quelques minutes."
     }
   },
   "csv": {
@@ -515,7 +533,9 @@
       "cannotRevoke": "Cette invitation ne peut pas être révoquée",
       "cannotDecline": "Cette invitation ne peut pas être refusée",
       "declineFailed": "Échec du refus de l’invitation",
-      "reactivationFailed": "Échec de la réactivation de l’invitation"
+      "reactivationFailed": "Échec de la réactivation de l’invitation",
+      "seatLimitCanPurchase": "Limite de places atteinte. Votre forfait permet {{totalAllowed}} places ({{includedSeats}} incluses + {{additionalSeats}} supplémentaires). Vous pouvez acheter jusqu'à {{purchasable}} places de plus.",
+      "seatLimitUpgrade": "Limite de places atteinte. Votre forfait permet {{totalAllowed}} places. Veuillez changer de forfait ou archiver des utilisateurs pour libérer des places."
     },
     "csv": {
       "noValidRows": "Aucune ligne valide trouvée dans le fichier CSV",
@@ -576,7 +596,8 @@
       "cannotArchiveManagerWithActiveLeases": "[FR] Cannot archive user. They manage properties with {{count}} active lease(s). Reassign properties or terminate leases first.",
       "notATenant": "[FR] This action is only available for tenant accounts.",
       "cannotDeactivateSelf": "[FR] You cannot deactivate your own account.",
-      "cannotDeactivateTenantWithActiveLeases": "[FR] Cannot deactivate a user with active leases. Please terminate leases first."
+      "cannotDeactivateTenantWithActiveLeases": "[FR] Cannot deactivate a user with active leases. Please terminate leases first.",
+      "cannotReportToSelf": "Un employé ne peut pas relever de lui-même"
     },
     "success": {
       "tenantDeactivated": "[FR] Tenant deactivated successfully."
@@ -626,10 +647,37 @@
       "paymentFailedNoFallback": "Le paiement a échoué et aucun autre mode de paiement n'est enregistré.",
       "retryFailedMissingInfo": "La nouvelle tentative de paiement a échoué. Veuillez mettre à jour les renseignements de votre compte.",
       "paymentFailedAddPaymentMethod": "Le paiement a échoué. Veuillez ajouter un mode de paiement pour effectuer le paiement.",
-      "instantPayoutUnavailable": "Le versement instantané n'est pas disponible : {{reason}}"
+      "instantPayoutUnavailable": "Le versement instantané n'est pas disponible : {{reason}}",
+      "serviceUnavailable": "Les paiements en ligne sont temporairement indisponibles. Veuillez réessayer sous peu.",
+      "requestRejected": "La demande de paiement n'a pas pu être traitée. Vérifiez les renseignements et réessayez.",
+      "onlinePaymentsUnavailable": "Les paiements en ligne ne sont pas offerts pour ce compte.",
+      "invalidWebhook": "Requête webhook invalide.",
+      "cardCheckoutCurrencyUnsupported": "Ce paiement ne peut pas être réglé par carte en ligne. Veuillez suivre les instructions de paiement de votre gestionnaire immobilier.",
+      "checkoutNotFound": "Nous n'avons pas trouvé ce paiement par carte. Si vous avez été débité, il apparaîtra ici sous peu.",
+      "refundFailed": "Le remboursement n'a pas pu être effectué. Veuillez réessayer.",
+      "refundOnlinePaymentsOnly": "Les remboursements ne sont offerts que pour les paiements effectués en ligne.",
+      "payByCardFirst": "Payez ce montant une première fois par carte pour activer les paiements automatiques.",
+      "cardDeclined": "La carte enregistrée a été refusée. Veuillez payer avec une autre carte ou communiquer avec votre banque.",
+      "annualPeriodRequired": "Ce bail est payé annuellement — choisissez l'année de bail (le mois anniversaire de la date de début) à facturer.",
+      "needsReview": "Ce paiement a été reçu, mais votre gestionnaire immobilier doit le vérifier avant qu'il soit enregistré.",
+      "cardCheckoutTypeUnsupported": "Ce montant ne peut pas être payé par carte en ligne.",
+      "proofNotAllowed": "Une preuve de paiement ne peut être envoyée que pour un montant payé en dehors de l'application.",
+      "proofAlreadySubmitted": "Une preuve de paiement pour ce montant attend déjà votre gestionnaire immobilier.",
+      "proofReceiptRequired": "Veuillez joindre votre reçu.",
+      "amountMustMatchCharge": "Le montant doit correspondre au montant total dû. Les paiements partiels ne sont pas acceptés.",
+      "noReviewNeeded": "Ce paiement n'attend pas d'examen.",
+      "onlyProofCanBeRejected": "Seule une preuve de paiement d'un locataire peut être refusée.",
+      "notFound": "Paiement introuvable",
+      "receiptNotPaid": "Un reçu est disponible uniquement une fois le paiement effectué"
     },
     "success": {
-      "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes."
+      "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes.",
+      "cardCharged": "Paiement reçu. Merci!",
+      "cardChargeProcessing": "Votre paiement est en cours de traitement. Il apparaîtra comme payé sous peu.",
+      "proofSubmitted": "Preuve de paiement envoyée. Votre gestionnaire immobilier la confirmera.",
+      "proofConfirmed": "Paiement confirmé.",
+      "proofRejected": "Preuve de paiement refusée. Le locataire a été informé de la raison.",
+      "reviewConfirmed": "Examen du paiement confirmé."
     },
     "instantPayoutReasons": {
       "country_not_supported": "les versements instantanés ne sont pas offerts dans le pays de votre compte de versement",
@@ -639,6 +687,48 @@
       "open_disputes": "ce compte a un litige de paiement en cours",
       "no_instant_balance": "aucun solde n'est admissible au versement instantané, ou aucune carte de débit n'est liée",
       "pricing_unavailable": "les versements instantanés sont temporairement indisponibles"
+    },
+    "payout": {
+      "errors": {
+        "notConfigured": "Votre compte de versement n'est pas encore configuré.",
+        "notAvailableForAccount": "Cette option n'est pas offerte pour votre compte de versement.",
+        "bankSetupNotAvailable": "L'ajout d'un compte bancaire pour les versements n'est pas offert pour ce compte.",
+        "useBankAccountSetup": "Ajoutez un compte bancaire pour recevoir les versements sur ce compte.",
+        "alreadyExists": "Un compte de versement est déjà configuré pour ce compte.",
+        "chooseBankFromList": "Veuillez choisir une banque dans la liste.",
+        "accountNotVerified": "Nous n'avons pas pu vérifier ce compte bancaire. Vérifiez la banque et le numéro de compte, puis réessayez.",
+        "setupFailed": "Nous n'avons pas pu configurer votre compte de versement. Veuillez réessayer.",
+        "linkFailed": "Nous n'avons pas pu ouvrir la page de votre compte de versement. Veuillez réessayer.",
+        "payoutsNotEnabled": "Les versements ne sont pas encore activés pour ce compte.",
+        "balanceUnavailable": "Nous n'avons pas pu charger le solde de vos versements. Veuillez réessayer.",
+        "historyUnavailable": "Nous n'avons pas pu charger l'historique de vos versements. Veuillez réessayer.",
+        "scheduleUnavailable": "Nous n'avons pas pu charger le calendrier de vos versements. Veuillez réessayer.",
+        "scheduleUpdateFailed": "Nous n'avons pas pu mettre à jour le calendrier de vos versements. Veuillez réessayer.",
+        "instantPayoutFailed": "Nous n'avons pas pu effectuer le versement instantané. Veuillez réessayer.",
+        "openDisputes": "Les versements ne peuvent pas être débloqués tant que {{count}} litige(s) de paiement sont ouverts.",
+        "vendorEmailRequired": "L'adresse courriel du fournisseur est requise pour configurer un compte de versement.",
+        "vendorAccountNotFound": "Compte de versement introuvable. Veuillez d'abord commencer la configuration des versements.",
+        "vendorAccountIncomplete": "La configuration du compte de versement n'est pas encore terminée.",
+        "vendorPayoutNotAvailable": "La configuration des versements aux fournisseurs n'est pas encore offerte pour ce compte.",
+        "vendorBankAccountMissing": "Le fournisseur n'a pas encore ajouté de compte bancaire pour les versements. Demandez-lui d'en ajouter un dans ses paramètres de versement.",
+        "fundsSettling": "Les fonds du paiement du locataire sont encore en cours de règlement. Veuillez réessayer demain.",
+        "transferNotSent": "Le virement au fournisseur n'a pas pu être envoyé. Veuillez réessayer plus tard.",
+        "vendorPaidCannotReverse": "Le fournisseur a déjà été payé par virement, ce qui ne peut pas être annulé depuis l'application. Réglez ce remboursement avec le locataire en dehors de l'application.",
+        "vendorUseBankAccount": "Ajoutez un compte bancaire pour recevoir les versements de ce client."
+      },
+      "success": {
+        "accountCreated": "Compte de versement créé avec succès.",
+        "bankAccountAdded": "Compte bancaire de versement ajouté avec succès.",
+        "bankAccountUpdated": "Compte bancaire de versement mis à jour avec succès.",
+        "onboardingLinkCreated": "Lien de configuration des versements créé.",
+        "updateLinkCreated": "Lien de mise à jour du compte de versement créé.",
+        "dashboardLinkCreated": "Lien du tableau de bord des versements créé.",
+        "scheduleUpdated": "Calendrier des versements mis à jour avec succès.",
+        "notBlocked": "Les versements ne sont pas bloqués.",
+        "unblocked": "Versements débloqués avec succès.",
+        "vendorPaid": "Fournisseur payé avec succès.",
+        "vendorTransferSent": "Virement envoyé au fournisseur. Il apparaîtra comme payé une fois confirmé par la banque."
+      }
     }
   },
   "sms": {
@@ -683,6 +773,7 @@
       "annualRequiresFixedTerm": "Les baux payés à l'année doivent être à durée déterminée",
       "annualMinimumTerm": "Les baux payés à l'année durent au moins 12 mois — la date de fin doit être au moins un an après le début",
       "annualRentNotAvailable": "Le loyer annuel n'est pas disponible pour les propriétés de ce pays",
+      "usdRequiresOfflinePayment": "Le loyer en USD n'est possible que si le loyer est payé en dehors de l'application (virement, espèces ou chèque), pas par prélèvement automatique",
       "endDateMustBeAfterStartDate": "La date de fin doit être postérieure à la date de début",
       "moveInDateMustBeOnOrAfterStartDate": "La date d’emménagement ne peut pas précéder la date de début",
       "rentMustBePositive": "Le loyer doit être supérieur à 0",
@@ -928,6 +1019,10 @@
       "autoVendorPaid": {
         "title": "Prestataire payé automatiquement",
         "message": "{{vendorName}} a reçu automatiquement {{amount}} pour la demande de maintenance {{mruid}}. La période d'examen de 5 jours s'est écoulée sans intervention manuelle."
+      },
+      "vendorPayoutFailed": {
+        "title": "Échec du versement au fournisseur",
+        "message": "Le virement de {{amount}} au fournisseur pour la demande d'entretien {{mruid}} n'a pas abouti{{reason}}. Vérifiez les coordonnées bancaires du fournisseur, puis payez-le de nouveau."
       }
     },
     "lease": {
@@ -1009,6 +1104,10 @@
         "title": "Échec du remboursement du dépôt de garantie",
         "message": "Le remboursement du dépôt de garantie de {{amount}} pour le paiement {{pytuid}} n'a pas pu être traité. Motif : {{reason}}. Veuillez vérifier la situation et rembourser le locataire autrement au besoin."
       },
+      "payoutBankAccountChanged": {
+        "title": "Compte bancaire de versement modifié",
+        "message": "Les versements des loyers iront désormais au compte {{bankName}} se terminant par {{last4}}. Si vous n'avez pas fait cette modification, communiquez immédiatement avec le soutien."
+      },
       "accountPayoutPaid": {
         "title": "Versement déposé",
         "message": "Votre versement de {{amount}} a été déposé dans votre compte bancaire"
@@ -1024,6 +1123,22 @@
       "accountInstantPayoutFailed": {
         "title": "Échec du versement instantané",
         "message": "Votre versement instantané de {{amount}} a échoué et les fonds ont été remis dans votre solde; les frais de versement instantané sont remboursés. Raison : {{reason}}"
+      },
+      "refundFailed": {
+        "title": "Échec du remboursement",
+        "message": "Un remboursement de {{amount}} pour le paiement {{pytuid}} n'a pas abouti; le locataire ne l'a donc pas reçu. Veuillez l'examiner et rembourser le locataire autrement au besoin."
+      },
+      "paymentNeedsReview": {
+        "title": "Paiement à vérifier",
+        "message": "Un paiement de {{amount}} (référence {{reference}}) doit être examiné avant d'être enregistré. Veuillez le vérifier, puis l'enregistrer, le rembourser ou le refuser."
+      },
+      "proofRejectedTenant": {
+        "title": "Preuve de paiement refusée",
+        "message": "Votre preuve de paiement de {{amount}} n'a pas été acceptée. Raison : {{reason}}. Veuillez la vérifier et l'envoyer de nouveau."
+      },
+      "vendorPayoutBankAccountChanged": {
+        "title": "Compte bancaire de versement modifié",
+        "message": "Vos versements de ce client iront désormais au compte {{bankName}} se terminant par {{last4}}. Si vous n'avez pas fait cette modification, communiquez immédiatement avec le soutien."
       }
     },
     "fragments": {
@@ -1049,11 +1164,22 @@
         "default": "le locataire est introuvable"
       },
       "unknownError": "erreur inconnue"
+    },
+    "inspection": {
+      "reportReady": {
+        "title": "Rapport d'inspection prêt",
+        "message": "Le rapport d'inspection pour {{propertyName}} est prêt à être téléchargé."
+      },
+      "reportFailed": {
+        "title": "Échec du rapport d'inspection",
+        "message": "Nous n'avons pas pu créer le rapport d'inspection pour {{propertyName}}. Veuillez réessayer."
+      }
     }
   },
   "report": {
     "errors": {
-      "tooManyEmailRecipients": "Votre forfait autorise jusqu'à {{max}} destinataires de courriel"
+      "tooManyEmailRecipients": "Votre forfait autorise jusqu'à {{max}} destinataires de courriel",
+      "queueFailed": "Impossible de mettre la génération du rapport en file d'attente. Veuillez réessayer."
     }
   },
   "notification": {

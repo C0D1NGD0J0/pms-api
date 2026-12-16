@@ -1,7 +1,11 @@
 import { IUserRole } from '@shared/constants/roles.constants';
 import { VendorServicesOffered } from '@interfaces/vendor.interface';
+import { PaymentRecordStatus } from '@interfaces/payments.interface';
 import { IPropertyFilterQuery, EmployeeDepartment } from '@interfaces/index';
-import { MaintenanceCategory } from '@interfaces/maintenanceRequest.interface';
+import {
+  MaintenanceRequestPriority,
+  MaintenanceCategory,
+} from '@interfaces/maintenanceRequest.interface';
 
 export const httpStatusCodes = {
   OK: 200,
@@ -55,6 +59,7 @@ export const JOB_NAME = {
   MEDIA_UPLOAD_JOB: 'mediaUploadJob',
   CSV_VALIDATION_JOB: 'csv_validation',
   MEDIA_REMOVAL_JOB: 'mediaRemovalJob',
+  MEDIA_SCAN_JOB: 'mediaScanJob',
   PDF_GENERATION_JOB: 'pdfGenerationJob',
   REQUEST_SIGNATURE: 'request_signature',
   STORE_SIGNED_DOCUMENT: 'store_signed_document',
@@ -72,6 +77,7 @@ export const JOB_NAME = {
   RETRY_FAILED_INVOICE_JOB: 'retryFailedInvoiceJob',
   PAYMENT_REQUEST_EMAIL_JOB: 'paymentRequestEmailJob',
   CANCEL_PAYMENT_JOB: 'cancelPaymentJob',
+  PAYSTACK_WEBHOOK_JOB: 'paystackWebhookJob',
   ACCOUNT_DISCONNECTED_JOB: 'accountDisconnectedJob',
   VENDOR_TEAM_DISCONNECT_JOB: 'vendorTeamDisconnectJob',
   GENERATE_REPORT_JOB: 'generateReportJob',
@@ -428,7 +434,24 @@ export const CATEGORY_TO_VENDOR_SERVICE: Record<MaintenanceCategory, keyof Vendo
     [MaintenanceCategory.OTHER]: 'other',
   };
 
+/**
+ * Days a vendor has, counted from assignment, to complete a job of each priority. Jobs
+ * completed within it count towards the vendor's on-time rate.
+ */
+export const MAINTENANCE_ON_TIME_TARGET_DAYS: Record<MaintenanceRequestPriority, number> = {
+  [MaintenanceRequestPriority.URGENT]: 1,
+  [MaintenanceRequestPriority.HIGH]: 3,
+  [MaintenanceRequestPriority.MEDIUM]: 7,
+  [MaintenanceRequestPriority.LOW]: 14,
+};
+
+/** How long a tenant's proof of payment pauses overdue marking and late fees while it's checked. */
+export const PROOF_REVIEW_GRACE_HOURS = 72;
+
 export const MAX_CHARGE_ATTEMPTS = 2;
+
+/** Statuses a charge can be paid or auto-charged from (card checkout, saved card, auto-charge cron). */
+export const CHARGEABLE_STATUSES = [PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE];
 
 export const WEEKDAYS = [
   'monday',
@@ -454,6 +477,32 @@ export const INSTANT_PAYOUT_MAX_CENTS: Record<string, number> = {
   usd: 999900,
   cad: 999900,
 };
+
+/** Kinds of PDF rendered by the pdf queue; PdfWorker sends each to the service that renders it. */
+export const PDF_RESOURCE = {
+  LEASE: 'lease',
+  PAYMENT_INVOICE: 'payment-invoice',
+  PAYMENT_RECEIPT: 'payment-receipt',
+  INSPECTION_REPORT: 'inspection-report',
+} as const;
+
+/**
+ * S3 key prefixes for files the app writes itself. CSV_IMPORTS is a hand-off between the API
+ * and the worker; an S3 lifecycle rule on that prefix only expires leftovers after 1 day.
+ */
+export const S3_PREFIXES = {
+  CSV_IMPORTS: 'csv-imports',
+  PAYMENT_RECEIPT: 'payment-receipt',
+  INSPECTION_REPORT: 'inspection',
+} as const;
+
+/** Actions on the SSE 'resource-event' refetch signals sent when a generated document changes. */
+export const DOCUMENT_EVENT_ACTIONS = {
+  INVOICE_ATTACHED: 'document-attached',
+  INVOICE_FAILED: 'document-failed',
+  REPORT_READY: 'report-ready',
+  REPORT_FAILED: 'report-failed',
+} as const;
 
 // Phone verification codes (paid Twilio Verify sends) per user per rolling 24 hours
 export const OTP_DAILY_LIMIT_PER_USER = 5;

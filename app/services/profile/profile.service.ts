@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { AuthCache } from '@caching/auth.cache';
 import { UserCache } from '@caching/user.cache';
+import { S3Service } from '@services/fileUpload/awsS3';
 import { IUserRoleType } from '@shared/constants/roles.constants';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { NotificationCategory } from '@interfaces/notification.interface';
@@ -47,6 +48,7 @@ interface IConstructor {
   vendorService: VendorService;
   userService: UserService;
   profileDAO: ProfileDAO;
+  s3Service: S3Service;
   vendorDAO: VendorDAO;
   authCache: AuthCache;
   userCache: UserCache;
@@ -70,8 +72,10 @@ export class ProfileService {
   private readonly authCache: AuthCache;
   private readonly userCache: UserCache;
   private readonly logger: Logger;
+  private readonly s3Service: S3Service;
 
   constructor({
+    s3Service,
     profileDAO,
     paymentProcessorDAO,
     subscriptionDAO,
@@ -86,6 +90,7 @@ export class ProfileService {
     authCache,
     userCache,
   }: IConstructor) {
+    this.s3Service = s3Service;
     this.userDAO = userDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.subscriptionDAO = subscriptionDAO;
@@ -604,6 +609,7 @@ export class ProfileService {
         roles: userDoc.data.profile.roles as IUserRoleType[],
         policies: profileDoc.policies,
       };
+      await this.signAvatar(profileData.personalInfo?.avatar);
 
       return {
         success: true,
@@ -926,6 +932,7 @@ export class ProfileService {
       // Invalidate user detail cache so the detail page returns fresh data
       // (e.g. when an admin updates a staff member's department).
       await this.userCache.invalidateUserDetail(cuid, targetUid);
+      await this.signAvatar(finalProfile?.personalInfo?.avatar);
 
       return {
         success: true,
@@ -972,7 +979,15 @@ export class ProfileService {
     await this.authCache.invalidateCurrentUser(profile!.user.toString(), cuid);
     await this.userCache.invalidateUserDetail(cuid, targetUid);
     await this.userCache.invalidateUserLists(cuid);
+    // Only sent back in the response, never saved: give it a signed link like other reads
+    await this.signAvatar(profile?.personalInfo?.avatar);
     return profile;
+  }
+
+  /** The bucket is private: swap a stored avatar url for a short-lived signed link, in place. */
+  private async signAvatar(avatar: unknown): Promise<void> {
+    const file = avatar as { url: string; key?: string } | undefined;
+    if (file?.key) await this.s3Service.signFileUrls([file as { url: string; key: string }]);
   }
 
   /**
@@ -1251,21 +1266,12 @@ export class ProfileService {
     const isAdmin = roles.some((r) => [ROLES.SUPER_ADMIN, ROLES.ADMIN].includes(r as any));
 
     if (isAdmin) {
-      const [subscription, processor, userStats, vendorCount, leaseCount, tenantWithPayment] =
-        await Promise.all([
-          this.subscriptionDAO.findFirst({ cuid }),
-          this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null }),
-          this.userDAO.getUserStats(cuid),
-          this.vendorDAO.countDocuments({ 'connectedClients.cuid': cuid, deletedAt: null }),
-          this.leaseDAO.countDocuments({ cuid, deletedAt: null }),
-          this.userDAO.countDocuments({
-            'cuids.cuid': cuid,
-            'cuids.roles': 'tenant',
-            'cuids.isConnected': true,
-            stripePaymentMethodId: { $exists: true, $ne: null },
-            deletedAt: null,
-          }),
-        ]);
+      const [subscription, processor, userStats, leaseCount] = await Promise.all([
+        this.subscriptionDAO.findFirst({ cuid }),
+        this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null }),
+        this.userDAO.getUserStats(cuid),
+        this.leaseDAO.countDocuments({ cuid, deletedAt: null }),
+      ]);
 
       accountData = {
         subscriptionActive: subscription?.status === 'active',
@@ -1273,10 +1279,7 @@ export class ProfileService {
         unitCount: subscription?.resourceTracker?.unitCount ?? 0,
         hasPaymentProcessor: !!processor?.accountId,
         payoutsEnabled: !!processor?.payoutsEnabled,
-        staffCount: Math.max(0, (userStats?.staff ?? 0) - 1), // exclude the account holder
-        vendorCount,
         tenantCount: userStats?.tenants ?? 0,
-        tenantHasPaymentMethod: tenantWithPayment > 0,
         leaseCount,
       };
     }

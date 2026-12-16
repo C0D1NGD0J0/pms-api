@@ -10,6 +10,7 @@ import {
 } from '@interfaces/notification.interface';
 import {
   MaintenanceWorkOrderSubmittedPayload,
+  MaintenanceVendorPayoutFailedPayload,
   MaintenanceAITriageCompletedPayload,
   MaintenanceWorkOrderApprovedPayload,
   MaintenanceWorkOrderRejectedPayload,
@@ -1194,6 +1195,31 @@ export async function handleMaintenanceChargePaid(
     );
   } catch (error) {
     ctx.log.error('Error sending maintenance charge paid notification', { error, payload });
+  }
+}
+
+/** A vendor bank transfer failed or was returned: managers must check the bank and retry. */
+export async function handleVendorPayoutFailed(
+  ctx: INotificationContext,
+  payload: MaintenanceVendorPayoutFailedPayload
+): Promise<void> {
+  try {
+    const { cuid, mruid, invuid } = payload;
+    const amount = FinancialCalculator.formatCurrency(payload.amountInCents || 0, 'NGN');
+    await notifyAnnouncement(
+      ctx,
+      cuid,
+      NotificationTypeEnum.PAYMENT,
+      'maintenance.vendorPayoutFailed',
+      { amount, mruid, reason: payload.reason ? ` (${payload.reason})` : '' },
+      MGMT_ROLES,
+      { mruid, invuid },
+      NotificationPriorityEnum.HIGH,
+      FINANCE_DEPARTMENTS,
+      true
+    );
+  } catch (error) {
+    ctx.log.error('Error sending vendor payout failed notification', { error, payload });
   }
 }
 

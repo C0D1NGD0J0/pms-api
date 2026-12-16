@@ -1,22 +1,26 @@
 import dayjs from 'dayjs';
 import Logger from 'bunyan';
 import { Types } from 'mongoose';
+import { t } from '@shared/languages';
 import { InvoiceDAO } from '@dao/invoiceDAO';
 import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
-import { NotFoundError } from '@shared/customErrors';
 import { PaymentQueue } from '@queues/payment.queue';
 import { FinancialCalculator } from '@utils/financial';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SMSService } from '@services/smsService/sms.service';
 import { SubscriptionPlanConfig } from '@services/subscription';
-import { MAX_CHARGE_ATTEMPTS, createLogger } from '@utils/index';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { MaintenanceFundsAvailablePayload, EventTypes } from '@interfaces/events.interface';
+import {
+  PAYSTACK_REFERENCE_PREFIX,
+  PaymentGatewayService,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   PaymentProcessorDAO,
   SubscriptionDAO,
@@ -25,6 +29,13 @@ import {
   ClientDAO,
   LeaseDAO,
 } from '@dao/index';
+import {
+  PROOF_REVIEW_GRACE_HOURS,
+  CHARGEABLE_STATUSES,
+  MAX_CHARGE_ATTEMPTS,
+  iterateInPages,
+  createLogger,
+} from '@utils/index';
 import {
   IPaymentGatewayProvider,
   PaymentRecordStatus,
@@ -38,6 +49,7 @@ import {
   LeaseStatus,
 } from '@interfaces/index';
 
+import { PaystackPaymentService } from './paystackPayment.service';
 import {
   annualYearIndexForPeriod,
   buildAnnualRentLineItems,
@@ -47,6 +59,7 @@ import {
 
 interface IConstructor {
   maintenancePaymentService: MaintenancePaymentService;
+  paystackPaymentService: PaystackPaymentService;
   subscriptionPlanConfig: SubscriptionPlanConfig;
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
@@ -75,7 +88,6 @@ interface ITenantChargeMethod {
 
 type AutoChargeOutcome = 'charged' | 'skipped' | 'deferred';
 
-const CHARGEABLE_STATUSES = [PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE];
 // Records billed through a Stripe invoice: the auto-charge pays the invoice on/after its due date
 const INVOICED_AUTO_CHARGE_TYPES = [PaymentRecordType.RENT, PaymentRecordType.SECURITY_DEPOSIT];
 const OPEN_DISPUTE_STATUSES = ['open', 'needs_response', 'under_review'];
@@ -105,6 +117,7 @@ const LOCAL_HOUR = {
 export class PaymentCronService implements ICronProvider {
   private readonly log: Logger;
   private readonly maintenancePaymentService: MaintenancePaymentService;
+  private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentGatewayService: PaymentGatewayService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
@@ -120,6 +133,7 @@ export class PaymentCronService implements ICronProvider {
 
   constructor({
     maintenancePaymentService,
+    paystackPaymentService,
     paymentGatewayService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
@@ -135,6 +149,7 @@ export class PaymentCronService implements ICronProvider {
   }: IConstructor) {
     this.log = createLogger('PaymentCronService');
     this.maintenancePaymentService = maintenancePaymentService;
+    this.paystackPaymentService = paystackPaymentService;
     this.paymentGatewayService = paymentGatewayService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
@@ -189,6 +204,7 @@ export class PaymentCronService implements ICronProvider {
         description:
           'Queue rent invoices for leases due soon that have no record for the period yet (catches any missed by weekly job)',
         timeout: 300000,
+        sentryMonitor: true,
       },
       {
         name: 'payment.reconcile-stale-processing',
@@ -197,6 +213,16 @@ export class PaymentCronService implements ICronProvider {
         enabled: true,
         service: 'PaymentCronService',
         description: 'Reconcile PROCESSING payments by checking Stripe invoice status',
+        timeout: 300000,
+      },
+      {
+        name: 'payment.reconcile-paystack-card-charges',
+        schedule: '30 3 * * *', // 3:30 AM UTC — after the Stripe reconcile
+        handler: this.reconcilePaystackCardCharges.bind(this),
+        enabled: true,
+        service: 'PaymentCronService',
+        description:
+          'Check automatic Paystack card charges still processing after a day: record paid, reopen failed (pending ones after three days)',
         timeout: 300000,
       },
       {
@@ -236,7 +262,7 @@ export class PaymentCronService implements ICronProvider {
         enabled: true,
         service: 'PaymentCronService',
         description:
-          'Sync Stripe Connect account statuses (chargesEnabled, payoutsEnabled, detailsSubmitted) for all active processors',
+          'Sync payout account statuses: Stripe Connect (charges, payouts, details) and Paystack subaccounts (active)',
         timeout: 300000,
       },
     ];
@@ -681,6 +707,19 @@ export class PaymentCronService implements ICronProvider {
    * the client's local "today". For rent past the lease's grace period, adds the late fee.
    * PM-recorded (manual) entries are never touched.
    */
+  /**
+   * A charge whose tenant sent proof of payment in the last 72 hours is waiting for the landlord:
+   * no overdue marking, late fees or overdue notices until then. After that they resume.
+   */
+  private notAwaitingProofReview(): Record<string, unknown> {
+    const reviewStartedAfter = dayjs().subtract(PROOF_REVIEW_GRACE_HOURS, 'hour').toDate();
+    return {
+      $nor: [
+        { managerReviewRequired: true, 'tenantProof.submittedAt': { $gt: reviewStartedAfter } },
+      ],
+    };
+  }
+
   private async markOverduePayments(timezone?: string): Promise<void> {
     try {
       const cuidFilter = await this.buildCuidFilter(timezone);
@@ -696,7 +735,7 @@ export class PaymentCronService implements ICronProvider {
       // Statuses only move between PENDING and OVERDUE here, so the result set stays stable.
       while (hasMore) {
         const { items: batch } = await this.paymentDAO.findOverduePayments(
-          { ...cuidFilter, isManualEntry: { $ne: true } },
+          { ...cuidFilter, isManualEntry: { $ne: true }, ...this.notAwaitingProofReview() },
           { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE },
           startOfLocalToday
         );
@@ -781,26 +820,45 @@ export class PaymentCronService implements ICronProvider {
     rentPayments: IPaymentDocument[],
     startOfLocalToday: Date
   ): Promise<number> {
+    const leaseIds = [
+      ...new Set(rentPayments.filter((p) => p.lease).map((p) => p.lease!.toString())),
+    ];
+    if (leaseIds.length === 0) return 0;
+
+    // Load every lease and existing late fee up front instead of two queries per payment.
+    // Leases stay hydrated: calculateFees() is a document method.
+    const leaseById = new Map<string, ILeaseDocument>();
+    for await (const lease of iterateInPages<ILeaseDocument>(this.leaseDAO, {
+      _id: { $in: leaseIds },
+      deletedAt: null,
+    })) {
+      leaseById.set(lease._id.toString(), lease);
+    }
+
+    const leaseIdsWithLateFee = new Set<string>();
+    for await (const lateFee of iterateInPages<IPaymentDocument>(
+      this.paymentDAO,
+      { lease: { $in: leaseIds }, paymentType: PaymentRecordType.LATE_FEE, deletedAt: null },
+      { projection: 'lease period' },
+      1000
+    )) {
+      leaseIdsWithLateFee.add(`${lateFee.lease}:${lateFee.period?.year}-${lateFee.period?.month}`);
+    }
+
     let queued = 0;
     for (const payment of rentPayments) {
       if (!payment.lease || !payment.dueDate || !payment.period) continue;
 
       try {
-        const lease = await this.leaseDAO.findFirst({ _id: payment.lease, deletedAt: null });
+        const lease = leaseById.get(payment.lease.toString());
         if (!lease) continue;
 
         const daysLate = FinancialCalculator.daysLate(payment.dueDate, startOfLocalToday);
         if (lease.calculateFees({ daysLate }).late.fee <= 0) continue;
 
         // createRentPayment allows one late fee per lease and period — don't queue a job it rejects
-        const existingLateFee = await this.paymentDAO.findFirst({
-          lease: lease._id,
-          paymentType: PaymentRecordType.LATE_FEE,
-          'period.month': payment.period.month,
-          'period.year': payment.period.year,
-          deletedAt: null,
-        });
-        if (existingLateFee) continue;
+        const periodKey = `${lease._id}:${payment.period.year}-${payment.period.month}`;
+        if (leaseIdsWithLateFee.has(periodKey)) continue;
 
         const paymentQueue = this.queueFactory.getQueue('paymentQueue') as PaymentQueue;
         await paymentQueue.addCreateRentInvoiceJob({
@@ -896,8 +954,8 @@ export class PaymentCronService implements ICronProvider {
 
   private async getProcessor(
     cuid: string,
-    cache: Map<string, { accountId?: string; chargesEnabled?: boolean } | null>
-  ): Promise<{ accountId?: string; chargesEnabled?: boolean } | null> {
+    cache: Map<string, { accountId?: string; chargesEnabled?: boolean; provider?: string } | null>
+  ): Promise<{ accountId?: string; chargesEnabled?: boolean; provider?: string } | null> {
     if (!cache.has(cuid)) {
       const processor = await this.paymentProcessorDAO.findFirst({ cuid });
       cache.set(cuid, processor ?? null);
@@ -1117,6 +1175,9 @@ export class PaymentCronService implements ICronProvider {
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
       const result = await this.processAutoChargePayments(batch, 'maintenance', async (payment) => {
+        const processor = await this.getProcessor(payment.cuid, processorCache);
+        if (processor?.provider === 'paystack') return this.chargePaystackCard(payment);
+
         const method = await this.resolveTenantChargeMethod(payment, processorCache);
         if (!method.tenantUserId) {
           this.log.warn(
@@ -1193,6 +1254,114 @@ export class PaymentCronService implements ICronProvider {
     }
 
     this.log.info(totals, '[Cron] Auto-charge due rent payments complete');
+
+    // Separate pass: a Paystack problem must never stop Stripe auto-charges (or the reverse)
+    try {
+      await this.autoChargeDuePaystackPayments(cuidFilter, startOfLocalTomorrow);
+    } catch (err) {
+      this.log.error({ err }, '[Cron] Auto-charge of Paystack card payments failed');
+    }
+  }
+
+  /**
+   * Paystack accounts have no invoice to pay: their rent and deposit charges carry no gateway id
+   * until paid, so they're picked up here and charged to the tenant's saved card. Only charges on
+   * auto-debit leases — offline (bank transfer) leases have the same shape and are never charged.
+   */
+  private async autoChargeDuePaystackPayments(
+    cuidFilter: { cuid?: { $in: string[] } },
+    startOfLocalTomorrow: Date
+  ): Promise<void> {
+    const timezoneCuids = cuidFilter.cuid?.$in;
+    const cuids: string[] = [];
+    for await (const processor of iterateInPages(
+      this.paymentProcessorDAO,
+      { provider: 'paystack', ownerType: { $ne: 'vendor' }, deletedAt: null },
+      { projection: 'cuid' },
+      1000
+    )) {
+      if (!timezoneCuids || timezoneCuids.includes(processor.cuid)) cuids.push(processor.cuid);
+    }
+    if (cuids.length === 0) return;
+
+    const autoDebitLeaseIds: unknown[] = [];
+    for await (const lease of iterateInPages(
+      this.leaseDAO,
+      {
+        cuid: { $in: cuids },
+        status: LeaseStatus.ACTIVE,
+        'fees.acceptedPaymentMethod': 'auto-debit',
+        deletedAt: null,
+      },
+      { projection: '_id' },
+      1000
+    )) {
+      autoDebitLeaseIds.push(lease._id);
+    }
+    if (autoDebitLeaseIds.length === 0) return;
+
+    const filter = {
+      paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
+      status: { $in: CHARGEABLE_STATUSES },
+      isManualEntry: false,
+      cuid: { $in: cuids },
+      lease: { $in: autoDebitLeaseIds },
+      // null also matches a missing field: Paystack charges get no gateway id until paid
+      gatewayPaymentId: null,
+      gatewayChargeId: { $exists: false },
+      dueDate: { $lt: startOfLocalTomorrow },
+      'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
+      deletedAt: null,
+    };
+
+    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    for await (const batch of this.iteratePaymentBatches(filter)) {
+      totals.total += batch.length;
+      const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
+        this.chargePaystackCard(payment)
+      );
+      totals.charged += result.charged;
+      totals.failed += result.failed;
+      totals.deferred += result.deferred;
+    }
+
+    this.log.info(totals, '[Cron] Auto-charge due Paystack card payments complete');
+  }
+
+  /**
+   * Charges a Paystack tenant's saved card. A declined card throws so the shared loop records
+   * the failure (retry count, OVERDUE, then FAILED with a notice) as it does for Stripe. An
+   * outage is deferred to the next run and never counts as a failed attempt.
+   */
+  private async chargePaystackCard(payment: IPaymentDocument): Promise<AutoChargeOutcome> {
+    const outcome = await this.paystackPaymentService.chargeSavedCard(payment);
+    if (outcome === 'declined') {
+      throw new BadRequestError({
+        message: t('payment.errors.cardDeclined'),
+        code: 'card_declined',
+      });
+    }
+    if (outcome === 'unavailable') {
+      this.log.warn(
+        { pytuid: payment.pytuid },
+        '[Cron] Deferring auto-charge: Paystack unavailable'
+      );
+      return 'deferred';
+    }
+    if (outcome === 'no_saved_card') {
+      this.log.info(
+        { pytuid: payment.pytuid },
+        '[Cron] Skipping auto-charge: tenant has no saved card yet'
+      );
+      return 'skipped';
+    }
+    if (outcome === 'needs_review') {
+      this.log.warn(
+        { pytuid: payment.pytuid },
+        '[Cron] Card charged but the payment needs review — managers alerted'
+      );
+    }
+    return 'charged';
   }
 
   /**
@@ -1504,7 +1673,7 @@ export class PaymentCronService implements ICronProvider {
    * the transfer until those funds settle — the PM's Connect balance is irrelevant here.
    */
   private async checkFundsAvailability(): Promise<void> {
-    const invoices = await this.invoiceDAO.findPendingFundsCheck(500);
+    const invoices = await this.invoiceDAO.findPendingFundsCheck();
 
     if (invoices.length === 0) {
       this.log.info('[Cron] No invoices pending funds availability check');
@@ -1564,7 +1733,15 @@ export class PaymentCronService implements ICronProvider {
    * method which handles all guards, Stripe transfer, and notifications.
    */
   private async autoPayoutVendors(): Promise<void> {
-    const invoices = await this.invoiceDAO.findReadyForAutoPayout(100);
+    // Paystack transfers whose webhook never arrived are checked first; a failure here must not
+    // stop the payouts below
+    try {
+      await this.maintenancePaymentService.reconcilePaystackVendorPayouts();
+    } catch (error) {
+      this.log.error({ error }, '[Cron] Paystack vendor transfer check failed');
+    }
+
+    const invoices = await this.invoiceDAO.findReadyForAutoPayout();
 
     if (invoices.length === 0) {
       this.log.info('[Cron] No invoices ready for auto vendor payout');
@@ -1588,8 +1765,10 @@ export class PaymentCronService implements ICronProvider {
       }
 
       try {
-        await this.maintenancePaymentService.payVendor(cuid, mruid);
+        const result = await this.maintenancePaymentService.payVendor(cuid, mruid);
         paid++;
+        // A Paystack transfer is confirmed later by webhook, which sends the vendor-paid notice
+        if (result?.data?.status !== 'paid') continue;
 
         // Notify finance staff — profile fetch is best-effort, payout already succeeded
         let vendorName = 'Unknown Vendor';
@@ -1629,6 +1808,36 @@ export class PaymentCronService implements ICronProvider {
       { paid, failed, total: invoices.length },
       '[Cron] Auto vendor payout run complete'
     );
+  }
+
+  /**
+   * Daily cron (3:30 AM UTC): checks automatic Paystack card charges still PROCESSING after a
+   * day. Paid ones are recorded and failed ones reopened; one still pending is only given up on
+   * (reopened) after STALE_CARD_CHARGE_HOURS — see PaystackPaymentService.reconcileProcessingCharge.
+   */
+  private async reconcilePaystackCardCharges(): Promise<void> {
+    const filter = {
+      status: PaymentRecordStatus.PROCESSING,
+      cardCheckoutSessionId: { $regex: `^${PAYSTACK_REFERENCE_PREFIX}` },
+      chargedAt: { $lt: dayjs().subtract(24, 'hour').toDate() },
+      gatewayChargeId: { $exists: false },
+      deletedAt: null,
+    };
+    const counts = { paid: 0, reopened: 0, waiting: 0, needs_review: 0 };
+
+    for await (const batch of this.iteratePaymentBatches(filter)) {
+      for (const payment of batch) {
+        try {
+          counts[await this.paystackPaymentService.reconcileProcessingCharge(payment)]++;
+        } catch (err) {
+          this.log.error({ err, pytuid: payment.pytuid }, '[Cron] Failed to reconcile card charge');
+        }
+      }
+    }
+
+    if (counts.paid + counts.reopened + counts.waiting + counts.needs_review > 0) {
+      this.log.info(counts, '[Cron] Paystack card charge reconciliation complete');
+    }
   }
 
   /**
@@ -1901,18 +2110,29 @@ export class PaymentCronService implements ICronProvider {
   }
 
   private async syncConnectAccountStatuses(): Promise<void> {
-    this.log.info('Starting Stripe Connect account status sync');
+    this.log.info('Starting payout account status sync');
 
-    const processors = await this.paymentProcessorDAO.list(
-      { accountId: { $exists: true, $ne: null }, deletedAt: null } as any,
-      { limit: 10000 }
-    );
+    // Vendor Paystack recipients have no status to sync; client subaccounts do
+    const processors = iterateInPages<IPaymentProcessorDocument>(this.paymentProcessorDAO, {
+      accountId: { $exists: true, $ne: null },
+      deletedAt: null,
+      $or: [{ provider: { $ne: 'paystack' } }, { ownerType: { $ne: 'vendor' } }],
+    });
 
     let synced = 0;
     let errors = 0;
+    let total = 0;
 
-    for (const proc of processors.items) {
+    for await (const proc of processors) {
+      total++;
       try {
+        // "synced" counts accounts checked, whether or not anything changed (same as Stripe below)
+        if (proc.provider === 'paystack') {
+          await this.syncPaystackSubaccountStatus(proc);
+          synced++;
+          continue;
+        }
+
         const result = await this.paymentGatewayService.getConnectAccount(
           IPaymentGatewayProvider.STRIPE,
           proc.accountId
@@ -1943,9 +2163,25 @@ export class PaymentCronService implements ICronProvider {
       }
     }
 
-    this.log.info(
-      { synced, errors, total: processors.items.length },
-      'Connect status sync complete'
+    this.log.info({ synced, errors, total }, 'Payout account status sync complete');
+  }
+
+  /**
+   * A Paystack subaccount can be deactivated after setup (by Paystack or in its dashboard). Its
+   * `active` flag drives both charges and payouts, as it does when the account is first saved.
+   */
+  private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<void> {
+    const subaccount = await this.paymentGatewayService.fetchPayoutSubaccount(proc.accountId);
+    const isActive = subaccount.active !== false;
+    if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return;
+
+    await this.paymentProcessorDAO.update(
+      { _id: proc._id },
+      { $set: { chargesEnabled: isActive, payoutsEnabled: isActive } }
+    );
+    this.log.warn(
+      { cuid: proc.cuid, accountId: proc.accountId, isActive },
+      'Paystack subaccount status changed'
     );
   }
 }

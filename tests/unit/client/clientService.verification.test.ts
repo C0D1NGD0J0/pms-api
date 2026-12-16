@@ -33,6 +33,7 @@ describe('ClientService - Account Verification', () => {
     } as any;
 
     clientService = new ClientService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO: mockClientDAO,
       propertyDAO: {} as any,
       propertyUnitDAO: {} as any,
@@ -127,6 +128,7 @@ describe('ClientService - Account Verification', () => {
 
     const buildService = () =>
       new ClientService({
+        s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
         clientDAO: mockClientDAO,
         propertyDAO: {} as any,
         propertyUnitDAO: {} as any,
@@ -236,6 +238,26 @@ describe('ClientService - Account Verification', () => {
 
       expect(mockClientDAO.updateById).not.toHaveBeenCalled();
       expect(mockSSEService.sendToUser).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('initiateIdentityVerification', () => {
+    it('points a Paystack account to its payout bank account instead of an ID check', async () => {
+      const createIdentityVerificationSession = jest.fn();
+      (clientService as any).paymentGatewayService = {
+        getProviderForClient: jest.fn().mockResolvedValue('paystack'),
+        createIdentityVerificationSession,
+      };
+      mockClientDAO.getClientByCuid.mockResolvedValue({
+        _id: mockClientId,
+        cuid: 'TEST123',
+        isVerified: false,
+      } as IClientDocument);
+
+      await expect(clientService.initiateIdentityVerification(mockContext)).rejects.toThrow(
+        BadRequestError
+      );
+      expect(createIdentityVerificationSession).not.toHaveBeenCalled();
     });
   });
 });

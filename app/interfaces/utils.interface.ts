@@ -224,6 +224,8 @@ export interface ResourceInfo {
     | 'lease'
     | 'maintenance'
     | 'payment-invoice'
+    | 'payment-receipt'
+    | 'inspection-report'
     | 'guest-pass'
     | 'inspection'
     | 'expense'
@@ -231,7 +233,6 @@ export interface ResourceInfo {
     | 'property-unit'; //name of the resource
   resourceType: 'image' | 'video' | 'document' | 'unknown'; //type of the file
   resourceId: string; //id of the resource
-  roomIndex?: number; // room index for inspection room-targeted media
   fieldName: string; //name of the field
   actorId: string; //user who uploaded the file
 }

@@ -46,6 +46,7 @@ const setupServices = () => {
   } as any;
 
   const userService = new UserService({
+    s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     propertyUnitDAO: {} as any,
     inspectionDAO: {} as any,
     clientDAO,
@@ -80,6 +81,7 @@ const setupServices = () => {
   } as any;
 
   const profileService = new ProfileService({
+    s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
     paymentProcessorDAO: {} as any,
     subscriptionDAO: {} as any,
     vendorDAO,

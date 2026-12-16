@@ -31,8 +31,11 @@ export interface IAnnouncementTargeting {
 export class NotificationDAO extends BaseDAO<INotificationDocument> implements INotificationDAO {
   protected logger: Logger;
 
+  private readonly notificationModel: Model<INotificationDocument>;
+
   constructor({ notificationModel }: { notificationModel: Model<INotificationDocument> }) {
     super(notificationModel);
+    this.notificationModel = notificationModel;
     this.logger = createLogger('NotificationDAO');
   }
 
@@ -149,7 +152,8 @@ export class NotificationDAO extends BaseDAO<INotificationDocument> implements I
         ],
       };
 
-      const result = await this.list(filter, options);
+      // Read-only feed: lean skips hydrating every row (the UI uses no virtuals)
+      const result = await this.list(filter, options, true);
       return {
         data: result.items || [],
         total: result.pagination?.total || 0,
@@ -334,20 +338,16 @@ export class NotificationDAO extends BaseDAO<INotificationDocument> implements I
         $or: [{ deletedAt: { $lt: cutoffDate } }, { expiresAt: { $lt: new Date() } }],
       };
 
-      // First find all matching documents to get their IDs
-      const documentsToDelete = await this.list(filter, { projection: '_id' });
+      // One deleteMany for every match (list() would only have returned the first 20)
+      const result = await this.notificationModel.deleteMany(filter).exec();
+      const deletedCount = result.deletedCount ?? 0;
 
-      if (documentsToDelete.items && documentsToDelete.items.length > 0) {
-        const ids = documentsToDelete.items.map((doc: INotificationDocument) => doc._id);
-        const success = await this.deleteAll(ids);
-        const deletedCount = success ? ids.length : 0;
-
-        this.logger.info(`Cleaned up ${deletedCount} old notifications`);
-        return { deletedCount };
-      }
-
-      this.logger.info('No old notifications found to cleanup');
-      return { deletedCount: 0 };
+      this.logger.info(
+        deletedCount > 0
+          ? `Cleaned up ${deletedCount} old notifications`
+          : 'No old notifications found to cleanup'
+      );
+      return { deletedCount };
     } catch (error) {
       this.logger.error('Error cleaning up notifications:', error);
       throw this.throwErrorHandler(error);

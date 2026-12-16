@@ -111,6 +111,7 @@ describe('UserController Integration Tests', () => {
     } as any;
 
     const userService = new UserService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO,
       userDAO,
       propertyDAO,
@@ -159,6 +160,7 @@ describe('UserController Integration Tests', () => {
     } as any;
 
     const profileService = new ProfileService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       profileDAO,
       clientDAO,
       userDAO,
@@ -186,9 +188,11 @@ describe('UserController Integration Tests', () => {
 
     const authCache = {
       invalidateUserCache: jest.fn().mockResolvedValue(undefined),
+      invalidateCurrentUser: jest.fn().mockResolvedValue(undefined),
     } as any;
 
     const clientService = new ClientService({
+      s3Service: { signFileUrls: jest.fn(async (items: any[]) => items) } as any,
       clientDAO,
       userDAO,
       profileDAO,
@@ -656,10 +660,11 @@ describe('UserController Integration Tests', () => {
 
   describe('DELETE /users/:cuid/users/:uid/roles/:role - removeUserRole', () => {
     it('should remove role from user', async () => {
-      // First assign a second role
-      await request(app)
-        .post(`/api/v1/users/${testClient.cuid}/users/${managerUser.uid}/roles`)
-        .send({ role: ROLES.STAFF });
+      // A user holding two roles (assigning an employee role now replaces it)
+      await User.updateOne(
+        { uid: managerUser.uid, 'cuids.cuid': testClient.cuid },
+        { $set: { 'cuids.$.roles': [ROLES.MANAGER, ROLES.STAFF] } }
+      );
 
       // Then remove it
       const response = await request(app)

@@ -6,9 +6,9 @@ import { envVariables } from '@shared/config';
 import type { QueueFactory } from '@services/queue';
 import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
-import { IUserRole } from '@shared/constants/roles.constants';
 import { IClientDocument } from '@interfaces/client.interface';
 import type { PdfJobData } from '@interfaces/pdfGenerator.interface';
+import { RoleHelpers, IUserRole } from '@shared/constants/roles.constants';
 import { storedCalendarDay, localCalendarDay } from '@utils/timezone.utils';
 import { ISuccessReturnData, IRequestContext } from '@interfaces/utils.interface';
 import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
@@ -255,6 +255,42 @@ export const getLeaseMarketAddress = async (
     if (property?.address) return property.address as any;
   }
   return lease.property?.address as any;
+};
+
+/** The lease's property currency; looks the property up when the lease only holds its id. */
+export const getLeasePropertyCurrency = async (
+  propertyDAO: PropertyDAO,
+  lease: Pick<ILeaseDocument, 'property' | 'cuid'>
+): Promise<string | undefined> => {
+  const propertyRef = (lease.property as any)?.id;
+  if (propertyRef?.fees?.currency) return propertyRef.fees.currency;
+  const propertyId = propertyRef?._id ?? propertyRef;
+  if (!propertyId || !Types.ObjectId.isValid(String(propertyId))) return undefined;
+  const property = await propertyDAO.findFirst(
+    { _id: new Types.ObjectId(String(propertyId)), cuid: lease.cuid, deletedAt: null },
+    { select: 'fees' }
+  );
+  return (property?.fees as any)?.currency;
+};
+
+/**
+ * The currency a lease is billed in: its property's currency. A Nigerian (NGN) property may
+ * bill in USD instead, but only when rent is paid outside the app (bank transfer, cash…),
+ * because online payments there are naira only. Any other requested currency is ignored.
+ */
+export const resolveLeaseCurrency = (
+  propertyCurrency: string,
+  requestedCurrency: string | undefined,
+  acceptedPaymentMethod: string | undefined
+): string => {
+  if (propertyCurrency !== 'NGN' || requestedCurrency?.toUpperCase() !== 'USD') {
+    return propertyCurrency;
+  }
+  if (acceptedPaymentMethod && acceptedPaymentMethod !== 'auto-debit') return 'USD';
+  throw new ValidationRequestError({
+    message: t('lease.errors.validationFailed'),
+    errorInfo: { 'fees.currency': [t('lease.errors.usdRequiresOfflinePayment')] },
+  });
 };
 
 /**
@@ -826,6 +862,10 @@ export const filterLeaseByRole = (
     coTenants: lease.coTenants,
     utilitiesIncluded: lease.utilitiesIncluded,
     legalTerms: lease.legalTerms,
+    // Tenants see their own requests; managers review them from the lease page. Mongoose
+    // returns an empty subdocument when there is no request, so send only real ones.
+    vacateRequest: lease.vacateRequest?.status ? lease.vacateRequest : undefined,
+    renewalRequest: lease.renewalRequest?.status ? lease.renewalRequest : undefined,
     createdAt: lease.createdAt,
     updatedAt: lease.updatedAt,
   };
@@ -834,7 +874,7 @@ export const filterLeaseByRole = (
     return baseLease;
   }
 
-  if (role === IUserRole.ADMIN || role === IUserRole.MANAGER || role === IUserRole.STAFF) {
+  if (RoleHelpers.isEmployeeRole(role)) {
     return {
       ...baseLease,
       internalNotes: lease.internalNotes,

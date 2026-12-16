@@ -237,6 +237,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                   vendorPayoutMode: '$settings.vendorPayoutMode',
                   tenantFeatures: '$settings.tenantFeatures',
                   suspension: 1,
+                  subscription: 1,
                 },
               },
             ],
@@ -273,8 +274,24 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
         {
           $lookup: {
             from: 'subscriptions',
-            let: { activeCuid: activeCuidExpr },
-            pipeline: [{ $match: { $expr: { $eq: ['$cuid', '$$activeCuid'] } } }],
+            let: {
+              activeCuid: activeCuidExpr,
+              // A linked account uses its owner's first account's subscription
+              sharedSubscription: { $arrayElemAt: ['$clientsData.subscription', 0] },
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $or: [
+                      { $eq: ['$cuid', '$$activeCuid'] },
+                      { $eq: ['$_id', '$$sharedSubscription'] },
+                    ],
+                  },
+                },
+              },
+              { $limit: 1 },
+            ],
             as: 'subscriptionData',
           },
         },
@@ -283,7 +300,16 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
           $lookup: {
             from: 'paymentprocessors',
             let: { activeCuid: activeCuidExpr },
-            pipeline: [{ $match: { $expr: { $eq: ['$cuid', '$$activeCuid'] } } }],
+            // Vendor payout accounts carry the inviting client's cuid too; only the client's own counts
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [{ $eq: ['$cuid', '$$activeCuid'] }, { $ne: ['$ownerType', 'vendor'] }],
+                  },
+                },
+              },
+            ],
             as: 'paymentProcessorData',
           },
         },
@@ -344,6 +370,7 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
               $concat: ['$personalInfo.firstName', ' ', '$personalInfo.lastName'],
             },
             avatarUrl: { $ifNull: ['$personalInfo.avatar.url', ''] },
+            avatarKey: { $ifNull: ['$personalInfo.avatar.key', ''] },
 
             preferences: {
               theme: { $ifNull: ['$settings.theme', 'light'] },
@@ -733,9 +760,9 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
                       ],
                     },
                   },
-                  accountId: { $ifNull: ['$paymentProcessorInfo.accountId', null] },
-                  accountType: { $ifNull: ['$paymentProcessorInfo.accountType', null] },
                   onboardedAt: { $ifNull: ['$paymentProcessorInfo.onboardedAt', null] },
+                  // Which setup screen to show; account details come from GET /payout-account
+                  provider: { $ifNull: ['$paymentProcessorInfo.provider', 'stripe'] },
                 },
                 else: '$$REMOVE',
               },

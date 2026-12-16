@@ -16,6 +16,7 @@ import {
   basicLimiter,
   idempotency,
   requireRole,
+  scanFileNow,
   diskUpload,
   scanFile,
 } from '@shared/middlewares';
@@ -59,6 +60,19 @@ router.get(
   })
 );
 
+// Account details live here rather than on the current user, which goes out on every request.
+// Registered before '/:cuid/:pytuid', which would otherwise match 'payout-account' as a payment id
+router.get(
+  '/:cuid/payout-account',
+  basicLimiter(),
+  requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
+  validateRequest({ params: UtilsValidations.cuid }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.getPayoutAccount(req, res);
+  })
+);
+
 router.post(
   '/:cuid/:pytuid/invoice',
   basicLimiter(),
@@ -70,7 +84,8 @@ router.post(
   })
 );
 
-// Tenant's own PDF receipt (line items) for a paid charge; the service scopes it to the caller.
+// Tenant's own PDF receipt for a paid charge: a signed link when ready, otherwise queued.
+// The service scopes it to the caller.
 router.get(
   '/:cuid/:pytuid/receipt',
   basicLimiter(),
@@ -184,7 +199,7 @@ router.post(
   requirePermission(PermissionResource.PAYMENT, PermissionAction.CREATE),
   requireVerifiedClient,
   diskUpload(['receipt']),
-  scanFile,
+  scanFileNow,
   validateRequest({ params: UtilsValidations.cuid }),
   asyncWrapper((req, res) => {
     const controller = req.container.resolve<PaymentController>('paymentController');
@@ -266,7 +281,26 @@ router.post(
   })
 );
 
-// PM/admin confirms a staff-initiated manual payment entry, clears the review flag.
+// Tenant proof of an offline payment (receipt + details). Ownership is checked in the service.
+router.post(
+  '/:cuid/:pytuid/proof',
+  basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.PAYMENT, PermissionAction.CREATE),
+  idempotency,
+  diskUpload(['receipt.file']),
+  scanFile,
+  validateRequest({
+    params: UtilsValidations.cuid.merge(UtilsValidations.pytuid),
+    body: PaymentValidations.submitPaymentProof,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.submitPaymentProof(req, res);
+  })
+);
+
+// PM/admin reviews a payment in the review queue: a staff-initiated manual entry, or a tenant's
+// proof of an offline payment (approve, or reject with a reason in `notes`).
 router.patch(
   '/:cuid/:pytuid/review',
   basicLimiter({ max: 20, windowMs: 15 * 60 * 1000 }),
@@ -301,6 +335,26 @@ router.post(
   })
 );
 
+// The tenant's return page after a card checkout confirms it right away, without waiting for
+// the webhook (used by checkouts that come back with a reference). GET because the payment
+// provider redirects the browser here; it only records a payment Paystack confirms, and doing
+// so twice is a no-op. The reference ends up in access logs and browser history, which is fine:
+// it's single-use and only works for the charge's own tenant.
+router.get(
+  '/:cuid/:pytuid/card-checkout/confirm',
+  basicLimiter({ max: 20, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.PAYMENT, PermissionAction.CREATE),
+  requireActiveTenant('onlinePayments'),
+  validateRequest({
+    params: UtilsValidations.cuid.merge(PaymentValidations.cardCheckoutParams),
+    query: PaymentValidations.cardCheckoutConfirmQuery,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.confirmCardCheckout(req, res);
+  })
+);
+
 router.post(
   '/:cuid/:pytuid/pay',
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
@@ -330,6 +384,67 @@ router.post(
   asyncWrapper((req, res) => {
     const controller = req.container.resolve<PaymentController>('paymentController');
     return controller.createConnectAccount(req, res);
+  })
+);
+
+// Paystack (Nigerian accounts): bank list → account-name check → save the bank account
+router.get(
+  '/:cuid/payout-account/banks',
+  basicLimiter({ max: 30, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
+  validateRequest({ params: UtilsValidations.cuid }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.listPayoutBanks(req, res);
+  })
+);
+
+// Tight limit: each call reveals an account holder's name
+router.post(
+  '/:cuid/payout-account/banks/resolve',
+  basicLimiter({ max: 10, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
+  // No requireVerifiedClient on the bank routes: on Paystack, saving the bank account IS the
+  // verification (there's no identity check to pass first)
+  validateRequest({
+    params: UtilsValidations.cuid,
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.resolvePayoutBankAccount(req, res);
+  })
+);
+
+router.post(
+  '/:cuid/payout-account/bank',
+  basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
+  idempotency,
+  validateRequest({
+    params: UtilsValidations.cuid,
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.createPaystackPayoutAccount(req, res);
+  })
+);
+
+// Changing where rent settles: tight limit, and managers are alerted on every change
+router.patch(
+  '/:cuid/payout-account/bank',
+  basicLimiter({ max: 3, windowMs: 15 * 60 * 1000 }),
+  requirePermission(PermissionResource.BILLING, PermissionAction.MANAGE),
+  requireVerifiedClient,
+  idempotency,
+  validateRequest({
+    params: UtilsValidations.cuid,
+    body: PaymentValidations.paystackBankAccount,
+  }),
+  asyncWrapper((req, res) => {
+    const controller = req.container.resolve<PaymentController>('paymentController');
+    return controller.updatePaystackPayoutBankAccount(req, res);
   })
 );
 

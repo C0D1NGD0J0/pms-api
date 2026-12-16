@@ -11,6 +11,7 @@ import type {
   FrontendConfig,
   GeocoderConfig,
   WebAuthnConfig,
+  PaystackConfig,
   CaptchaConfig,
   ClamavConfig,
   ServerConfig,
@@ -38,6 +39,7 @@ class EnvVariables {
   public CAPTCHA: CaptchaConfig;
   public GEOCODER: GeocoderConfig;
   public STRIPE: StripeConfig;
+  public PAYSTACK: PaystackConfig;
   public BOLDSIGN: BoldsignConfig;
   public ANTHROPIC: AnthropicConfig;
   public TWILIO: TwilioConfig;
@@ -85,6 +87,7 @@ class EnvVariables {
       SECRET_KEY: process.env.AWS_SECRET_KEY || '',
       BUCKET_NAME: process.env.AWS_BUCKET_NAME || '',
     };
+    const useDemoDb = process.env.USE_DEMO_DB === 'true';
     this.DATABASE = {
       PROD_URL:
         process.env.PROD_DB_URL ||
@@ -92,8 +95,18 @@ class EnvVariables {
         process.env.DATABASE_PRIVATE_URL ||
         '',
       TEST_URL: process.env.TEST_DB_URL || '',
-      DEV_URL: process.env.DEV_DB_URL || process.env.DATABASE_URL || '',
+      // `npm run dev:demo` (USE_DEMO_DB=true) runs the dev servers on the demo database
+      DEV_URL:
+        (useDemoDb && process.env.DEMO_DB_URL) ||
+        process.env.DEV_DB_URL ||
+        process.env.DATABASE_URL ||
+        '',
     };
+    if (useDemoDb && !process.env.DEMO_DB_URL) {
+      throw new Error(
+        'USE_DEMO_DB=true needs DEMO_DB_URL, so the dev database is never used by mistake.'
+      );
+    }
     if (!process.env.JWT_SECRET) {
       throw new Error('FATAL: JWT_SECRET environment variable is required but not set.');
     }
@@ -148,6 +161,10 @@ class EnvVariables {
       ACSS_PER_TXN_LIMIT: Number(process.env.STRIPE_ACSS_PER_TXN_LIMIT) || 300_000,
       // Payments Canada Rule H1: days between the PAD pre-debit notice and the bank debit.
       PAD_PRE_NOTIFICATION_DAYS: Number(process.env.PAD_PRE_NOTIFICATION_DAYS) || 10,
+    };
+    this.PAYSTACK = {
+      SECRET_KEY: process.env.PAYSTACK_SECRET_KEY || '',
+      BASE_URL: process.env.PAYSTACK_BASE_URL || 'https://api.paystack.co',
     };
     this.BOLDSIGN = {
       API_KEY: process.env.BOLDSIGN_API_KEY || '',
@@ -204,6 +221,8 @@ class EnvVariables {
       PUSH_NOTIFICATIONS_ENABLED: process.env.FEATURE_PUSH_NOTIFICATIONS_ENABLED !== 'false',
       INSPECTION_ENABLED: process.env.FEATURE_INSPECTION_ENABLED !== 'false',
       INVOICE_WEBHOOK_ENABLED: process.env.FEATURE_INVOICE_WEBHOOK_ENABLED === 'true',
+      // Paystack for Nigerian accounts — opt-in until the integration is live
+      PAYSTACK_ENABLED: process.env.FEATURE_PAYSTACK_ENABLED === 'true',
     };
     this.WEBAUTHN = {
       ENABLED: process.env.WEBAUTHN_ENABLED === 'true',
@@ -234,6 +253,12 @@ class EnvVariables {
 
       if (!this.REDIS.URL) {
         missingVars.push('REDIS.URL (REDIS_URL, REDIS_PRIVATE_URL, or REDIS_PUBLIC_URL)');
+      }
+
+      if (this.FEATURES.PAYSTACK_ENABLED && !this.PAYSTACK.SECRET_KEY) {
+        missingVars.push(
+          'PAYSTACK.SECRET_KEY (PAYSTACK_SECRET_KEY), required when FEATURE_PAYSTACK_ENABLED=true'
+        );
       }
 
       if (missingVars.length > 0) {

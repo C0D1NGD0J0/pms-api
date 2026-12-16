@@ -164,10 +164,19 @@ export class CronService {
     );
   }
 
+  /** The key Bull stores for a schedule added by scheduleCronJob (jobId 'cron:<name>'). */
+  private repeatKeyFor(cronJob: ICronJob): string {
+    return `${cronJob.name}:cron:${cronJob.name}::${cronJob.timezone || 'UTC'}:${cronJob.schedule}`;
+  }
+
   private async cleanupUnregisteredJobs(): Promise<void> {
     const cronQueue = this.queueFactory.getQueue('cronQueue') as CronQueue;
-    const registeredJobNames = Array.from(this.cronJobs.keys());
-    await cronQueue.removeUnregisteredRepeatJobs(registeredJobNames);
+    const expectedKeys = new Set(
+      Array.from(this.cronJobs.values())
+        .filter((cronJob) => cronJob.enabled)
+        .map((cronJob) => this.repeatKeyFor(cronJob))
+    );
+    await cronQueue.removeStaleRepeatJobs(expectedKeys);
   }
 
   destroy(): void {

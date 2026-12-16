@@ -47,7 +47,9 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
         cacheEntitlements: jest.fn().mockResolvedValue({ success: true }),
         invalidate: jest.fn().mockResolvedValue({ success: true }),
       } as any,
-      paymentGatewayService: {} as any,
+      paymentGatewayService: {
+        getProviderForClient: jest.fn().mockResolvedValue('stripe'),
+      } as any,
       sseService: {} as any,
       userDAO: { list: jest.fn().mockResolvedValue([]) } as any,
       emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() } as any,
@@ -130,6 +132,35 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification.requiresVerification).toBe(true);
       expect(result.data!.verification.gracePeriodExpired).toBe(false);
       expect(result.data!.verification.daysRemaining).toBe(2); // 5 - 3 = 2 days remaining
+    });
+
+    it.each([
+      ['stripe', 'identity'],
+      ['paystack', 'bank_account'],
+    ])('tells a %s account to verify by %s', async (provider, method) => {
+      const mockClient = {
+        _id: mockClientId,
+        cuid: 'TEST123',
+        isVerified: false,
+        createdAt: new Date(),
+      };
+      mockClientDAO.findFirst.mockResolvedValue(mockClient as IClientDocument);
+      mockSubscriptionDAO.findFirst.mockResolvedValue({
+        _id: new Types.ObjectId(),
+        cuid: 'TEST123',
+        planName: 'growth',
+        resourceTracker: { propertyCount: 0, unitCount: 0, seatCount: 0 },
+        seats: { additional: 0, additionalCost: 0 },
+        billingInterval: 'monthly',
+        status: 'active',
+      } as any);
+      (subscriptionService as any).paymentGatewayService.getProviderForClient.mockResolvedValue(
+        provider
+      );
+
+      const result = await subscriptionService.getSubscriptionPlanUsage(mockContext);
+
+      expect(result.data!.verification.method).toBe(method);
     });
 
     it('should indicate grace period expired for unverified account older than 5 days', async () => {
@@ -320,7 +351,9 @@ describe('SubscriptionService - Plan Usage with unlimited (-1) limits', () => {
         cacheEntitlements: jest.fn().mockResolvedValue({ success: true }),
         invalidate: jest.fn().mockResolvedValue({ success: true }),
       } as any,
-      paymentGatewayService: {} as any,
+      paymentGatewayService: {
+        getProviderForClient: jest.fn().mockResolvedValue('stripe'),
+      } as any,
       sseService: {} as any,
       userDAO: { list: jest.fn().mockResolvedValue([]) } as any,
       emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() } as any,

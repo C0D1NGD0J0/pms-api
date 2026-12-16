@@ -10,6 +10,7 @@ import { ForbiddenError } from '@shared/customErrors';
 import { Country, State, City } from 'country-state-city';
 import { NextFunction, Response, Request } from 'express';
 import { IUserRole, ROLES } from '@shared/constants/roles.constants';
+import type { IPaystackSavedCard } from '@interfaces/profile.interface';
 import {
   AsyncRequestHandler,
   ExtractedMediaFile,
@@ -581,6 +582,25 @@ export const getCountryCodeFromLocation = (location: string): string | null => {
 };
 
 /**
+ * The country a location names itself ("Lagos, Nigeria", "Toronto, Ontario, Canada", "Nigeria").
+ * Unlike getCountryCodeFromLocation it never guesses from a bare city name, which is ambiguous:
+ * "London" exists in Canada, the UK and the US, and "Lagos" in Nigeria and Portugal. Signup
+ * uses it because the country sets the account's currency and how rent is collected.
+ */
+export const getStatedCountryCode = (location: string): string | null => {
+  const parts = (location ?? '')
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  const last = parts[parts.length - 1];
+  if (!last) return null;
+  const country = getCachedCountries().find(
+    (c) => c.name.toLowerCase() === last || (parts.length > 1 && c.isoCode.toLowerCase() === last)
+  );
+  return country?.isoCode ?? null;
+};
+
+/**
  * Converts time expressions like '1d', '120min', '60s', '1 day', '2 days', '120 mins' into seconds and milliseconds.
  * Supported units are 'd' (days), 'h' (hours), 'm' (minutes), 's' (seconds), 'day', 'days', 'min', 'mins'.
  *
@@ -921,3 +941,15 @@ export async function* iterateInPages<T extends { _id: unknown }>(
     lastId = items[items.length - 1]._id;
   }
 }
+
+/**
+ * A tenant's saved Paystack card for one landlord (keyed by the landlord's subaccount code).
+ * `paystackCards` is a Mongoose Map on a document, or a plain object on a lean result.
+ */
+export const readPaystackSavedCard = (
+  cards: Map<string, IPaystackSavedCard> | Record<string, IPaystackSavedCard> | undefined | null,
+  subaccountCode: string
+): IPaystackSavedCard | undefined => {
+  if (!cards) return undefined;
+  return cards instanceof Map ? cards.get(subaccountCode) : cards[subaccountCode];
+};

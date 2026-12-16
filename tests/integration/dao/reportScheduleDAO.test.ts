@@ -144,6 +144,18 @@ describe('ReportScheduleDAO Integration Tests', () => {
       expect(due[0].cuid).toBe('CLIENT_B');
     });
 
+    it('returns every due schedule, not just the first 20', async () => {
+      await ReportScheduleModel.create(
+        Array.from({ length: 25 }, (_, i) =>
+          makeSchedule({ cuid: `CLIENT_${i}`, nextRunAt: new Date('2026-08-01') })
+        )
+      );
+
+      const due = await dao.getDueSchedules(new Date('2026-09-01'));
+
+      expect(due).toHaveLength(25);
+    });
+
     it('should return empty array when no schedules are due', async () => {
       await ReportScheduleModel.create(makeSchedule({ nextRunAt: new Date('2026-12-01') }));
 

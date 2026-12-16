@@ -43,7 +43,7 @@ const ProfileSchema = new Schema<IProfileDocument>(
       avatar: {
         url: {
           type: String,
-          default: 'http://lorempixel.com/450/450/?random=456',
+          default: '',
         },
         filename: String,
         key: String,
@@ -252,6 +252,24 @@ const ProfileSchema = new Schema<IProfileDocument>(
           type: Map,
           of: String,
           default: {},
+        },
+        // Paystack saved cards, keyed by the landlord's subaccount. Hidden: the code can charge the card
+        paystackCards: {
+          type: Map,
+          of: new Schema(
+            {
+              authorizationCode: { type: String, required: true },
+              email: { type: String, required: true, lowercase: true, trim: true },
+              expMonth: { type: String },
+              expYear: { type: String },
+              brand: { type: String },
+              last4: { type: String, maxlength: 4 },
+              savedAt: { type: Date, required: true },
+            },
+            { _id: false }
+          ),
+          default: undefined,
+          select: false,
         },
         padMandateDetails: {
           type: Map,

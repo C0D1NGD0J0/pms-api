@@ -1293,6 +1293,10 @@ export class OffboardingService {
     if (!client) {
       throw new BadRequestError({ message: t('common.errors.notFound', { resource: 'Client' }) });
     }
+    // The owner's linked account runs on this account's plan, so it has to be closed first
+    if (await this.clientDAO.hasLinkedAccount(client)) {
+      throw new BadRequestError({ message: t('auth.errors.linkedAccount.closeLinkedFirst') });
+    }
     if (client.suspension?.isActive && client.suspension.closedAt) {
       return {
         success: true,

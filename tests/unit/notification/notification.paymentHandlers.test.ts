@@ -4,19 +4,25 @@ import { Types } from 'mongoose';
 import { envVariables } from '@shared/config';
 import { MailType } from '@interfaces/utils.interface';
 import { ROLES } from '@shared/constants/roles.constants';
-import { RecipientTypeEnum } from '@interfaces/notification.interface';
 import { MAIL_POLICY } from '@services/notification/notificationPolicy';
 import { resolveTenantRecipient } from '@services/notification/notification.helpers';
+import { NotificationPriorityEnum, RecipientTypeEnum } from '@interfaces/notification.interface';
 import {
   handleMaintenanceChargeSkipped,
   handleMaintenanceChargeCreated,
+  handleVendorPayoutFailed,
 } from '@services/notification/notification.maintenance.handlers';
 import {
+  handleVendorPayoutBankAccountChanged,
+  handlePayoutBankAccountChanged,
   handlePadPreDebitNotification,
   handlePaymentRetriedWithCard,
   handlePaymentRequestCreated,
+  handlePaymentProofRejected,
   handleDepositRefundFailed,
+  handlePaymentRefundFailed,
   handlePadMandateConfirmed,
+  handlePaymentNeedsReview,
   handlePadDebitInitiated,
   handlePaymentSucceeded,
   handlePaymentRefunded,
@@ -540,6 +546,70 @@ describe('handlePaymentRefunded', () => {
   });
 });
 
+describe('payment proof notices', () => {
+  it('tells the tenant why their proof was rejected, in-app and by email', async () => {
+    const ctx = buildCtx();
+    await handlePaymentProofRejected(ctx, {
+      cuid: CUID,
+      pytuid: 'PYT-RENT',
+      amount: 150000,
+      currency: 'CAD',
+      tenantId: tenantProfile._id.toString(),
+      reason: 'Reference not on our statement',
+    });
+
+    const [notice] = individualNotices(ctx);
+    expect(notice.message).toContain('Reference not on our statement');
+
+    // The existing payment-failed email, with the rejection as the reason and no Pay button
+    const email = emailCall(ctx, 'paymentFailed');
+    expect(email.emailType).toBe(MailType.PAYMENT_FAILED);
+    expect(email.data.failureReason).toBe('Reference not on our statement');
+    expect(email.data.hostedInvoiceUrl).toBeUndefined();
+    const { html, text } = await renderTemplate('payment', 'payment-failed', email.data);
+    expect(html).toContain('Reference not on our statement');
+    expect(html).toContain('CA$1,500.00');
+    expect(html).not.toContain('Pay Now');
+    expect(text).toContain('Reason: Reference not on our statement');
+  });
+});
+
+describe('handlePaymentRefundFailed', () => {
+  it('alerts managers (required, high priority) that the tenant was not refunded', async () => {
+    const ctx = buildCtx();
+    await handlePaymentRefundFailed(ctx, {
+      cuid: CUID,
+      pytuid: 'PYT-RENT',
+      amount: 5_000_000,
+      currency: 'NGN',
+    });
+
+    const [notice] = announcements(ctx);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('PYT-RENT');
+    expect(notice.message).not.toMatch(/stripe|paystack/i);
+  });
+});
+
+describe('handlePaymentNeedsReview', () => {
+  it('alerts managers (required, high priority) with the reference to look it up', async () => {
+    const ctx = buildCtx();
+    await handlePaymentNeedsReview(ctx, {
+      cuid: CUID,
+      reference: 'psk-0a1b2c3d4e5f6a7b8c9d',
+      amount: 5_000_000,
+      currency: 'NGN',
+    });
+
+    const [notice] = announcements(ctx);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('psk-0a1b2c3d4e5f6a7b8c9d');
+    expect(notice.message).not.toMatch(/stripe|paystack/i);
+  });
+});
+
 describe('handleDepositRefundFailed', () => {
   it("notifies managers in-app and emails the property's manager", async () => {
     const ctx = buildCtx({ lease: { property: { id: propertyId } } });
@@ -601,6 +671,37 @@ describe('handleDepositRefundFailed', () => {
     });
     expect(ctx.leaseDAO!.findFirst).not.toHaveBeenCalled();
     expect(emailCall(ctx, 'depositRefundFailed').to).toBe('owner@example.com');
+  });
+});
+
+describe('handlePayoutBankAccountChanged', () => {
+  const payload = {
+    cuid: CUID,
+    changedByUserId: 'user-123',
+    bankName: 'Access Bank',
+    accountNumberLast4: '3210',
+  };
+
+  it('sends managers a required, high-priority alert naming the new bank and last 4 digits', async () => {
+    const ctx = buildCtx();
+
+    await handlePayoutBankAccountChanged(ctx, payload);
+
+    const [notice] = announcements(ctx);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('Access Bank');
+    expect(notice.message).toContain('3210');
+    expect(notice.targetRoles).toEqual(expect.arrayContaining([ROLES.SUPER_ADMIN]));
+    expect(notice.metadata).toEqual({ changedByUserId: 'user-123' });
+  });
+
+  it('logs instead of throwing when the notification cannot be created', async () => {
+    const ctx = buildCtx();
+    ctx.createNotification.mockRejectedValue(new Error('db down'));
+
+    await expect(handlePayoutBankAccountChanged(ctx, payload)).resolves.toBeUndefined();
+    expect(ctx.log.error).toHaveBeenCalled();
   });
 });
 
@@ -739,5 +840,49 @@ describe('handleMaintenanceChargeSkipped', () => {
     const [notice] = announcements(ctx);
     expect(notice.targetRoles).toEqual(expect.arrayContaining([ROLES.MANAGER]));
     expect(notice.required).toBe(true);
+  });
+});
+
+describe('handleVendorPayoutFailed', () => {
+  it('sends managers a required, high-priority alert with the amount and reason', async () => {
+    const ctx = buildCtx();
+
+    await handleVendorPayoutFailed(ctx, {
+      cuid: CUID,
+      mruid: 'MR-NG-1',
+      invuid: 'INV-NG-1',
+      amountInCents: 5_000_000,
+      reason: 'Account closed',
+    });
+
+    const [notice] = announcements(ctx);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('MR-NG-1');
+    expect(notice.message).toContain('(Account closed)');
+    expect(notice.message).toMatch(/50,000/);
+    expect(notice.metadata).toEqual({ mruid: 'MR-NG-1', invuid: 'INV-NG-1' });
+  });
+});
+
+describe('handleVendorPayoutBankAccountChanged', () => {
+  it("sends the vendor's account holder a required, high-priority alert", async () => {
+    const ctx = buildCtx();
+    const vendorUserId = new Types.ObjectId().toString();
+
+    await handleVendorPayoutBankAccountChanged(ctx, {
+      cuid: CUID,
+      vuid: 'VENDOR-1',
+      recipientUserId: vendorUserId,
+      bankName: 'Access Bank',
+      accountNumberLast4: '3210',
+    });
+
+    const [notice] = individualNotices(ctx);
+    expect(notice.recipient).toBe(vendorUserId);
+    expect(notice.required).toBe(true);
+    expect(notice.priority).toBe(NotificationPriorityEnum.HIGH);
+    expect(notice.message).toContain('Access Bank');
+    expect(notice.message).toContain('3210');
   });
 });

@@ -120,6 +120,8 @@ const PaymentSchema = new Schema<IPaymentDocument>(
       vendorTransferReversalId: { type: String, trim: true },
       failureReason: { type: String, trim: true },
       failedAt: { type: Date },
+      // Paystack confirmed the money went back (refund.processed); Stripe refunds settle on creation
+      processedAt: { type: Date },
     },
     managerReviewRequired: {
       type: Boolean,
@@ -203,6 +205,21 @@ const PaymentSchema = new Schema<IPaymentDocument>(
       uploadedAt: { type: Date },
       uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     },
+    // Form details of a tenant's proof of an offline payment (the receipt is in `receipt`, the
+    // review in `managerReview`)
+    tenantProof: {
+      type: new Schema(
+        {
+          paidAt: { type: Date, required: true },
+          bankName: { type: String, required: true, trim: true, maxlength: 100 },
+          senderName: { type: String, required: true, trim: true, maxlength: 100 },
+          reference: { type: String, required: true, trim: true, maxlength: 100 },
+          submittedAt: { type: Date, required: true },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
     invoiceDocument: {
       url: { type: String },
       key: { type: String },
@@ -284,6 +301,7 @@ PaymentSchema.virtual('maintenanceRequest', {
 
 PaymentSchema.index({ cuid: 1, status: 1, dueDate: -1 });
 PaymentSchema.index({ tenant: 1, dueDate: -1 });
+PaymentSchema.index({ cuid: 1, maintenanceRequestUid: 1 });
 // One rent record per lease per period. Only lease-bound records are covered: property-mode
 // manual rent has no lease, and a null lease would otherwise collide across every client.
 // syncAllIndexes() (run once after the DB connects) drops and recreates this index on existing

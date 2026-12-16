@@ -121,6 +121,24 @@ describe('OffboardingService.initiateAccountClosure — more than one list page 
   const emailsOfType = (emailType: MailType) =>
     addToEmailQueue.mock.calls.filter(([, payload]) => payload.emailType === emailType);
 
+  it("refuses to close the first account while the owner's linked account shares its plan", async () => {
+    const first = await Client.findOne({ cuid }).lean();
+    await Client.collection.insertOne({
+      cuid: 'LINKED_CUID',
+      displayName: 'Lagos Homes',
+      accountAdmin: first!.accountAdmin,
+      accountType: { category: 'individual', isEnterpriseAccount: false },
+      settings: { defaultCurrency: 'NGN' },
+      subscription: new Types.ObjectId(),
+    });
+    const ctx = mockRequestContext(owner, cuid) as any;
+
+    await expect(service.initiateAccountClosure(cuid, ctx, 'Retiring')).rejects.toMatchObject({
+      statusCode: 400,
+    });
+    expect(terminateLease).not.toHaveBeenCalled();
+  });
+
   it('terminates every active lease, disconnects every staff member and vendor, and emails every tenant', async () => {
     const ctx = mockRequestContext(owner, cuid) as any;
 

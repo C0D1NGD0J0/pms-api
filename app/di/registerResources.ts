@@ -26,6 +26,7 @@ import {
   SubscriptionCache,
   NotificationCache,
   IdempotencyCache,
+  PaystackCache,
   PropertyCache,
   VendorCache,
   LeaseCache,
@@ -142,6 +143,7 @@ import {
   ReportAnalysisAIService,
   InvitationCsvProcessor,
   subscriptionPlanConfig,
+  PaystackPaymentService,
   LeaseSignatureService,
   PaymentGatewayService,
   PaymentWebhookService,
@@ -171,6 +173,7 @@ import {
   PropertyService,
   BoldSignService,
   LeasePdfService,
+  PaystackService,
   InvoiceService,
   ExpenseService,
   MetricsService,
@@ -259,6 +262,7 @@ const ServiceResources = {
   mailerService: asClass(MailService).singleton(),
   leaseService: asClass(LeaseService).singleton(),
   stripeService: asClass(StripeService).singleton(),
+  paystackService: asClass(PaystackService).singleton(),
   twilioService: asClass(TwilioService).singleton(),
   clientService: asClass(ClientService).singleton(),
   vendorService: asClass(VendorService).singleton(),
@@ -305,6 +309,7 @@ const ServiceResources = {
   leaseSignatureService: asClass(LeaseSignatureService).singleton(),
   paymentGatewayService: asClass(PaymentGatewayService).singleton(),
   paymentWebhookService: asClass(PaymentWebhookService).singleton(),
+  paystackPaymentService: asClass(PaystackPaymentService).singleton(),
   invitationCsvProcessor: asClass(InvitationCsvProcessor).singleton(),
   invoiceTemplateRenderer: asClass(InvoiceTemplateRenderer).singleton(),
   propertyApprovalService: asClass(PropertyApprovalService).singleton(),
@@ -353,6 +358,7 @@ const CacheResources = {
   idempotencyCache: asClass(IdempotencyCache).singleton(),
   subscriptionCache: asClass(SubscriptionCache).singleton(),
   notificationCache: asClass(NotificationCache).singleton(),
+  paystackCache: asClass(PaystackCache).singleton(),
 };
 
 const WorkerResources = {
@@ -388,8 +394,8 @@ const QueuesResources = {
 
 const UtilsResources = {
   serviceAreaService: asClass(ServiceAreaService).singleton(),
-  geoCoderService: asFunction(() => {
-    return new GeoCoderService();
+  geoCoderService: asFunction(({ redisService }) => {
+    return new GeoCoderService(redisService);
   }).singleton(),
   redisService: asFunction(() => {
     return new RedisService('Redis Service');
@@ -412,23 +418,13 @@ const SocketIOResources = {
 export const initQueues = (container: AwilixContainer) => {
   const logger = createLogger('DIContainer');
 
-  // ClamAV initialization with error handling
-  // Prevents crashes if ClamAV is not configured or fails to start
-  const hasClamAVConfig =
-    envVariables.CLAMAV && (envVariables.CLAMAV.HOST || envVariables.CLAMAV.SOCKET);
-
-  if (!hasClamAVConfig) {
-    logger.debug('ClamAV not configured - virus scanning disabled');
+  // Connect to ClamAV at startup when scanning is on (the worker scans uploads in the
+  // background). Connection failures are logged and retried on the next scan.
+  if (envVariables.CLAMAV?.ENABLED) {
+    container.resolve('clamScanner');
+    logger.debug('ClamAV scanner connecting');
   } else {
-    try {
-      container.resolve('clamScanner');
-      logger.debug('ClamAV scanner initialized');
-    } catch (error) {
-      logger.error(
-        { error },
-        'Failed to initialize ClamAV - file uploads will proceed without scanning'
-      );
-    }
+    logger.debug('ClamAV disabled - virus scanning off');
   }
 
   // Ensure the metrics time-series collection exists (no-op if already present)

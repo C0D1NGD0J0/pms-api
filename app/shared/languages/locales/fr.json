@@ -1,6 +1,7 @@
 {
   "auth": {
     "errors": {
+      "captchaFailed": "Nous n'avons pas pu confirmer que vous n'êtes pas un robot. Veuillez actualiser la page et réessayer.",
       "unauthorized": "Non autorisé",
       "invalidRefreshToken": "Jeton de rafraîchissement invalide",
       "tokenExpired": "jeton expiré.",
@@ -738,6 +739,8 @@
       "phoneNumberMismatch": "[FR] Please update your profile phone number before verifying.",
       "cooldownActive": "[FR] A verification code was recently sent. Please wait before requesting a new one.",
       "invalidCode": "[FR] The verification code entered is incorrect. Please try again.",
+      "unsupportedCountry": "Nous ne pouvons pas envoyer de codes de vérification aux numéros de ce pays.",
+      "dailyLimitReached": "Vous avez demandé trop de codes de vérification. Veuillez réessayer dans 24 heures.",
       "phoneNotVerified": "Vérifiez votre numéro de téléphone avant d’utiliser les SMS"
     },
     "success": {
@@ -756,6 +759,7 @@
       "cannotCreateOwnLease": "Impossible de créer un bail pour vous-même en tant que locataire - conflit d'intérêts",
       "cannotUpdateOwnLease": "Impossible de mettre à jour vos propres informations de bail - conflit d'intérêts",
       "propertyUnderMaintenance": "[FR] Cannot create a lease for a property that is currently under maintenance. Resolve active service requests first.",
+      "paymentOnboardingIncomplete": "Terminez la configuration des paiements avant de créer un bail à prélèvement automatique. Vous pouvez toujours créer des baux payés en espèces, par chèque ou par virement Interac.",
       "immutableFields": "Impossible de modifier des champs immuables",
       "lifecycleManagedFields": "Le statut, l'approbation et les signatures du bail ne peuvent changer que via les actions du bail",
       "fieldNotEditable": "Le champ '{{field}}' ne peut pas être modifié par une mise à jour du bail",

@@ -963,15 +963,18 @@ export class AuthService {
       throw new BadRequestError({ message: t('auth.errors.emailRequired') });
     }
 
-    await this.userDAO.createActivationToken('', email)!;
+    // Same answer whether or not the email has a pending account, so nobody can probe for accounts
+    const sentMessage = {
+      success: true,
+      data: undefined,
+      message: t('auth.success.activationEmailSent', { email }),
+    };
+    await this.userDAO.createActivationToken('', email);
     const user = await this.userDAO.findFirst(
-      { email },
+      { email, isActive: false, deletedAt: null },
       { populate: 'profile', select: '+activationToken' }
     );
-
-    if (!user) {
-      throw new NotFoundError({ message: t('auth.success.activationLinkSent', { email }) });
-    }
+    if (!user) return sentMessage;
 
     const emailData = {
       to: user.email,
@@ -984,11 +987,9 @@ export class AuthService {
     };
     const emailQueue = this.queueFactory.getQueue('emailQueue') as EmailQueue;
     emailQueue.addToEmailQueue(JOB_NAME.ACCOUNT_ACTIVATION_JOB, emailData);
-    return {
-      success: true,
-      data: emailData,
-      message: t('auth.success.activationEmailSent', { email: emailData.to }),
-    };
+    // Never return the email data: it holds the activation link, which would let a script
+    // activate an account without access to its inbox
+    return sentMessage;
   }
 
   /**

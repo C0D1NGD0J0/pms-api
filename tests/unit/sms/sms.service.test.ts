@@ -18,6 +18,7 @@ const makeMocks = (overrides: Record<string, any> = {}) => {
   const smsLogDAO = {
     createLog: jest.fn().mockResolvedValue({}),
     findFirst: jest.fn().mockResolvedValue(null),
+    countDocuments: jest.fn().mockResolvedValue(0),
     updateBySid: jest.fn().mockResolvedValue({}),
     getLogsByCuid: jest.fn().mockResolvedValue({ items: [], pagination: null }),
     ...overrides.smsLogDAO,
@@ -460,6 +461,62 @@ describe('SMSService', () => {
           messageType: SMSMessageType.OTP,
           status: SMSStatus.SENT,
           twilioSid: TWILIO_SID,
+          // Logged against the user, so the daily cap follows them across phone changes
+          sentBy: currentUser.sub,
+        })
+      );
+    });
+
+    it('should refuse numbers from countries we do not sign customers up in', async () => {
+      const premiumRateNumber = '+88216123456';
+      const { service, twilioService } = makeService({
+        profileDAO: {
+          findFirst: jest.fn().mockResolvedValue({
+            personalInfo: { phoneNumber: premiumRateNumber },
+          }),
+          update: jest.fn(),
+        },
+      });
+
+      const result = await service.sendOTP(CUID, makeCurrentUser(), {
+        phoneNumber: premiumRateNumber,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('unsupported_country');
+      expect(twilioService.sendOTP).not.toHaveBeenCalled();
+    });
+
+    it('should send codes to Nigerian numbers while the Paystack switch is on', async () => {
+      const lagosNumber = '+2348031234567';
+      const { service, twilioService } = makeService({
+        profileDAO: {
+          findFirst: jest.fn().mockResolvedValue({ personalInfo: { phoneNumber: lagosNumber } }),
+          update: jest.fn(),
+        },
+      });
+
+      const result = await service.sendOTP(CUID, makeCurrentUser(), { phoneNumber: lagosNumber });
+
+      expect(result.success).toBe(true);
+      expect(twilioService.sendOTP).toHaveBeenCalledWith(lagosNumber);
+    });
+
+    it('should stop at the daily limit per user, whatever phone they use', async () => {
+      const { service, twilioService, smsLogDAO } = makeService({
+        smsLogDAO: { countDocuments: jest.fn().mockResolvedValue(5) },
+      });
+      const currentUser = makeCurrentUser();
+
+      const result = await service.sendOTP(CUID, currentUser, { phoneNumber: PHONE });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('daily_limit');
+      expect(twilioService.sendOTP).not.toHaveBeenCalled();
+      expect(smsLogDAO.countDocuments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sentBy: new Types.ObjectId(currentUser.sub),
+          messageType: SMSMessageType.OTP,
         })
       );
     });

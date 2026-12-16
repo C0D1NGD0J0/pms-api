@@ -300,6 +300,12 @@ export const IMMUTABLE_PAYMENT_FIELDS_WHEN_TERMINAL = [
 ] as const;
 
 /**
+ * Line item added to an auto-debit charge when the lease passes the bank fee on to the tenant
+ * (lease.fees.processingFeePayer = 'tenant').
+ */
+export const TENANT_PROCESSING_FEE_LINE = 'Processing fee';
+
+/**
  * Maintenance request statuses that "close" the request and trigger field locking.
  */
 export const CLOSED_MAINTENANCE_REQUEST_STATUSES = ['completed', 'cancelled'] as const;
@@ -497,3 +503,11 @@ export const DOCUMENT_EVENT_ACTIONS = {
   REPORT_READY: 'report-ready',
   REPORT_FAILED: 'report-failed',
 } as const;
+
+// Phone verification codes (paid Twilio Verify sends) per user per rolling 24 hours
+export const OTP_DAILY_LIMIT_PER_USER = 5;
+
+// Signups not activated within this many days are removed by the nightly cleanup job
+export const UNACTIVATED_SIGNUP_DAYS = 7;
+// Most signups the cleanup job removes in one night
+export const UNACTIVATED_SIGNUP_BATCH_SIZE = 500;

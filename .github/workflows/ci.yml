@@ -3,8 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-  # Every PR, whatever its base (e.g. task/* → feat/*), so the full test suite and
-  # build run before merge — the pre-push hook only runs affected tests.
+  # Every PR, whatever its base (e.g. task/* → feat/*), so the required checks run before merge
   pull_request:
     types: [opened, synchronize, reopened, labeled]
 

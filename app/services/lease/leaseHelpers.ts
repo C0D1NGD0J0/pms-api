@@ -1144,6 +1144,7 @@ export const calculateFinancialSummary = (
     lateFeeType: lease.fees.lateFeeType,
     lateFeePercentage: lease.fees.lateFeePercentage,
     acceptedPaymentMethod: lease.fees.acceptedPaymentMethod,
+    processingFeePayer: lease.fees.processingFeePayer ?? 'landlord',
     totalExpected: payments.reduce((sum, p) => sum + (p.baseAmount || 0), 0),
     totalPaid: payments
       .filter((p) => p.status === PaymentRecordStatus.PAID)
@@ -1508,6 +1509,7 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
         annualRentAmount: FinancialCalculator.fromCents(lease.fees?.annualRentAmount || 0),
       }),
       paymentInstructions: lease.fees?.paymentInstructions || '',
+      processingFeePayer: lease.fees?.processingFeePayer || 'landlord',
     },
     type: lease.type,
     signingMethod: lease.signingMethod,

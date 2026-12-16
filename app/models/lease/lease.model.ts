@@ -208,6 +208,12 @@ const LeaseSchema = new Schema<ILeaseDocument>(
         required: true,
         enum: ['auto-debit', 'cash', 'e-transfer', 'check', 'bank-transfer'],
       },
+      // Only applies to auto-debit leases; 'tenant' adds the bank fee to the charge
+      processingFeePayer: {
+        type: String,
+        enum: ['landlord', 'tenant'],
+        default: 'landlord',
+      },
       paymentInstructions: {
         type: String,
         trim: true,

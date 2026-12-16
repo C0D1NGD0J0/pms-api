@@ -28,7 +28,6 @@ import { getUidsByUserId, getUserIdsByUid } from '@services/property/propertyHel
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
 import { MediaUploadService, UserService, SMSService, S3Service } from '@services/index';
-import { InvitationDAO, ProfileDAO, PaymentDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
 import {
   PAYSTACK_REFERENCE_PREFIX,
   PaymentGatewayService,
@@ -44,6 +43,15 @@ import {
   NotificationTypeEnum,
   RecipientTypeEnum,
 } from '@interfaces/notification.interface';
+import {
+  PaymentProcessorDAO,
+  InvitationDAO,
+  ProfileDAO,
+  PaymentDAO,
+  ClientDAO,
+  LeaseDAO,
+  UserDAO,
+} from '@dao/index';
 import {
   ValidationRequestError,
   InvalidRequestError,
@@ -96,7 +104,7 @@ import { LeaseRenewalService } from './leaseRenewal.service';
 import { LeaseTemplateService } from './leaseTemplateService';
 import { LeaseDocumentService } from './leaseDocument.service';
 import { LeaseSignatureService } from './leaseSignature.service';
-import { assertESignatureEntitlement } from './leaseEntitlements';
+import { assertESignatureEntitlement, assertOnlinePaymentsReady } from './leaseEntitlements';
 import {
   enforceLeaseApprovalRequirement,
   validateLeaseReadyForActivation,
@@ -142,6 +150,7 @@ interface IConstructor {
   subscriptionService: SubscriptionService;
   leaseRenewalService: LeaseRenewalService;
   notificationService: NotificationService;
+  paymentProcessorDAO: PaymentProcessorDAO;
   mediaUploadService: MediaUploadService;
   invitationService: InvitationService;
   emitterService: EventEmitterService;
@@ -168,6 +177,7 @@ interface IConstructor {
 export class LeaseService {
   private readonly log: Logger;
   private readonly subscriptionService: SubscriptionService;
+  private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly userDAO: UserDAO;
   private readonly leaseDAO: LeaseDAO;
   private readonly clientDAO: ClientDAO;
@@ -218,6 +228,7 @@ export class LeaseService {
     queueFactory,
     smsService,
     paymentDAO,
+    paymentProcessorDAO,
     paymentGatewayService,
     userCache,
     authCache,
@@ -251,6 +262,7 @@ export class LeaseService {
     this.leaseSignatureService = leaseSignatureService;
     this.smsService = smsService;
     this.paymentDAO = paymentDAO;
+    this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
     this.userCache = userCache;
     this.authCache = authCache;
@@ -277,6 +289,10 @@ export class LeaseService {
 
     if (data.signingMethod === SigningMethod.ELECTRONIC) {
       await assertESignatureEntitlement(this.subscriptionService, cuid);
+    }
+
+    if (data.fees?.acceptedPaymentMethod === 'auto-debit') {
+      await assertOnlinePaymentsReady(this.paymentProcessorDAO, cuid);
     }
 
     // Unapproved properties are found too, so assertPropertyLeasable can say why they're blocked
@@ -889,6 +905,14 @@ export class LeaseService {
         lease.signingMethod !== SigningMethod.ELECTRONIC
       ) {
         await assertESignatureEntitlement(this.subscriptionService, cuid);
+      }
+
+      // Only switching TO auto-debit needs a finished payment account, as with e-signature above
+      if (
+        updateData.fees?.acceptedPaymentMethod === 'auto-debit' &&
+        lease.fees?.acceptedPaymentMethod !== 'auto-debit'
+      ) {
+        await assertOnlinePaymentsReady(this.paymentProcessorDAO, cuid);
       }
 
       // Prevent conflict of interest: cannot update a lease where you are the tenant

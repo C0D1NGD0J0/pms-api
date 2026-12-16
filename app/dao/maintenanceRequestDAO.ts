@@ -1,4 +1,5 @@
 import { type QueryFilter, Model, Types } from 'mongoose';
+import { MAINTENANCE_ON_TIME_TARGET_DAYS } from '@utils/constants';
 import { ListResultWithPagination, IPaginationQuery } from '@interfaces/utils.interface';
 import {
   IMaintenanceRequestDocument,
@@ -9,6 +10,8 @@ import {
 
 import { BaseDAO } from './baseDAO';
 import { IMaintenanceRequestDAO } from './interfaces/maintenanceRequestDAO.interface';
+
+const DAY_MS = 1000 * 60 * 60 * 24;
 
 export class MaintenanceRequestDAO
   extends BaseDAO<IMaintenanceRequestDocument>
@@ -147,6 +150,23 @@ export class MaintenanceRequestDAO
       matchStage['assignedTechnician.userId'] = new Types.ObjectId(opts.assignedTechnicianUserId);
     if (opts?.managedByUserId) matchStage.managedBy = new Types.ObjectId(opts.managedByUserId);
 
+    // On time: completed within the priority's target, counted from assignment
+    const targetDays = {
+      $switch: {
+        branches: Object.entries(MAINTENANCE_ON_TIME_TARGET_DAYS).map(([priority, days]) => ({
+          case: { $eq: ['$priority', priority] },
+          then: days,
+        })),
+        default: MAINTENANCE_ON_TIME_TARGET_DAYS.medium,
+      },
+    };
+    const onTimeExpression = {
+      $lte: [
+        { $subtract: ['$completedAt', { $ifNull: ['$assignedAt', '$createdAt'] }] },
+        { $multiply: [targetDays, DAY_MS] },
+      ],
+    };
+
     const results = await this.aggregate([
       { $match: matchStage },
       {
@@ -178,6 +198,8 @@ export class MaintenanceRequestDAO
               $group: {
                 _id: null,
                 avgMs: { $avg: { $subtract: ['$completedAt', '$createdAt'] } },
+                completedCount: { $sum: 1 },
+                onTimeCount: { $sum: { $cond: [onTimeExpression, 1, 0] } },
               },
             },
           ],
@@ -192,6 +214,8 @@ export class MaintenanceRequestDAO
     const statusMap = toMap(raw.byStatus || []);
     const total = Object.values(statusMap as Record<string, number>).reduce((a, b) => a + b, 0);
     const avgMs = raw.avgResolution?.[0]?.avgMs || 0;
+    const completedCount = raw.avgResolution?.[0]?.completedCount || 0;
+    const onTimeCount = raw.avgResolution?.[0]?.onTimeCount || 0;
 
     return {
       total,
@@ -205,7 +229,8 @@ export class MaintenanceRequestDAO
       byCategory: toMap(raw.byCategory || []),
       byPriority: toMap(raw.byPriority || []),
       pendingInvoices: raw.pendingInvoices?.[0]?.count || 0,
-      avgResolutionDays: avgMs > 0 ? Math.round(avgMs / (1000 * 60 * 60 * 24)) : 0,
+      avgResolutionDays: avgMs > 0 ? Math.round(avgMs / DAY_MS) : 0,
+      onTimeRate: completedCount > 0 ? Math.round((onTimeCount / completedCount) * 100) : 0,
     };
   }
 

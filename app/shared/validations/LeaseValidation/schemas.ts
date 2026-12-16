@@ -30,6 +30,7 @@ export const PaymentMethodEnum = z.enum([
   'check',
   'bank-transfer',
 ]);
+export const ProcessingFeePayerEnum = z.enum(['landlord', 'tenant']);
 export const RentPaymentFrequencyEnum = z.enum(['monthly', 'annual']);
 
 export const UtilityEnum = z.enum([
@@ -117,6 +118,7 @@ export const LeaseFeesSchema = z.object({
         .optional(),
     })
     .optional(),
+  processingFeePayer: ProcessingFeePayerEnum.default('landlord'),
 });
 
 export const LeaseDurationSchema = z.object({

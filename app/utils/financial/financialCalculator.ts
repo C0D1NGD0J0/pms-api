@@ -257,19 +257,22 @@ export class FinancialCalculator {
 
   /**
    * The processing fee the tenant actually paid. On manual entries the PM records it; on
-   * online payments processingFee is the gateway's cost, which the platform absorbs.
+   * online payments processingFee is the gateway's cost, so only tenantFee (the bank fee
+   * passed on to the tenant) counts.
    */
   static tenantProcessingFee(payment: {
     processingFee?: number | null;
+    tenantFee?: number | null;
     paymentMethod?: string | null;
   }): number {
-    return payment.paymentMethod === 'online' ? 0 : payment.processingFee || 0;
+    return payment.paymentMethod === 'online' ? payment.tenantFee || 0 : payment.processingFee || 0;
   }
 
   /** What the tenant paid for a payment record: base amount plus any fee they were charged. */
   static paymentTotal(payment: {
     baseAmount?: number | null;
     processingFee?: number | null;
+    tenantFee?: number | null;
     paymentMethod?: string | null;
   }): number {
     return (payment.baseAmount || 0) + FinancialCalculator.tenantProcessingFee(payment);

@@ -2,7 +2,10 @@ import { IUserRole } from '@shared/constants/roles.constants';
 import { VendorServicesOffered } from '@interfaces/vendor.interface';
 import { PaymentRecordStatus } from '@interfaces/payments.interface';
 import { IPropertyFilterQuery, EmployeeDepartment } from '@interfaces/index';
-import { MaintenanceCategory } from '@interfaces/maintenanceRequest.interface';
+import {
+  MaintenanceRequestPriority,
+  MaintenanceCategory,
+} from '@interfaces/maintenanceRequest.interface';
 
 export const httpStatusCodes = {
   OK: 200,
@@ -297,6 +300,12 @@ export const IMMUTABLE_PAYMENT_FIELDS_WHEN_TERMINAL = [
 ] as const;
 
 /**
+ * Line item added to an auto-debit charge when the lease passes the bank fee on to the tenant
+ * (lease.fees.processingFeePayer = 'tenant').
+ */
+export const TENANT_PROCESSING_FEE_LINE = 'Processing fee';
+
+/**
  * Maintenance request statuses that "close" the request and trigger field locking.
  */
 export const CLOSED_MAINTENANCE_REQUEST_STATUSES = ['completed', 'cancelled'] as const;
@@ -425,6 +434,17 @@ export const CATEGORY_TO_VENDOR_SERVICE: Record<MaintenanceCategory, keyof Vendo
     [MaintenanceCategory.OTHER]: 'other',
   };
 
+/**
+ * Days a vendor has, counted from assignment, to complete a job of each priority. Jobs
+ * completed within it count towards the vendor's on-time rate.
+ */
+export const MAINTENANCE_ON_TIME_TARGET_DAYS: Record<MaintenanceRequestPriority, number> = {
+  [MaintenanceRequestPriority.URGENT]: 1,
+  [MaintenanceRequestPriority.HIGH]: 3,
+  [MaintenanceRequestPriority.MEDIUM]: 7,
+  [MaintenanceRequestPriority.LOW]: 14,
+};
+
 /** How long a tenant's proof of payment pauses overdue marking and late fees while it's checked. */
 export const PROOF_REVIEW_GRACE_HOURS = 72;
 
@@ -502,3 +522,11 @@ export const AI_MODEL_PRICING_PER_MTOK: Record<string, { input: number; output: 
 
 /** Used for a model missing from the table above, so the budget errs on the high side. */
 export const AI_UNKNOWN_MODEL_PRICING_PER_MTOK = { input: 5, output: 25 };
+
+// Phone verification codes (paid Twilio Verify sends) per user per rolling 24 hours
+export const OTP_DAILY_LIMIT_PER_USER = 5;
+
+// Signups not activated within this many days are removed by the nightly cleanup job
+export const UNACTIVATED_SIGNUP_DAYS = 7;
+// Most signups the cleanup job removes in one night
+export const UNACTIVATED_SIGNUP_BATCH_SIZE = 500;

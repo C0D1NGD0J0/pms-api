@@ -6,9 +6,9 @@ import { envVariables } from '@shared/config';
 import type { QueueFactory } from '@services/queue';
 import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
-import { IUserRole } from '@shared/constants/roles.constants';
 import { IClientDocument } from '@interfaces/client.interface';
 import type { PdfJobData } from '@interfaces/pdfGenerator.interface';
+import { RoleHelpers, IUserRole } from '@shared/constants/roles.constants';
 import { storedCalendarDay, localCalendarDay } from '@utils/timezone.utils';
 import { ISuccessReturnData, IRequestContext } from '@interfaces/utils.interface';
 import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
@@ -862,6 +862,10 @@ export const filterLeaseByRole = (
     coTenants: lease.coTenants,
     utilitiesIncluded: lease.utilitiesIncluded,
     legalTerms: lease.legalTerms,
+    // Tenants see their own requests; managers review them from the lease page. Mongoose
+    // returns an empty subdocument when there is no request, so send only real ones.
+    vacateRequest: lease.vacateRequest?.status ? lease.vacateRequest : undefined,
+    renewalRequest: lease.renewalRequest?.status ? lease.renewalRequest : undefined,
     createdAt: lease.createdAt,
     updatedAt: lease.updatedAt,
   };
@@ -870,7 +874,7 @@ export const filterLeaseByRole = (
     return baseLease;
   }
 
-  if (role === IUserRole.ADMIN || role === IUserRole.MANAGER || role === IUserRole.STAFF) {
+  if (RoleHelpers.isEmployeeRole(role)) {
     return {
       ...baseLease,
       internalNotes: lease.internalNotes,
@@ -1140,6 +1144,7 @@ export const calculateFinancialSummary = (
     lateFeeType: lease.fees.lateFeeType,
     lateFeePercentage: lease.fees.lateFeePercentage,
     acceptedPaymentMethod: lease.fees.acceptedPaymentMethod,
+    processingFeePayer: lease.fees.processingFeePayer ?? 'landlord',
     totalExpected: payments.reduce((sum, p) => sum + (p.baseAmount || 0), 0),
     totalPaid: payments
       .filter((p) => p.status === PaymentRecordStatus.PAID)
@@ -1504,6 +1509,7 @@ export function calculateRenewalMetadata(lease: ILeaseDocument, includeFormData 
         annualRentAmount: FinancialCalculator.fromCents(lease.fees?.annualRentAmount || 0),
       }),
       paymentInstructions: lease.fees?.paymentInstructions || '',
+      processingFeePayer: lease.fees?.processingFeePayer || 'landlord',
     },
     type: lease.type,
     signingMethod: lease.signingMethod,

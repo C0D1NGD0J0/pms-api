@@ -570,6 +570,32 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           expect(FinancialCalculator.paymentTotal(data)).toBe(RENT + fee);
         });
 
+        it('never adds the bank fee on a Paystack account, which auto-debits by card', async () => {
+          await PaymentProcessor.updateOne(
+            { cuid },
+            {
+              $set: {
+                provider: 'paystack',
+                accountId: 'ACCT_landlord1',
+                accountType: 'subaccount',
+              },
+            }
+          );
+          const lease = await createActiveLease({
+            ...pastStart,
+            'fees.currency': 'NGN',
+            'fees.processingFeePayer': 'tenant',
+          });
+
+          const { data } = await createManualRequest(lease);
+
+          expect(data.tenantFee ?? 0).toBe(0);
+          expect(data.lineItems).not.toContainEqual(
+            expect.objectContaining({ description: 'Processing fee' })
+          );
+          expect(FinancialCalculator.paymentTotal(data)).toBe(RENT);
+        });
+
         it('charges the tenant the fee once and leaves the landlord the full rent when paid', async () => {
           const lease = await createActiveLease({
             ...pastStart,

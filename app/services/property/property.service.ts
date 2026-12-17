@@ -10,6 +10,7 @@ import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { NotificationService } from '@services/notification';
 import { normalizeStateToCode } from '@utils/jurisdiction.utils';
+import { getUserContact } from '@services/profile/profileHelpers';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { isWithinLimit, isUnlimited } from '@utils/planLimits.utils';
@@ -1229,24 +1230,19 @@ export class PropertyService implements ICronProvider {
     // Public uid of the manager, so edit forms can preselect them without the internal _id
     let managedByUid: string | null = null;
     if (property.managedBy) {
-      const managerProfile = await this.profileDAO.findFirst(
-        { user: property.managedBy, deletedAt: null },
-        {
-          select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-          populate: { path: 'user', select: 'email uid' },
-        }
-      );
+      const manager = await getUserContact(this.profileDAO, property.managedBy, {
+        excludeDeleted: true,
+      });
 
-      if (managerProfile) {
+      if (manager) {
         propertyManager = {
-          fullName:
-            `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
-          email: (managerProfile as any).user?.email || '',
-          phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+          fullName: manager.fullName,
+          email: manager.email || '',
+          phoneNumber: manager.phoneNumber || '',
         };
       }
       managedByUid =
-        (managerProfile as any)?.user?.uid ??
+        manager?.uid ??
         (await getUidsByUserId(this.userDAO, [property.managedBy])).get(
           property.managedBy.toString()
         ) ??
@@ -1524,19 +1520,14 @@ export class PropertyService implements ICronProvider {
   ): Promise<ISuccessReturnData<IPropertyWithUnitInfo>> {
     let manager = null;
     if (property.managedBy) {
-      const managerProfile = await this.profileDAO.findFirst(
-        { user: property.managedBy, deletedAt: null },
-        {
-          select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-          populate: { path: 'user', select: 'email' },
-        }
-      );
-      if (managerProfile) {
+      const contact = await getUserContact(this.profileDAO, property.managedBy, {
+        excludeDeleted: true,
+      });
+      if (contact) {
         manager = {
-          fullName:
-            `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
-          email: (managerProfile as any).user?.email || '',
-          phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+          fullName: contact.fullName,
+          email: contact.email || '',
+          phoneNumber: contact.phoneNumber || '',
         };
       }
     }

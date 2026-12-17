@@ -59,6 +59,7 @@ const makeMocks = () => {
   const profileDAO = {
     findFirst: jest.fn().mockResolvedValue({ _id: TENANT_PROFILE_ID, user: TENANT_USER_ID }),
     update: jest.fn().mockResolvedValue({ _id: TENANT_PROFILE_ID }),
+    setTenantInfoPath: jest.fn().mockResolvedValue({ _id: TENANT_PROFILE_ID }),
   };
   const paymentProcessorDAO = {
     findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_pm' }),

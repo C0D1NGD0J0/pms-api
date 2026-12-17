@@ -1189,14 +1189,10 @@ export class PaymentWebhookService {
         // Vendor payout accounts carry the client's cuid too; the card belongs to the client's
         const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
         if (processor?.accountId) {
-          // MongoDB cannot $set nested paths through a null parent (tenantInfo starts as null)
-          await this.profileDAO.update(
-            { _id: payment.tenant, tenantInfo: null },
-            { $set: { tenantInfo: {} } }
-          );
-          await this.profileDAO.update(
+          await this.profileDAO.setTenantInfoPath(
             { _id: payment.tenant },
-            { $set: { [`tenantInfo.cardPaymentMethods.${processor.accountId}`]: paymentMethodId } }
+            `cardPaymentMethods.${processor.accountId}`,
+            paymentMethodId
           );
           this.log.info(
             { pytuid, paymentMethodId },

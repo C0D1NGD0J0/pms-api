@@ -808,25 +808,17 @@ export class PaystackPaymentService {
     }
 
     try {
-      // MongoDB cannot $set nested paths through a null parent (tenantInfo starts as null)
-      await this.profileDAO.update(
-        { _id: payment.tenant, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-      await this.profileDAO.update(
+      await this.profileDAO.setTenantInfoPath(
         { _id: payment.tenant },
+        `paystackCards.${subaccountCode}`,
         {
-          $set: {
-            [`tenantInfo.paystackCards.${subaccountCode}`]: {
-              authorizationCode: authorization.authorization_code,
-              email,
-              brand: authorization.card_type?.trim(),
-              last4: authorization.last4,
-              expMonth: authorization.exp_month,
-              expYear: authorization.exp_year,
-              savedAt: dayjs().toDate(),
-            },
-          },
+          authorizationCode: authorization.authorization_code,
+          email,
+          brand: authorization.card_type?.trim(),
+          last4: authorization.last4,
+          expMonth: authorization.exp_month,
+          expYear: authorization.exp_year,
+          savedAt: dayjs().toDate(),
         }
       );
     } catch (error) {

@@ -11,6 +11,7 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { isPaystackReference } from '@utils/paystackReference';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
+import { getUserContact } from '@services/profile/profileHelpers';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { FacilityService } from '@services/facility/facility.service';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
@@ -541,19 +542,12 @@ export class PaymentService implements ICronProvider {
       const unitDoc = payment.lease?.property?.unitId;
       let propertyManager = null;
       if (propertyDoc?.managedBy) {
-        const managerProfile = (await this.profileDAO.findFirst(
-          { user: propertyDoc.managedBy },
-          {
-            select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-            populate: { path: 'user', select: 'email' },
-          }
-        )) as IProfileWithUser | null;
-        if (managerProfile) {
+        const manager = await getUserContact(this.profileDAO, propertyDoc.managedBy);
+        if (manager) {
           propertyManager = {
-            fullName:
-              `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
-            email: managerProfile.user?.email || '',
-            phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+            fullName: manager.fullName,
+            email: manager.email || '',
+            phoneNumber: manager.phoneNumber || '',
           };
         }
       }

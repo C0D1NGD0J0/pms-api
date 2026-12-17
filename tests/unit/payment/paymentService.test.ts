@@ -6844,7 +6844,10 @@ describe('PaymentService - handleCardPaymentSessionCompleted', () => {
       findFirst: jest.fn().mockResolvedValue(payment),
       update: jest.fn().mockResolvedValue({}),
     } as any;
-    const mockProfileDAO = { update: jest.fn().mockResolvedValue({}) } as any;
+    const mockProfileDAO = {
+      update: jest.fn().mockResolvedValue({}),
+      setTenantInfoPath: jest.fn().mockResolvedValue({}),
+    } as any;
     const mockProcessorDAO = {
       findClientProcessor: jest.fn().mockResolvedValue({ accountId: 'acct_landlord' }),
     } as any;
@@ -6866,9 +6869,10 @@ describe('PaymentService - handleCardPaymentSessionCompleted', () => {
     );
 
     expect(mockProcessorDAO.findClientProcessor).toHaveBeenCalledWith(payment.cuid);
-    expect(mockProfileDAO.update).toHaveBeenCalledWith(
+    expect(mockProfileDAO.setTenantInfoPath).toHaveBeenCalledWith(
       { _id: PROFILE_ID },
-      { $set: { 'tenantInfo.cardPaymentMethods.acct_landlord': 'pm_card_1' } }
+      'cardPaymentMethods.acct_landlord',
+      'pm_card_1'
     );
   });
 

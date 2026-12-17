@@ -60,6 +60,7 @@ const makeService = () => {
   const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(processor) };
   const profileDAO = {
     update: jest.fn().mockResolvedValue({}),
+    setTenantInfoPath: jest.fn().mockResolvedValue({}),
     findFirst: jest.fn().mockResolvedValue({
       tenantInfo: {
         paystackCards: new Map([
@@ -213,22 +214,15 @@ describe('PaystackPaymentService - settleTransaction', () => {
     });
     expect(update.$unset).toEqual({ cardCheckoutSessionId: '' });
 
-    expect(profileDAO.update).toHaveBeenCalledWith(
-      { _id: TENANT_PROFILE_ID, tenantInfo: null },
-      { $set: { tenantInfo: {} } }
-    );
-    expect(profileDAO.update).toHaveBeenCalledWith(
+    expect(profileDAO.setTenantInfoPath).toHaveBeenCalledWith(
       { _id: TENANT_PROFILE_ID },
-      {
-        $set: {
-          'tenantInfo.paystackCards.ACCT_landlord1': expect.objectContaining({
-            authorizationCode: 'AUTH_8dfhjjdt',
-            email: 'tenant@example.com',
-            brand: 'visa',
-            last4: '4081',
-          }),
-        },
-      }
+      'paystackCards.ACCT_landlord1',
+      expect.objectContaining({
+        authorizationCode: 'AUTH_8dfhjjdt',
+        email: 'tenant@example.com',
+        brand: 'visa',
+        last4: '4081',
+      })
     );
     expect(emitterService.emit).toHaveBeenCalledWith(
       EventTypes.PAYMENT_SUCCEEDED,
@@ -417,7 +411,7 @@ describe('PaystackPaymentService - settleTransaction', () => {
     );
 
     await service.settleTransaction(REFERENCE);
-    expect(profileDAO.update).not.toHaveBeenCalled();
+    expect(profileDAO.setTenantInfoPath).not.toHaveBeenCalled();
   });
 });
 

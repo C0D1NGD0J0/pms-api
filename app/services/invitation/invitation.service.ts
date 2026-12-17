@@ -753,19 +753,10 @@ export class InvitationService {
         return;
       }
 
-      // MongoDB cannot $set nested paths through a null parent document
-      await this.profileDAO.update(
-        { user: user._id, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-
-      await this.profileDAO.update(
+      await this.profileDAO.setTenantInfoPath(
         { user: user._id },
-        {
-          $set: {
-            ['tenantInfo.paymentGatewayCustomers.platform']: result.data.customerId,
-          },
-        }
+        'paymentGatewayCustomers.platform',
+        result.data.customerId
       );
 
       this.log.info(

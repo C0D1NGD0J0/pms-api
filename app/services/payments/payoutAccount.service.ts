@@ -406,7 +406,13 @@ export class PayoutAccountService {
       throw new BadRequestError({ message: t('payment.payout.errors.chooseBankFromList') });
     }
     const account = await this.resolveBankAccountOrThrow(cuid, data);
-    return { bank, account };
+    const bankDetails = {
+      bankCode: bank.code,
+      bankName: bank.name,
+      accountName: account.account_name,
+      accountNumberLast4: data.accountNumber.slice(-4),
+    };
+    return { account, bankDetails };
   }
 
   /**
@@ -424,19 +430,13 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('payment.payout.errors.notAvailableForAccount') });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const { bankDetails } = await this.verifyBankAccount(cuid, data);
 
       const subaccount = await this.paystackService.updateSubaccount(processor.accountId, {
         settlement_bank: data.bankCode,
         account_number: data.accountNumber,
       });
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       const isActive = subaccount.active !== false;
       // Paystack is updated first. If this save fails, Paystack already settles to the new bank
       // while our record shows the old one; the request fails and the idempotency claim is
@@ -511,7 +511,7 @@ export class PayoutAccountService {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const { bankDetails } = await this.verifyBankAccount(cuid, data);
 
       // An earlier attempt may have created the subaccount but failed to save it here. Reusing it
       // (pointed at the bank chosen now) keeps one subaccount per client instead of an orphan.
@@ -540,12 +540,6 @@ export class PayoutAccountService {
         );
       }
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       const isActive = subaccount.active !== false;
 
       try {
@@ -1046,7 +1040,7 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('payment.payout.errors.notConfigured') });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const { account, bankDetails } = await this.verifyBankAccount(cuid, data);
       const recipient = await this.paystackService.createTransferRecipient({
         type: 'nuban',
         name: account.account_name,
@@ -1054,19 +1048,14 @@ export class PayoutAccountService {
         bank_code: data.bankCode,
         currency: 'NGN',
       });
+      const isActive = recipient.active !== false;
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       await this.paymentProcessorDAO.upsertForVendor({
         provider: 'paystack',
         accountType: PaymentProcessorAccountType.RECIPIENT,
         accountId: recipient.recipient_code,
         chargesEnabled: false, // vendors only receive transfers
-        payoutsEnabled: recipient.active !== false,
+        payoutsEnabled: isActive,
         detailsSubmitted: true,
         onboardedAt: existing?.onboardedAt ?? new Date(),
         bankDetails,
@@ -1077,7 +1066,7 @@ export class PayoutAccountService {
       });
       await this.vendorDAO.updateClientPayoutAccount(vuid, cuid, {
         isSetup: true,
-        payoutsEnabled: recipient.active !== false,
+        payoutsEnabled: isActive,
         chargesEnabled: false,
       });
 

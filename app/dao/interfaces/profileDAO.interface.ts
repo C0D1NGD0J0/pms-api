@@ -1,5 +1,5 @@
-import { ClientSession, Types } from 'mongoose';
 import { IProfileDocument } from '@interfaces/profile.interface';
+import { type QueryFilter, ClientSession, Types } from 'mongoose';
 import { ListResultWithPagination, ICurrentUser } from '@interfaces/index';
 
 import { IFindOptions, IBaseDAO } from './baseDAO.interface';
@@ -36,6 +36,13 @@ export interface IProfileDAO extends IBaseDAO<IProfileDocument> {
     profileId: string,
     cuid: string,
     roleType: 'employee' | 'vendor'
+  ): Promise<IProfileDocument | null>;
+
+  /** Sets one nested `tenantInfo.<path>` field, creating tenantInfo when it is still null. */
+  setTenantInfoPath(
+    filter: QueryFilter<IProfileDocument>,
+    path: string,
+    value: unknown
   ): Promise<IProfileDocument | null>;
 
   /** Now directly updates the top-level employeeInfo field. */

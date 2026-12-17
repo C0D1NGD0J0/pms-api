@@ -1,6 +1,6 @@
 import { MailType } from '@interfaces/utils.interface';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
-import { getStaffGrantSet } from '@services/permission/permissionGrants';
+import { staffCanRead } from '@services/permission/permissionGrants';
 import { IUserRoleType, ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import {
   NOTIFICATION_CATEGORIES,
@@ -49,26 +49,12 @@ const STAFF_RECORD_CATEGORIES: Partial<Record<NotificationCategory, string>> = {
   propertyUpdates: 'property',
 };
 
-const staffGrantSetByDepartment = new Map<string, ReturnType<typeof getStaffGrantSet>>();
-
 function staffCanOpenCategoryRecords(
   category: NotificationCategory,
   department?: string | null
 ): boolean {
   const resource = STAFF_RECORD_CATEGORIES[category];
-  if (!resource) return false;
-  const grants = getCachedStaffGrantSet(department)[resource] ?? [];
-  return grants.some((grant) => grant.startsWith('read:'));
-}
-
-function getCachedStaffGrantSet(department?: string | null) {
-  const key = department ?? '';
-  let grantSet = staffGrantSetByDepartment.get(key);
-  if (!grantSet) {
-    grantSet = getStaffGrantSet(department);
-    staffGrantSetByDepartment.set(key, grantSet);
-  }
-  return grantSet;
+  return !!resource && staffCanRead(resource, department);
 }
 
 const STAFF_DEPARTMENT_CATEGORIES: Partial<Record<string, NotificationCategory[]>> = {

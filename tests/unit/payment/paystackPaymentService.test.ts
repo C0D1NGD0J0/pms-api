@@ -2,10 +2,10 @@ import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { CircuitBreakerOpenError } from '@utils/index';
 import { EventTypes } from '@interfaces/events.interface';
-import { ServiceUnavailableError, BadRequestError, ForbiddenError } from '@shared/customErrors';
 import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import { ServiceUnavailableError, BadRequestError, ForbiddenError } from '@shared/customErrors';
 
 const CUID = 'CLIENT1';
 const PYTUID = 'PY_RENT-1'; // nanoid ids can hold '_' and '-', which Paystack references can't

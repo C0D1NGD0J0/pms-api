@@ -26,8 +26,11 @@ import { PaymentRecordType, IPaymentFormData } from '@interfaces/payments.interf
 import { ISuccessReturnData, TokenType, MailType } from '@interfaces/utils.interface';
 import { paymentProviderForCountry, PAYSTACK_COUNTRY_CODES } from '@utils/marketRules';
 import { SubscriptionService, AuthTokenService, VendorService } from '@services/index';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
+import {
+  PaymentGatewayService,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   IPaymentGatewayProvider,
   ISubscriptionStatus,
@@ -1493,7 +1496,7 @@ export class AuthService {
         success: true,
         data: {
           hasPaymentMethod: false,
-          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          provider: toProcessorProvider(provider),
           card: { hasCard: false },
         },
       };

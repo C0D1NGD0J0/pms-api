@@ -5,6 +5,7 @@ import {
   toPaystackRefundReference,
   PAYSTACK_REFERENCE_PREFIX,
   createPaystackReference,
+  isPaystackReference,
   readSubaccountCuid,
 } from '@utils/paystackReference';
 
@@ -27,6 +28,20 @@ describe('paystackReference', () => {
       expect(reference).not.toMatch(PAYSTACK_REFERENCE_PATTERN);
     }
   );
+});
+
+describe('isPaystackReference', () => {
+  it('recognises references made for Paystack', () => {
+    expect(isPaystackReference(createPaystackReference())).toBe(true);
+  });
+
+  it('treats Stripe ids and missing references as not Paystack', () => {
+    expect(isPaystackReference('pi_123')).toBe(false);
+    expect(isPaystackReference('cs_test_abc')).toBe(false);
+    expect(isPaystackReference('')).toBe(false);
+    expect(isPaystackReference(null)).toBe(false);
+    expect(isPaystackReference(undefined)).toBe(false);
+  });
 });
 
 describe('readPaystackSavedCard', () => {

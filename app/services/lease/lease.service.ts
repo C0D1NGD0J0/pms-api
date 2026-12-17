@@ -17,6 +17,7 @@ import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { EventTypes } from '@interfaces/events.interface';
 import { LEASING_CHECK_SELECT } from '@utils/propertyLeasing';
+import { isPaystackReference } from '@utils/paystackReference';
 import { ROLE_GROUPS, IUserRole } from '@shared/constants/roles.constants';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
@@ -27,11 +28,8 @@ import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financi
 import { getUidsByUserId, getUserIdsByUid } from '@services/property/propertyHelpers';
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MediaUploadService, UserService, SMSService, S3Service } from '@services/index';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   EventEmitterService,
   NotificationService,
@@ -1577,10 +1575,7 @@ export class LeaseService {
       }
 
       // Unpaid Paystack charges have nothing to void at the provider
-      if (
-        charge.gatewayPaymentId &&
-        !charge.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX)
-      ) {
+      if (charge.gatewayPaymentId && !isPaystackReference(charge.gatewayPaymentId)) {
         const voidResult = this.paymentGatewayService
           ? await this.paymentGatewayService.cancelCharge(
               IPaymentGatewayProvider.STRIPE,

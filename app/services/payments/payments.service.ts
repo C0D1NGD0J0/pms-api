@@ -8,6 +8,7 @@ import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
+import { isPaystackReference } from '@utils/paystackReference';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
@@ -18,6 +19,7 @@ import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPayoutAccountInfo } from '@interfaces/paymentProcessor.interface';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { isAllowedCheckoutReturnUrl } from '@shared/validations/PaymentsValidation/checkoutReturnUrl';
 import {
   IPromiseReturnedData,
@@ -35,10 +37,6 @@ import {
   IVendorEarningItem,
   PaymentErrorCode,
 } from '@interfaces/payments.interface';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
@@ -1714,8 +1712,7 @@ export class PaymentService implements ICronProvider {
 
       // Paystack has no open charge to void; an unpaid checkout that is paid later is refunded
       const hasStripeCharge =
-        !!payment.gatewayPaymentId &&
-        !payment.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX);
+        !!payment.gatewayPaymentId && !isPaystackReference(payment.gatewayPaymentId);
       if (hasStripeCharge && payment.gatewayPaymentId) {
         const voidResult = await this.paymentGatewayService.cancelCharge(
           IPaymentGatewayProvider.STRIPE,
@@ -2743,7 +2740,7 @@ export class PaymentService implements ICronProvider {
    */
   private async expireOpenCardCheckout(payment: IPaymentDocument): Promise<void> {
     if (!payment.cardCheckoutSessionId) return;
-    if (payment.cardCheckoutSessionId.startsWith(PAYSTACK_REFERENCE_PREFIX)) return;
+    if (isPaystackReference(payment.cardCheckoutSessionId)) return;
 
     const result = await this.paymentGatewayService.expireCheckoutSession(
       IPaymentGatewayProvider.STRIPE,

@@ -15,15 +15,16 @@ import { PaystackService } from '@services/external/paystack/paystack.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
 import { IPromiseReturnedData, ISuccessReturnData } from '@interfaces/utils.interface';
 import {
-  PaymentGatewayService,
-  PROVIDER_UNAVAILABLE,
-} from '@services/paymentGateway/paymentGateway.service';
-import {
   ServiceUnavailableError,
   handleMongoError,
   BadRequestError,
   NotFoundError,
 } from '@shared/customErrors';
+import {
+  PaymentGatewayService,
+  PROVIDER_UNAVAILABLE,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   PaymentProcessorAccountType,
   IPaymentProcessorDocument,
@@ -326,7 +327,7 @@ export class PayoutAccountService {
       return {
         success: true,
         data: {
-          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          provider: toProcessorProvider(provider),
           account: null,
         },
       };
@@ -992,7 +993,7 @@ export class PayoutAccountService {
     vuid: string
   ): IPromiseReturnedData<IPayoutAccountInfo> {
     const clientProvider = await this.paymentGatewayService.getProviderForClient(cuid);
-    const provider = clientProvider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe';
+    const provider = toProcessorProvider(clientProvider);
     const processor = await this.paymentProcessorDAO.findByVuid(vuid, provider);
     return {
       success: true,

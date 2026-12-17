@@ -4,16 +4,13 @@ import { t } from '@shared/languages';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
-import { createPaystackReference } from '@utils/paystackReference';
 import { PaystackService } from '@services/external/paystack/paystack.service';
 import { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import { createPaystackReference, isPaystackReference } from '@utils/paystackReference';
 import { PaymentProcessorDAO, SubscriptionDAO, PaymentDAO, ProfileDAO } from '@dao/index';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { IPaystackWebhookEvent, IPaystackTransaction } from '@interfaces/paystack.interface';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   CircuitBreakerOpenError,
   readPaystackSavedCard,
@@ -579,7 +576,7 @@ export class PaystackPaymentService {
       case 'charge.success': {
         const reference = typeof data?.reference === 'string' ? data.reference : '';
         // Transactions this app didn't start (e.g. made in the Paystack dashboard) are ignored
-        if (!reference.startsWith(PAYSTACK_REFERENCE_PREFIX)) return;
+        if (!isPaystackReference(reference)) return;
         const outcome = await this.settleTransaction(reference);
         this.log.info({ reference, outcome }, 'Card payment webhook handled');
         return;

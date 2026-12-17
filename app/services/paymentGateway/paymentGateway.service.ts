@@ -8,13 +8,18 @@ import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { PaystackService } from '@services/external/paystack/paystack.service';
-import { toPaystackRefundReference, PAYSTACK_REFERENCE_PREFIX } from '@utils/paystackReference';
+import { PaymentProcessorProvider } from '@interfaces/paymentProcessor.interface';
 import {
   ServiceUnavailableError,
   InternalServerError,
   BadRequestError,
   CustomError,
 } from '@shared/customErrors';
+import {
+  toPaystackRefundReference,
+  PAYSTACK_REFERENCE_PREFIX,
+  isPaystackReference,
+} from '@utils/paystackReference';
 import {
   IIdentityVerificationReport,
   ICreateIdentitySessionInput,
@@ -51,6 +56,10 @@ export { PAYSTACK_REFERENCE_PREFIX };
 
 /** `error` on a failure result when the provider was down rather than the request being wrong. */
 export const PROVIDER_UNAVAILABLE = 'provider_unavailable';
+
+/** The gateway provider as stored on a payment processor (only Paystack and Stripe hold accounts). */
+export const toProcessorProvider = (provider: IPaymentGatewayProvider): PaymentProcessorProvider =>
+  provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe';
 
 export class PaymentGatewayService {
   private log = createLogger('PaymentGatewayService');
@@ -1208,7 +1217,7 @@ export class PaymentGatewayService {
 
   /** The provider an existing payment was made with, from its reference. */
   providerForPayment(payment: { gatewayPaymentId?: string | null }): IPaymentGatewayProvider {
-    return payment.gatewayPaymentId?.startsWith(PAYSTACK_REFERENCE_PREFIX)
+    return isPaystackReference(payment.gatewayPaymentId)
       ? IPaymentGatewayProvider.PAYSTACK
       : IPaymentGatewayProvider.STRIPE;
   }

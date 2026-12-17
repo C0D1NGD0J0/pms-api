@@ -1,10 +1,13 @@
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import {
   ServiceUnavailableError,
   InternalServerError,
   BadRequestError,
 } from '@shared/customErrors';
+import {
+  PaymentGatewayService,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 
 const makeGateway = ({
   processor = null as Record<string, unknown> | null,
@@ -86,6 +89,13 @@ describe('PaymentGatewayService - getProviderForClient', () => {
     ).resolves.toBe(IPaymentGatewayProvider.PAYSTACK);
     expect(paymentProcessorDAO.findClientProcessor).not.toHaveBeenCalled();
     expect(clientDAO.getClientByCuid).not.toHaveBeenCalled();
+  });
+});
+
+describe('toProcessorProvider', () => {
+  it('stores Paystack as paystack and every other gateway as stripe', () => {
+    expect(toProcessorProvider(IPaymentGatewayProvider.PAYSTACK)).toBe('paystack');
+    expect(toProcessorProvider(IPaymentGatewayProvider.STRIPE)).toBe('stripe');
   });
 });
 

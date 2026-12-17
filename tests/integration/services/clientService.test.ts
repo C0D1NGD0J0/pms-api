@@ -380,6 +380,23 @@ describe('ClientService Integration Tests - Write Operations', () => {
         expect(updated?.settings?.defaultCurrency).toBe('USD');
       });
 
+      it("doesn't lock the fields when only a vendor's payout account carries the cuid", async () => {
+        const client = await createTestClient();
+        const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        // findClientProcessor skips vendor processors (see paymentProcessorDAO.findClientProcessor test)
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
+
+        const result = await clientService.updateClientDetails(
+          buildContext(client.cuid, user._id.toString()),
+          { settings: { defaultCurrency: 'EUR' } } as any
+        );
+
+        expect(result.success).toBe(true);
+        expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(client.cuid);
+        const updated = await Client.findById(client._id).lean();
+        expect(updated?.settings?.defaultCurrency).toBe('EUR');
+      });
+
       it('vendorPayoutMode is super-admin-only but not processor-locked', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.SUPER_ADMIN] });

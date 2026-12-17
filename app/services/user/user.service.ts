@@ -32,6 +32,16 @@ import {
   getDisabledCategories,
 } from '@services/notification/notificationPolicy';
 import {
+  ISuccessReturnData,
+  PermissionResource,
+  PermissionAction,
+  IRequestContext,
+  IPaginateResult,
+  MailType,
+} from '@interfaces/utils.interface';
+import {
+  UNACTIVATED_SIGNUP_BATCH_SIZE,
+  UNACTIVATED_SIGNUP_DAYS,
   calcDaysElapsed,
   iterateInPages,
   hashGenerator,
@@ -40,14 +50,6 @@ import {
   JOB_NAME,
   daysInMs,
 } from '@utils/index';
-import {
-  ISuccessReturnData,
-  PermissionResource,
-  PermissionAction,
-  IRequestContext,
-  IPaginateResult,
-  MailType,
-} from '@interfaces/utils.interface';
 import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
@@ -175,6 +177,15 @@ export class UserService implements ICronProvider {
         service: 'UserService',
         enabled: true,
         description: 'Force-deactivate tenants in pendingDeactivation state for 30+ days',
+        timeout: 120_000,
+      },
+      {
+        name: 'user:delete-unactivated-signups',
+        schedule: '45 3 * * *', // 3:45 AM UTC — after the stale-tenant job
+        handler: this.deleteUnactivatedSignups.bind(this),
+        service: 'UserService',
+        enabled: true,
+        description: `Remove signups never activated within ${UNACTIVATED_SIGNUP_DAYS} days`,
         timeout: 120_000,
       },
     ];
@@ -892,7 +903,7 @@ export class UserService implements ICronProvider {
         rating: String(avgRating > 0 ? avgRating.toFixed(1) : '0'),
         responseTime:
           maintenanceStats.avgResolutionDays > 0 ? `${maintenanceStats.avgResolutionDays}d` : 'N/A',
-        onTimeRate: '0%',
+        onTimeRate: maintenanceStats.completed > 0 ? `${maintenanceStats.onTimeRate}%` : 'N/A',
       },
 
       // Vendor tags
@@ -2918,6 +2929,62 @@ export class UserService implements ICronProvider {
       );
     } catch (error) {
       this.log.error({ error, tenantId, cuid }, 'Error handling lease expired event');
+    }
+  }
+
+  /**
+   * Removes signups whose email was never confirmed — mostly bots and typos. They hold no data
+   * (the person never logged in or gave consent), and removing them frees the email for a real
+   * signup. These are hard deletes on purpose: the unique email index would keep blocking the
+   * address after a soft delete. Accounts that somehow have properties are always kept.
+   */
+  private async deleteUnactivatedSignups(): Promise<void> {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - UNACTIVATED_SIGNUP_DAYS);
+
+    try {
+      const { items: signups } = await this.userDAO.list(
+        {
+          isActive: false,
+          'consent.acceptedOn': null,
+          createdAt: { $lt: cutoff },
+        },
+        { limit: UNACTIVATED_SIGNUP_BATCH_SIZE, projection: { _id: 1, email: 1 } }
+      );
+      if (signups.length === UNACTIVATED_SIGNUP_BATCH_SIZE) {
+        // The rest are picked up on the following nights
+        this.log.warn(
+          { batchSize: UNACTIVATED_SIGNUP_BATCH_SIZE },
+          'Unactivated signup cleanup batch is full; more remain'
+        );
+      }
+
+      let removed = 0;
+      for (const user of signups) {
+        try {
+          const client = await this.clientDAO.findFirst({ accountAdmin: user._id });
+          if (client && (await this.propertyDAO.countDocuments({ cuid: client.cuid })) > 0) {
+            continue;
+          }
+          if (client?.subscription) {
+            await this.subscriptionDAO.deleteItem({ _id: client.subscription });
+          }
+          if (client) await this.clientDAO.deleteItem({ _id: client._id });
+          await this.profileDAO.deleteItem({ user: user._id });
+          // The user goes last, so a failure part-way is picked up again on the next run
+          await this.userDAO.deleteItem({ _id: user._id });
+          removed++;
+        } catch (error) {
+          this.log.error(
+            { error, userId: user._id.toString() },
+            'Failed to remove unactivated signup'
+          );
+        }
+      }
+
+      if (removed > 0) this.log.info({ removed }, 'Removed unactivated signups');
+    } catch (error) {
+      this.log.error({ error }, 'Error in deleteUnactivatedSignups cron');
     }
   }
 

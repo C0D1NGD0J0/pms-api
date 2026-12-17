@@ -392,6 +392,7 @@ export class PaymentCronService implements ICronProvider {
     lineItems?: { description: string; amountInCents: number }[];
     paymentSource?: PaymentSource;
     acceptedPaymentMethod?: string;
+    tenantFee?: number;
   }): Promise<IPaymentDocument> {
     const tenantProfile = await this.profileDAO.findFirst({ user: data.tenantId });
     if (!tenantProfile) {
@@ -416,6 +417,7 @@ export class PaymentCronService implements ICronProvider {
       ...(data.currency ? { currency: data.currency } : {}),
       ...(data.lineItems?.length ? { lineItems: data.lineItems } : {}),
       ...(data.paymentSource ? { paymentSource: data.paymentSource } : {}),
+      ...(data.tenantFee ? { tenantFee: data.tenantFee } : {}),
       isManualEntry: false,
     });
 
@@ -431,6 +433,41 @@ export class PaymentCronService implements ICronProvider {
     });
 
     return payment;
+  }
+
+  /**
+   * Application fee for a rent or late-fee charge created later from a PENDING record (the
+   * tenant's "Pay" button or the auto-charge cron). Auto-debit leases use the bank fee, the same
+   * one the rent invoice job charges. A tenant-paid "Processing fee" line already covers it, so
+   * the landlord still nets the full amount.
+   */
+  async getPendingChargeApplicationFee(payment: IPaymentDocument): Promise<number> {
+    const isLeaseCharge =
+      payment.paymentType === PaymentRecordType.RENT ||
+      payment.paymentType === PaymentRecordType.LATE_FEE;
+    const lease =
+      isLeaseCharge && payment.lease
+        ? await this.leaseDAO.findFirst({ _id: payment.lease, cuid: payment.cuid })
+        : null;
+    if (lease && this.isAutoDebitLease(lease)) {
+      if (payment.tenantFee) return payment.tenantFee;
+      return Math.min(
+        this.subscriptionPlanConfig.calculateAchApplicationFee(payment.baseAmount),
+        payment.baseAmount
+      );
+    }
+
+    const subscription = await this.subscriptionDAO.findFirst({
+      cuid: payment.cuid,
+      deletedAt: null,
+    });
+    // Facility wallet money is the tenant's prepaid funds — the platform takes no fee on it
+    const transactionFeePercent =
+      subscription && payment.paymentType !== PaymentRecordType.FACILITY_TOPUP
+        ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
+        : 0;
+    return this.subscriptionPlanConfig.calculateRentFees(payment.baseAmount, transactionFeePercent)
+      .applicationFee;
   }
 
   private isAutoDebitLease(lease: ILeaseDocument): boolean {
@@ -1244,7 +1281,8 @@ export class PaymentCronService implements ICronProvider {
       cuid: payment.cuid,
       pytuid: payment.pytuid,
       tenantId: method.tenantUserId ?? payment.tenant?.toString(),
-      amount: payment.baseAmount,
+      // What will actually be debited, including any tenant-paid processing fee
+      amount: payment.baseAmount + (payment.tenantFee ?? 0),
       currency: payment.currency,
       debitDate,
       paymentType: payment.paymentType,
@@ -1801,24 +1839,13 @@ export class PaymentCronService implements ICronProvider {
 
     const mandateId = tenantProfile.tenantInfo?.paymentMandates?.get(paymentProcessor.accountId);
 
-    const subscription = await this.subscriptionDAO.findFirst({ cuid, deletedAt: null });
-    // Facility wallet money is the tenant's prepaid funds — the platform takes no fee on it
-    const transactionFeePercent =
-      subscription && payment.paymentType !== PaymentRecordType.FACILITY_TOPUP
-        ? this.subscriptionPlanConfig.getTransactionFeePercent(subscription.planName)
-        : 0;
-    const feeBreakdown = this.subscriptionPlanConfig.calculateRentFees(
-      payment.baseAmount,
-      transactionFeePercent
-    );
-
     let activeInvoiceId = payment.gatewayPaymentId;
 
     if (!activeInvoiceId) {
       const { chargeId } = await this.createTenantCharge({
         tenantCustomerId,
         connectedAccountId: paymentProcessor.accountId,
-        applicationFee: feeBreakdown.applicationFee,
+        applicationFee: await this.getPendingChargeApplicationFee(payment),
         currency: (payment.currency ?? 'USD').toLowerCase(),
         description: payment.description || `Maintenance charge ${pytuid}`,
         lineItems: payment.lineItems?.length

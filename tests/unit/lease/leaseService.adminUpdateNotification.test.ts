@@ -55,6 +55,7 @@ describe('LeaseService.updateLease — admin update of an active lease', () => {
     profileFindFirst = jest.fn();
 
     leaseService = new LeaseService({
+      paymentProcessorDAO: { findFirst: jest.fn() } as any,
       subscriptionService: mockSubscriptionService as any,
       leaseDAO: { findFirst: jest.fn().mockResolvedValue(lease) } as any,
       userDAO: {} as any,

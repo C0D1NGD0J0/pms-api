@@ -463,5 +463,70 @@ describe('MaintenanceRequestDAO Integration Tests', () => {
 
       expect(stats.total).toBe(1);
     });
+
+    describe('onTimeRate', () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const completedJob = (
+        priority: MaintenanceRequestPriority,
+        daysToComplete: number,
+        extra: Record<string, any> = {}
+      ) => {
+        const assignedAt = new Date('2026-11-02T09:00:00Z');
+        return makeRequest({
+          priority,
+          status: MaintenanceRequestStatus.COMPLETED,
+          assignedAt,
+          completedAt: new Date(assignedAt.getTime() + daysToComplete * DAY_MS),
+          ...extra,
+        });
+      };
+
+      it('is 0 when the vendor has no completed jobs', async () => {
+        await MaintenanceRequestModel.create(makeRequest());
+
+        expect((await dao.getStats(BASE_CUID)).onTimeRate).toBe(0);
+      });
+
+      it("counts jobs finished within their priority's target from assignment", async () => {
+        await MaintenanceRequestModel.create([
+          completedJob(MaintenanceRequestPriority.URGENT, 0.5), // target 1 day: on time
+          completedJob(MaintenanceRequestPriority.URGENT, 2), // late
+          completedJob(MaintenanceRequestPriority.HIGH, 3), // target 3 days: on time
+          completedJob(MaintenanceRequestPriority.LOW, 10), // target 14 days: on time
+        ]);
+        // Open and in-progress jobs don't count yet
+        await MaintenanceRequestModel.create(
+          makeRequest({ status: MaintenanceRequestStatus.IN_PROGRESS, assignedAt: new Date() })
+        );
+
+        expect((await dao.getStats(BASE_CUID)).onTimeRate).toBe(75);
+      });
+
+      it('falls back to the request date when a job has no assignment date', async () => {
+        const createdAt = new Date('2026-11-02T09:00:00Z');
+        await MaintenanceRequestModel.create(
+          makeRequest({
+            priority: MaintenanceRequestPriority.MEDIUM,
+            status: MaintenanceRequestStatus.COMPLETED,
+            createdAt,
+            completedAt: new Date(createdAt.getTime() + 8 * DAY_MS), // target 7 days
+          })
+        );
+
+        expect((await dao.getStats(BASE_CUID)).onTimeRate).toBe(0);
+      });
+
+      it("only counts the given vendor's jobs", async () => {
+        const vendorId = new Types.ObjectId();
+        await MaintenanceRequestModel.create([
+          completedJob(MaintenanceRequestPriority.MEDIUM, 2, { vendorId }),
+          completedJob(MaintenanceRequestPriority.MEDIUM, 20),
+        ]);
+
+        const stats = await dao.getStats(BASE_CUID, { vendorUserId: vendorId.toString() });
+
+        expect(stats.onTimeRate).toBe(100);
+      });
+    });
   });
 });

@@ -977,6 +977,12 @@ export class RentPaymentService {
         });
       }
 
+      // Only the charge's own tenant may pay it — checked before a failed charge is reset below
+      const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
+      if (!payment.tenant.equals(tenantProfile._id)) {
+        throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
+      }
+
       // Retry: reset a previously-failed payment so a fresh invoice is created
       if (payment.status === PaymentRecordStatus.FAILED) {
         if ((payment.failure?.retryCount ?? 0) >= MAX_CHARGE_ATTEMPTS) {
@@ -993,11 +999,6 @@ export class RentPaymentService {
         payment.status = PaymentRecordStatus.PENDING;
         payment.gatewayPaymentId = undefined;
         payment.failure = { ...payment.failure, retryCount: nextRetryCount };
-      }
-
-      const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
-      if (!payment.tenant.equals(tenantProfile._id)) {
-        throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
       }
 
       const paymentProcessor = await this.getActiveProcessorOrThrow(cuid);

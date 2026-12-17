@@ -6011,6 +6011,17 @@ describe('PaymentService — payPendingCharge — retry cap', () => {
     );
   });
 
+  it("refuses someone else's failed charge without resetting it or using up a retry", async () => {
+    const payment = makeFailedPayment(1);
+    (payment as any).tenant = new Types.ObjectId(); // another tenant's charge
+    mockPaymentDAO.findFirst.mockResolvedValue(payment as any);
+
+    await expect(paymentService.payPendingCharge(CUID, PYTUID, TENANT_USER_ID)).rejects.toThrow(
+      'You do not have permission to pay this charge'
+    );
+    expect(mockPaymentDAO.updateById).not.toHaveBeenCalled();
+  });
+
   it('sets failure.retryCount to 1 on the first retry (no prior failure object)', async () => {
     const payment = makeFailedPayment(undefined);
     (payment as any).tenant = tenantProfile._id;

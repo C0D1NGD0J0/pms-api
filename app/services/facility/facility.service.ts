@@ -2249,8 +2249,12 @@ export class FacilityService {
       set['unitOwner.facility.settledAt'] = null;
     }
 
-    await this.propertyUnitDAO.update({ _id: unit._id, cuid }, { $set: set });
-    const updatedUnit = await this.findOwnerUnit({ _id: unit._id, cuid });
+    // The update returns the unit as saved; unitOwner is hidden unless asked for
+    const updatedUnit = await this.propertyUnitDAO.update(
+      { _id: unit._id, cuid },
+      { $set: set },
+      { projection: '+unitOwner' }
+    );
     const facility = updatedUnit?.unitOwner?.facility;
 
     // Switching billing off doesn't close the wallet: open bills and any balance wait for

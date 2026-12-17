@@ -135,6 +135,25 @@ export class FacilityController {
     });
   }
 
+  async listChargeBatches(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const data = await this.facilityService.listChargeBatches(cuid, pid, this.requestingUser(req));
+    return res.status(httpStatusCodes.OK).json({ success: true, data });
+  }
+
+  async sendTopUpReminder(req: AppRequest, res: Response): Promise<Response> {
+    const { cuid, pid } = req.params;
+    const data = await this.facilityService.sendTopUpReminder(
+      cuid,
+      pid,
+      req.body.accountId,
+      req.context.currentuser!.sub
+    );
+    return res
+      .status(httpStatusCodes.OK)
+      .json({ success: true, data, message: t('facility.success.reminderSent') });
+  }
+
   async deleteChargeBatch(req: AppRequest, res: Response): Promise<Response> {
     const { cuid, pid, batchId } = req.params;
     await this.facilityService.deleteChargeBatch(cuid, pid, batchId, req.context.currentuser!.sub);

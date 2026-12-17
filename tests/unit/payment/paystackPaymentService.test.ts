@@ -442,6 +442,8 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
     const result = await service.confirmCheckout(payment as any, REFERENCE);
 
     expect(result).toEqual({ outcome: 'paid', status: PaymentRecordStatus.PAID });
+    // Settlement found it to pay; the status isn't read back afterwards
+    expect(paymentDAO.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it("doesn't show the tenant an error when only a step after recording the payment failed", async () => {
@@ -779,6 +781,17 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
     paymentDAO.update.mockResolvedValue({});
 
     await expect(service.reconcileProcessingCharge(payment as any)).resolves.toBe('paid');
+  });
+
+  it('asks Paystack about the charge once, not again while recording it', async () => {
+    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const payment = processing(30);
+    paymentDAO.findFirst.mockResolvedValue(payment);
+    paymentDAO.update.mockResolvedValue({});
+
+    await service.reconcileProcessingCharge(payment as any);
+
+    expect(paymentGatewayService.verifyPaystackTransaction).toHaveBeenCalledTimes(1);
   });
 
   it('reopens a failed charge as overdue and counts the attempt', async () => {

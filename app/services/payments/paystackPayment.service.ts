@@ -170,9 +170,19 @@ export class PaystackPaymentService {
     return { checkoutUrl: checkout.authorization_url };
   }
 
-  /** Records a Paystack transaction against its charge. Safe to call more than once. */
-  async settleTransaction(reference: string): Promise<PaystackSettleOutcome> {
-    const transaction = await this.paymentGatewayService.verifyPaystackTransaction(reference);
+  /**
+   * Records a Paystack transaction against its charge. Safe to call more than once. A caller that
+   * has just verified the transaction, or already holds the client's processor, passes them in.
+   */
+  async settleTransaction(
+    reference: string,
+    known: {
+      verified?: IPaystackTransaction;
+      processor?: IPaymentProcessorDocument | null;
+    } = {}
+  ): Promise<PaystackSettleOutcome> {
+    const transaction =
+      known.verified ?? (await this.paymentGatewayService.verifyPaystackTransaction(reference));
     if (transaction.status !== 'success') {
       return 'not_successful';
     }
@@ -197,7 +207,10 @@ export class PaystackPaymentService {
       return 'already_paid';
     }
 
-    const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
+    const processor =
+      known.processor !== undefined
+        ? known.processor
+        : await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     const mismatch = this.findMismatch(payment, transaction, processor);
     if (mismatch) {
       return this.flagForReview(payment, transaction, mismatch);
@@ -293,6 +306,9 @@ export class PaystackPaymentService {
       );
       outcome = 'paid';
     }
+    if (outcome === 'paid' || outcome === 'already_paid') {
+      return { outcome, status: PaymentRecordStatus.PAID };
+    }
     const current = await this.paymentDAO.findFirst({ _id: payment._id });
     return { outcome, status: (current?.status ?? payment.status) as PaymentRecordStatus };
   }
@@ -354,7 +370,7 @@ export class PaystackPaymentService {
     }
 
     if (transaction.status === 'success') {
-      return this.recordSavedCardCharge(payment, reference);
+      return this.recordSavedCardCharge(payment, reference, processor);
     }
 
     if (transaction.status === 'failed' || transaction.status === 'abandoned') {
@@ -418,11 +434,12 @@ export class PaystackPaymentService {
    */
   private async recordSavedCardCharge(
     payment: IPaymentDocument,
-    reference: string
+    reference: string,
+    processor: IPaymentProcessorDocument
   ): Promise<PaystackAutoChargeOutcome> {
     let outcome: PaystackSettleOutcome;
     try {
-      outcome = await this.settleTransaction(reference);
+      outcome = await this.settleTransaction(reference, { processor });
     } catch (error) {
       const recorded = await this.paymentDAO.findFirst({ _id: payment._id });
       if (recorded?.gatewayPaymentId === reference) {
@@ -485,7 +502,7 @@ export class PaystackPaymentService {
     }
 
     if (transaction?.status === 'success') {
-      const outcome = await this.settleTransaction(reference);
+      const outcome = await this.settleTransaction(reference, { verified: transaction });
       return outcome === 'needs_review' || outcome === 'not_found' ? 'needs_review' : 'paid';
     }
 

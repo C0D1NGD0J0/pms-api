@@ -1349,7 +1349,7 @@ export class PaymentCronService implements ICronProvider {
     };
 
     const processorCache = new Map<string, { accountId?: string } | null>();
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
 
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
@@ -1380,6 +1380,7 @@ export class PaymentCronService implements ICronProvider {
       totals.charged += result.charged;
       totals.failed += result.failed;
       totals.deferred += result.deferred;
+      totals.skipped += result.skipped;
     }
 
     this.log.info(totals, '[Cron] Auto-charge overdue maintenance payments complete');
@@ -1407,7 +1408,7 @@ export class PaymentCronService implements ICronProvider {
     };
 
     const processorCache = new Map<string, { accountId?: string } | null>();
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
 
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
@@ -1430,6 +1431,7 @@ export class PaymentCronService implements ICronProvider {
       totals.charged += result.charged;
       totals.failed += result.failed;
       totals.deferred += result.deferred;
+      totals.skipped += result.skipped;
     }
 
     this.log.info(totals, '[Cron] Auto-charge due rent payments complete');
@@ -1493,7 +1495,7 @@ export class PaymentCronService implements ICronProvider {
       deletedAt: null,
     };
 
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
       const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
@@ -1502,6 +1504,7 @@ export class PaymentCronService implements ICronProvider {
       totals.charged += result.charged;
       totals.failed += result.failed;
       totals.deferred += result.deferred;
+      totals.skipped += result.skipped;
     }
 
     this.log.info(totals, '[Cron] Auto-charge due Paystack card payments complete');
@@ -1631,10 +1634,12 @@ export class PaymentCronService implements ICronProvider {
     payments: IPaymentDocument[],
     context: string,
     chargePayment: (payment: IPaymentDocument) => Promise<AutoChargeOutcome>
-  ): Promise<{ charged: number; failed: number; deferred: number }> {
+  ): Promise<{ charged: number; failed: number; deferred: number; skipped: number }> {
     let charged = 0;
     let failed = 0;
     let deferred = 0;
+    // Not attempted (e.g. no saved card yet) — neither a charge nor a failure
+    let skipped = 0;
     const onlinePaymentsEnabled = new Map<string, boolean>();
 
     for (const payment of payments) {
@@ -1665,14 +1670,14 @@ export class PaymentCronService implements ICronProvider {
         const outcome = await chargePayment(current);
         if (outcome === 'charged') charged++;
         else if (outcome === 'deferred') deferred++;
-        else failed++;
+        else skipped++;
       } catch (err: any) {
         await this.recordAutoChargeFailure(payment, err, context);
         failed++;
       }
     }
 
-    return { charged, failed, deferred };
+    return { charged, failed, deferred, skipped };
   }
 
   private async recordAutoChargeFailure(

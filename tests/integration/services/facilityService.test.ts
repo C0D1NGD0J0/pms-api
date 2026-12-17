@@ -644,6 +644,27 @@ describe('FacilityService (integration)', () => {
       expect(rows[0].propertyId.toString()).toBe(property._id.toString());
     });
 
+    it('should look up profiles and balances once for the whole batch, not per unit', async () => {
+      const tenants = [
+        await createTenantWithLease(property),
+        await createTenantWithLease(property),
+        await createTenantWithLease(property),
+      ];
+      const profileLookups = jest.spyOn(profileDAO, 'findFirst');
+      const profileLists = jest.spyOn(profileDAO, 'list');
+      const balanceReads = jest.spyOn(facilityLedgerDAO, 'getBalancesForAccounts');
+
+      await chargeDiesel(
+        tenants.map((tenant) => ({ accountId: tenant.lease.luid, amountInCents: 5000 }))
+      );
+
+      expect(profileLookups).not.toHaveBeenCalled();
+      expect(profileLists).toHaveBeenCalledTimes(1);
+      // Once before the insert (previous balances), once after (alerts)
+      expect(balanceReads).toHaveBeenCalledTimes(2);
+      [profileLookups, profileLists, balanceReads].forEach((spy) => spy.mockRestore());
+    });
+
     it('should reject a lease that belongs to another property and write nothing', async () => {
       const tenantA = await createTenantWithLease(property);
       const otherProperty = await createFacilityProperty();

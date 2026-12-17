@@ -461,11 +461,12 @@ export class FacilityService {
     property: IPropertyDocument,
     periodStart: Date
   ): Promise<number> {
-    const billedProfileId = await this.getProfileIdForUser(account.billedUserId);
     const fixedItems = this.getEffectiveItems(property, account).filter(
       (item) => item.kind === FacilityItemKind.FIXED && item.amountInCents > 0
     );
     if (fixedItems.length === 0) return 0;
+
+    const billedProfileId = await this.getProfileIdForUser(account.billedUserId);
 
     const previousBalance = await this.facilityLedgerDAO.getBalance(
       account.cuid,
@@ -569,12 +570,13 @@ export class FacilityService {
     // Staff can't charge (or waive) their own wallet
     accounts.forEach((account) => preventTenantConflict(userId, account.billedUserId));
 
+    const profileIds = await this.getProfileIdsForAccounts(accounts);
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const charge of input.charges) {
       const account = accounts.find((a) => a.accountId === charge.accountId)!;
       entries.push({
         ...this.entryBase(account),
-        tenant: await this.getProfileIdForUser(account.billedUserId),
+        tenant: profileIds.get(account.billedUserId.toString()),
         type: FacilityEntryType.CHARGE,
         category: item.category,
         itemKey: item.key,
@@ -604,9 +606,7 @@ export class FacilityService {
 
     await this.facilityLedgerDAO.insertEntriesOnce(batch.entries);
 
-    for (const account of batch.accounts) {
-      await this.afterDebit(account, batch.property, previousBalances.get(account.accountId) ?? 0);
-    }
+    await this.afterDebitBatch(batch.accounts, batch.property, previousBalances);
 
     return { batchId: batch.batchId, count: batch.entries.length };
   }
@@ -806,6 +806,8 @@ export class FacilityService {
       item.key
     );
 
+    const profileIds = await this.getProfileIdsForAccounts(accounts);
+
     const batchId = generateShortUID();
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const reading of input.readings) {
@@ -830,7 +832,7 @@ export class FacilityService {
 
       entries.push({
         ...this.entryBase(account),
-        tenant: await this.getProfileIdForUser(account.billedUserId),
+        tenant: profileIds.get(account.billedUserId.toString()),
         type: FacilityEntryType.CHARGE,
         category: item.category,
         itemKey: item.key,
@@ -856,9 +858,7 @@ export class FacilityService {
 
     await this.facilityLedgerDAO.insertEntriesOnce(entries);
 
-    for (const account of accounts) {
-      await this.afterDebit(account, property, previousBalances.get(account.accountId) ?? 0);
-    }
+    await this.afterDebitBatch(accounts, property, previousBalances);
 
     return { batchId, count: entries.length };
   }
@@ -878,7 +878,11 @@ export class FacilityService {
     const account = await this.getEnrolledAccountOrThrow(cuid, wallet);
     preventTenantConflict(userId, account.billedUserId);
     const property = await this.getPropertyById(cuid, account.propertyId);
-    const previousBalance = await this.facilityLedgerDAO.getBalance(cuid, account.accountId);
+    const isDebit = input.amountInCents < 0 && !!property;
+    // Only a debit can trip a low-balance alert, so only a debit needs the balance before
+    const previousBalance = isDebit
+      ? await this.facilityLedgerDAO.getBalance(cuid, account.accountId)
+      : 0;
 
     await this.facilityLedgerDAO.insertEntriesOnce([
       {
@@ -893,14 +897,15 @@ export class FacilityService {
       },
     ]);
 
-    if (input.amountInCents < 0 && property) {
-      await this.afterDebit(account, property, previousBalance);
-    } else {
-      await this.publishWalletChange(account, property);
-    }
-
     // Read back rather than add up, so a concurrent change is reflected in the answer
-    return { balanceInCents: await this.facilityLedgerDAO.getBalance(cuid, account.accountId) };
+    const balanceAfterDebit = isDebit
+      ? await this.afterDebit(account, property!, previousBalance)
+      : undefined;
+    if (!isDebit) await this.publishWalletChange(account, property);
+    return {
+      balanceInCents:
+        balanceAfterDebit ?? (await this.facilityLedgerDAO.getBalance(cuid, account.accountId)),
+    };
   }
 
   /** Move-out settlement for a lease wallet, once the tenant has moved out. See settleAccount. */
@@ -1577,30 +1582,77 @@ export class FacilityService {
   }
 
   /** After money goes out: refresh screens, then alert when the balance first crosses a line. */
+  /** One wallet's version of afterDebitBatch; returns its new balance. */
   private async afterDebit(
     account: IFacilityAccount,
     property: IPropertyDocument,
     previousBalance: number
-  ): Promise<void> {
-    await this.publishWalletChange(account, property);
+  ): Promise<number | undefined> {
+    const balances = await this.afterDebitBatch(
+      [account],
+      property,
+      new Map([[account.accountId, previousBalance]])
+    );
+    return balances?.get(account.accountId);
+  }
+
+  /**
+   * After charging wallets on one property: refresh their views and alert anyone whose wallet
+   * just went low or owing. One staff lookup and one balance read cover the whole batch.
+   */
+  private async afterDebitBatch(
+    accounts: IFacilityAccount[],
+    property: IPropertyDocument,
+    previousBalances: Map<string, number>
+  ): Promise<Map<string, number> | undefined> {
+    if (accounts.length === 0) return new Map();
+    const { cuid } = accounts[0];
+
+    const viewers = await this.staffWhoCanViewWallet(cuid, property.assignedStaff ?? []).catch(
+      () => []
+    );
+    for (const account of accounts) {
+      await this.publishWalletChange(account, property, viewers);
+    }
 
     try {
       const threshold = property.facility?.lowBalanceThresholdInCents ?? 0;
-      const newBalance = await this.facilityLedgerDAO.getBalance(account.cuid, account.accountId);
-      const becameOwing = previousBalance >= 0 && newBalance < 0;
-      const becameLow = !becameOwing && previousBalance > threshold && newBalance <= threshold;
-      if (becameOwing || becameLow) {
-        await this.sendBalanceAlert(account, property, newBalance, becameOwing ? 'owing' : 'low');
+      const newBalances = await this.facilityLedgerDAO.getBalancesForAccounts(
+        cuid,
+        accounts.map((account) => account.accountId)
+      );
+      let alertStaff: string[] | undefined;
+      for (const account of accounts) {
+        const previousBalance = previousBalances.get(account.accountId) ?? 0;
+        const newBalance = newBalances.get(account.accountId) ?? 0;
+        const becameOwing = previousBalance >= 0 && newBalance < 0;
+        const becameLow = !becameOwing && previousBalance > threshold && newBalance <= threshold;
+        if (!becameOwing && !becameLow) continue;
+
+        alertStaff ??= await this.staffWhoCanViewWallet(cuid, [
+          ...(property.assignedStaff ?? []),
+          ...(property.managedBy ? [property.managedBy] : []),
+        ]);
+        await this.sendBalanceAlert(
+          account,
+          property,
+          newBalance,
+          becameOwing ? 'owing' : 'low',
+          alertStaff
+        );
       }
+      return newBalances;
     } catch (error) {
-      this.log.error({ error, accountId: account.accountId }, 'Facility low-balance check failed');
+      this.log.error({ error, cuid, property: property.pid }, 'Facility low-balance check failed');
+      return undefined;
     }
   }
 
   /** Live refresh signal (no amounts) to the wallet holder, assigned staff and managers. */
   private async publishWalletChange(
     account: IFacilityAccount,
-    property?: IPropertyDocument | null
+    property?: IPropertyDocument | null,
+    viewers?: string[]
   ): Promise<void> {
     const event = {
       resource: 'facility' as const,
@@ -1613,7 +1665,8 @@ export class FacilityService {
       ]);
       const directRecipients = [
         account.billedUserId.toString(),
-        ...(await this.staffWhoCanViewWallet(account.cuid, property?.assignedStaff ?? [])),
+        ...(viewers ??
+          (await this.staffWhoCanViewWallet(account.cuid, property?.assignedStaff ?? []))),
       ];
       for (const userId of new Set(directRecipients)) {
         await this.sseService.sendToUser(userId, account.cuid, event, 'resource-event');
@@ -1630,7 +1683,8 @@ export class FacilityService {
     account: IFacilityAccount,
     property: IPropertyDocument,
     balanceInCents: number,
-    kind: 'low' | 'owing'
+    kind: 'low' | 'owing',
+    staff: string[]
   ): Promise<void> {
     const unit = this.unitLabel(account, property);
     const balance = FinancialCalculator.formatCurrency(Math.abs(balanceInCents), account.currency);
@@ -1647,13 +1701,7 @@ export class FacilityService {
     );
 
     const billedUserId = account.billedUserId.toString();
-    const recipients = new Set<string>([
-      billedUserId,
-      ...(await this.staffWhoCanViewWallet(account.cuid, [
-        ...(property.assignedStaff ?? []),
-        ...(property.managedBy ? [property.managedBy] : []),
-      ])),
-    ]);
+    const recipients = new Set<string>([billedUserId, ...staff]);
 
     for (const recipient of recipients) {
       await this.notificationService.createNotification(
@@ -1855,6 +1903,24 @@ export class FacilityService {
     return account.leaseId
       ? { lease: account.leaseId }
       : { propertyId: account.propertyId, unitId: account.unitId };
+  }
+
+  /** Profile ids of the people billed, keyed by user id, in one lookup. */
+  private async getProfileIdsForAccounts(
+    accounts: IFacilityAccount[]
+  ): Promise<Map<string, Types.ObjectId>> {
+    const userIds = [...new Set(accounts.map((account) => account.billedUserId.toString()))];
+    const { items } = await this.profileDAO.list(
+      { user: { $in: userIds.map((id) => new Types.ObjectId(id)) } },
+      { projection: '_id user', limit: userIds.length }
+    );
+    const byUser = new Map(
+      items.map((profile) => [profile.user.toString(), profile._id as Types.ObjectId])
+    );
+    if (userIds.some((id) => !byUser.has(id))) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Tenant' }) });
+    }
+    return byUser;
   }
 
   private async getProfileIdForUser(userId: Types.ObjectId | string): Promise<Types.ObjectId> {

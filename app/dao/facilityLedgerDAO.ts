@@ -29,32 +29,32 @@ export class FacilityLedgerDAO
   }
 
   /**
-   * Inserts entries one by one and skips any that already exist (unique index hit), so a
+   * Inserts the entries in one write and skips any that already exist (unique index hit), so a
    * retried webhook or a re-run cron can never credit or charge twice.
    */
   async insertEntriesOnce(
     entries: Partial<IFacilityLedgerEntry>[]
   ): Promise<IFacilityLedgerEntryDocument[]> {
-    const inserted: IFacilityLedgerEntryDocument[] = [];
-    for (const entry of entries) {
-      try {
-        inserted.push(await this.ledgerModel.create(entry));
-      } catch (error: any) {
-        if (error?.code === 11000) {
-          this.log.info(
-            { accountId: entry.accountId, type: entry.type, itemKey: entry.itemKey },
-            'Facility ledger entry already exists — skipped'
-          );
-          continue;
-        }
-        this.log.error(
-          { error, accountId: entry.accountId },
-          'Error inserting facility ledger entry'
-        );
+    if (entries.length === 0) return [];
+    try {
+      return (await this.ledgerModel.insertMany(entries, {
+        ordered: false,
+      })) as unknown as IFacilityLedgerEntryDocument[];
+    } catch (error: any) {
+      const writeErrors: { code?: number; err?: { code?: number } }[] = error?.writeErrors ?? [];
+      const onlyDuplicates =
+        writeErrors.length > 0 &&
+        writeErrors.every((writeError) => (writeError.code ?? writeError.err?.code) === 11000);
+      if (!onlyDuplicates) {
+        this.log.error({ error }, 'Error inserting facility ledger entries');
         throw this.throwErrorHandler(error);
       }
+      this.log.info(
+        { skipped: writeErrors.length, accountIds: [...new Set(entries.map((e) => e.accountId))] },
+        'Facility ledger entries already exist — skipped'
+      );
+      return (error.insertedDocs ?? []) as IFacilityLedgerEntryDocument[];
     }
-    return inserted;
   }
 
   /** Balance = sum of every live entry for the wallet (positive = credit, negative = owing). */

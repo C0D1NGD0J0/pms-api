@@ -126,6 +126,15 @@ describe('FacilityService (integration)', () => {
   const leaseDAO = new LeaseDAO({ leaseModel: Lease });
   const expenseDAO = new ExpenseDAO({ expenseModel: Expense });
   const subscriptionDAO = new SubscriptionDAO();
+  const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
+  const userDAO = new UserDAO({ userModel: User });
+  const authCache = { invalidateCurrentUser: jest.fn() };
+  const s3Service = {
+    signFileUrls: jest.fn(async (items: any[]) =>
+      items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+    ),
+  };
+  const meterReadingAIService = { isEnabled: jest.fn(), extractReading: jest.fn() };
 
   let service: FacilityService;
   let property: IPropertyDocument;
@@ -155,7 +164,15 @@ describe('FacilityService (integration)', () => {
 
   const createFacilityProperty = async () => {
     const created = await createTestProperty(CUID, CLIENT_ID);
-    await Property.updateOne({ _id: created._id }, { $set: { facility: facilitySettings } });
+    // A real, connected manager: wallet alerts only go to people who can open the wallet
+    const manager = await createTestUser(CUID, {
+      roles: [ROLES.MANAGER],
+      email: faker.internet.email().toLowerCase(),
+    });
+    await Property.updateOne(
+      { _id: created._id },
+      { $set: { facility: facilitySettings, managedBy: manager._id } }
+    );
     return (await Property.findById(created._id))!;
   };
 
@@ -281,6 +298,11 @@ describe('FacilityService (integration)', () => {
       expenseDAO,
       sseService,
       leaseDAO,
+      clientDAO,
+      userDAO,
+      authCache,
+      s3Service,
+      meterReadingAIService,
     } as any);
   });
 
@@ -618,7 +640,8 @@ describe('FacilityService (integration)', () => {
       );
 
       expect(profileLookups).not.toHaveBeenCalled();
-      expect(profileLists).toHaveBeenCalledTimes(1);
+      // Once for the wallets' tenant profiles, once for the alerted staff's departments
+      expect(profileLists).toHaveBeenCalledTimes(2);
       // Once before the insert (previous balances), once after (alerts)
       expect(balanceReads).toHaveBeenCalledTimes(2);
       [profileLookups, profileLists, balanceReads].forEach((spy) => spy.mockRestore());
@@ -923,29 +946,6 @@ describe('FacilityService (integration)', () => {
       key: `facility/meter|||${luid}|||_1700000000000.jpg`,
       url: 'https://bucket/raw',
     });
-    const meterReadingAIService = { isEnabled: jest.fn(), extractReading: jest.fn() };
-    const s3Service = {
-      signFileUrls: jest.fn(async (items: any[]) =>
-        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
-      ),
-    };
-    const scanService = () =>
-      new FacilityService({
-        notificationService,
-        featureFlagService,
-        facilityLedgerDAO,
-        emitterService,
-        subscriptionDAO,
-        propertyDAO,
-        propertyUnitDAO,
-        profileDAO,
-        paymentDAO,
-        expenseDAO,
-        sseService,
-        leaseDAO,
-        meterReadingAIService,
-        s3Service,
-      } as any);
     const aiReads = (reading: number | null, confidence = 0.95) =>
       meterReadingAIService.extractReading.mockResolvedValue({
         success: true,
@@ -967,7 +967,7 @@ describe('FacilityService (integration)', () => {
       const before = await FacilityLedgerEntry.countDocuments();
       aiReads(112);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1002,7 +1002,7 @@ describe('FacilityService (integration)', () => {
         );
       }
       const scan = () =>
-        scanService().scanMeterReading(
+        service.scanMeterReading(
           CUID,
           property.pid,
           { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1023,7 +1023,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       aiReads(55, 0.4);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1040,7 +1040,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       meterReadingAIService.isEnabled.mockReturnValue(false);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1058,7 +1058,7 @@ describe('FacilityService (integration)', () => {
       const notEnrolled = await createTenantWithLease(property, { enabled: false });
       aiReads(10);
       const scan = (luid: string, itemKey: string) =>
-        scanService().scanMeterReading(
+        service.scanMeterReading(
           CUID,
           property.pid,
           { accountId: luid, itemKey },
@@ -1073,7 +1073,7 @@ describe('FacilityService (integration)', () => {
 
     it('saves the photo and the AI suggestion with the confirmed reading, and signs the link', async () => {
       const tenant = await createTenantWithLease(property);
-      const svc = scanService();
+      const svc = service;
 
       const { batchId } = await svc.recordMeterReadings(
         CUID,
@@ -1143,7 +1143,7 @@ describe('FacilityService (integration)', () => {
       const neighbour = await createTenantWithLease(property);
 
       await expect(
-        scanService().recordMeterReadings(
+        service.recordMeterReadings(
           CUID,
           property.pid,
           {
@@ -1434,7 +1434,11 @@ describe('FacilityService (integration)', () => {
         expenseDAO,
         sseService,
         leaseDAO,
-        userDAO: new UserDAO({ userModel: User }),
+        clientDAO,
+        userDAO,
+        authCache,
+        s3Service,
+        meterReadingAIService,
       } as any);
       const tenant = await createTenantWithLease(property);
 
@@ -2037,12 +2041,8 @@ describe('FacilityService (integration)', () => {
   // ── PM's own on/off (account settings) ─────────────────────────────────────
 
   describe('updateClientSetting', () => {
-    const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
-
     beforeEach(async () => {
       await Client.collection.insertOne({ cuid: CUID, displayName: 'Facility Co', settings: {} });
-      // The service reads the switch from the client; without clientDAO it treats it as on
-      (service as any).clientDAO = clientDAO;
     });
 
     it('should treat a client that never touched the switch as on', async () => {

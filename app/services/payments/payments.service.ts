@@ -1236,11 +1236,12 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * A verified manual facility top-up goes into the tenant's wallet. Unreviewed staff entries
-   * are skipped here and credited when a manager confirms them (reviewManualPayment).
+   * A verified manual facility top-up goes into the tenant's wallet; creditTopUp skips every
+   * other payment. Unreviewed staff entries are credited when a manager confirms them
+   * (reviewManualPayment).
    */
   private async creditFacilityWallet(payment: IPaymentDocument): Promise<void> {
-    if (!this.facilityService || payment.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    if (!this.facilityService) return;
     await this.facilityService.creditTopUp(payment).catch((err) => {
       this.log.error(
         { err, cuid: payment.cuid, pytuid: payment.pytuid },

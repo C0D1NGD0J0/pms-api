@@ -21,19 +21,15 @@ import { FacilityLedgerDAO } from '@dao/facilityLedgerDAO';
 import { EventEmitterService } from '@services/eventEmitter';
 import { generateShortUID, createLogger } from '@utils/index';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { getUserContact } from '@services/profile/profileHelpers';
+import { staffCanRead } from '@services/permission/permissionGrants';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
-import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { IPropertyUnitDocument } from '@interfaces/propertyUnit.interface';
 import { MeterReadingAIService } from '@services/ai/meterReadingAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
+import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
-import {
-  InternalServerError,
-  BadRequestError,
-  ForbiddenError,
-  NotFoundError,
-} from '@shared/customErrors';
 import {
   IPropertyFacilitySettings,
   FacilityBillingFrequency,
@@ -108,8 +104,7 @@ export interface IRequestingUser {
 }
 
 interface IConstructor {
-  // AI meter photo reading and signed photo links; optional for tests
-  meterReadingAIService?: MeterReadingAIService;
+  meterReadingAIService: MeterReadingAIService;
   notificationService: NotificationService;
   featureFlagService: FeatureFlagService;
   facilityLedgerDAO: FacilityLedgerDAO;
@@ -117,19 +112,15 @@ interface IConstructor {
   subscriptionDAO: SubscriptionDAO;
   propertyUnitDAO: PropertyUnitDAO;
   propertyDAO: PropertyDAO;
-  // Checks a linked expense belongs to the same client/property; optional for unit tests
-  expenseDAO?: ExpenseDAO;
+  expenseDAO: ExpenseDAO;
   profileDAO: ProfileDAO;
   paymentDAO: PaymentDAO;
   sseService: SSEService;
-  s3Service?: S3Service;
-  // Reads the PM's facility on/off setting; optional for tests (missing = on)
-  clientDAO?: ClientDAO;
-  // Refreshes cached sessions after the PM switches the facility wallet on/off; optional for tests
-  authCache?: AuthCache;
+  s3Service: S3Service;
+  clientDAO: ClientDAO;
+  authCache: AuthCache;
   leaseDAO: LeaseDAO;
-  // Resolves staff roles so alerts only reach people who can open the wallet; optional for tests
-  userDAO?: UserDAO;
+  userDAO: UserDAO;
 }
 
 // Settling the wallet only makes sense once the tenant has moved out
@@ -168,12 +159,12 @@ export class FacilityService {
   private readonly facilityLedgerDAO: FacilityLedgerDAO;
   private readonly featureFlagService: FeatureFlagService;
   private readonly notificationService: NotificationService;
-  private readonly expenseDAO?: ExpenseDAO;
-  private readonly userDAO?: UserDAO;
-  private readonly clientDAO?: ClientDAO;
-  private readonly authCache?: AuthCache;
-  private readonly meterReadingAIService?: MeterReadingAIService;
-  private readonly s3Service?: S3Service;
+  private readonly expenseDAO: ExpenseDAO;
+  private readonly userDAO: UserDAO;
+  private readonly clientDAO: ClientDAO;
+  private readonly authCache: AuthCache;
+  private readonly meterReadingAIService: MeterReadingAIService;
+  private readonly s3Service: S3Service;
 
   constructor({
     meterReadingAIService,
@@ -238,7 +229,6 @@ export class FacilityService {
   }
 
   private async isSwitchedOnByClient(cuid: string): Promise<boolean> {
-    if (!this.clientDAO) return true;
     const client = await this.clientDAO.getClientByCuid(cuid);
     return client?.settings?.facilityWallet?.enabled ?? true;
   }
@@ -261,10 +251,6 @@ export class FacilityService {
       }
     }
 
-    // Optional only so unit tests can leave it out; a missing DAO is a wiring bug, not a missing client
-    if (!this.clientDAO) {
-      throw new InternalServerError({ message: 'FacilityService: clientDAO is not registered' });
-    }
     const updated = await this.clientDAO.update(
       { cuid },
       { $set: { 'settings.facilityWallet.enabled': enabled } }
@@ -280,16 +266,14 @@ export class FacilityService {
   /** Menus are built from the cached current user, so everyone in the client gets a fresh one. */
   private async refreshClientSessions(cuid: string): Promise<void> {
     try {
-      if (this.userDAO && this.authCache) {
-        const { items: users } = await this.userDAO.getUsersByClientId(
-          cuid,
-          {},
-          { limit: 5000, projection: { _id: 1 } }
-        );
-        await Promise.allSettled(
-          users.map((user) => this.authCache!.invalidateCurrentUser(user._id.toString(), cuid))
-        );
-      }
+      const { items: users } = await this.userDAO.getUsersByClientId(
+        cuid,
+        {},
+        { limit: 5000, projection: { _id: 1 } }
+      );
+      await Promise.allSettled(
+        users.map((user) => this.authCache.invalidateCurrentUser(user._id.toString(), cuid))
+      );
       await this.sseService.broadcastToClient(
         cuid,
         { resource: 'clientSettings', action: 'facility-wallet-updated' },
@@ -635,7 +619,6 @@ export class FacilityService {
     property: IPropertyDocument,
     expenseId: string
   ): Promise<void> {
-    if (!this.expenseDAO) return;
     const expense = await this.expenseDAO.findFirst({
       _id: expenseId,
       cuid,
@@ -678,7 +661,7 @@ export class FacilityService {
       lastReadings.get(account.accountId)?.meterReading?.currentReading ?? null;
     const base = { photo, previousReading, unitLabel: item.meter.unitLabel };
 
-    if (!this.meterReadingAIService?.isEnabled()) {
+    if (!this.meterReadingAIService.isEnabled()) {
       return { ...base, suggestion: { reading: null, confidence: 0, warnings: ['unreadable'] } };
     }
 
@@ -764,7 +747,7 @@ export class FacilityService {
         unitNumber: account.unitNumber,
         lastReading: last?.meterReading?.currentReading ?? null,
         lastReadingDate: last?.createdAt ?? null,
-        ratePerUnitInCents: this.getEffectiveRate(item),
+        ratePerUnitInCents: item.meter?.ratePerUnitInCents ?? 0,
       });
     }
 
@@ -822,7 +805,7 @@ export class FacilityService {
       }
 
       const usage = reading.currentReading - previousReading;
-      const rate = this.getEffectiveRate(item);
+      const rate = item.meter?.ratePerUnitInCents ?? 0;
       const amountInCents = Math.round(usage * rate);
 
       entries.push({
@@ -1281,20 +1264,10 @@ export class FacilityService {
 
   /** Name, email and phone of the property's manager, for the owner portal. */
   private async getManagerContact(managerId: Types.ObjectId | string) {
-    const profile = (await this.profileDAO.findFirst(
-      { user: managerId },
-      {
-        select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-        populate: { path: 'user', select: 'email' },
-      }
-    )) as any;
-    if (!profile) return null;
-    return {
-      fullName:
-        `${profile.personalInfo?.firstName ?? ''} ${profile.personalInfo?.lastName ?? ''}`.trim(),
-      email: profile.user?.email ?? null,
-      phoneNumber: profile.personalInfo?.phoneNumber ?? null,
-    };
+    const contact = await getUserContact(this.profileDAO, managerId);
+    if (!contact) return null;
+    const { fullName, email, phoneNumber } = contact;
+    return { fullName, email, phoneNumber };
   }
 
   /** Balance, status, items and recent entries of one wallet — shared by tenant and owner views. */
@@ -1478,7 +1451,7 @@ export class FacilityService {
     const photos = entries
       .map((entry) => entry.meterReading?.photo)
       .filter((photo): photo is { key: string; url?: string } => !!photo?.key);
-    if (photos.length > 0 && this.s3Service) {
+    if (photos.length > 0) {
       await this.s3Service.signFileUrls(photos);
     }
     return entries;
@@ -1550,10 +1523,6 @@ export class FacilityService {
     }
 
     return { toppedUpInCents, spentInCents, spentByCategory };
-  }
-
-  private getEffectiveRate(item: IFacilityItem): number {
-    return item.meter?.ratePerUnitInCents ?? 0;
   }
 
   private entryBase(account: IFacilityAccount) {
@@ -1722,7 +1691,7 @@ export class FacilityService {
     userIds: (Types.ObjectId | string)[]
   ): Promise<string[]> {
     const uniqueIds = [...new Set(userIds.map((id) => id.toString()))];
-    if (uniqueIds.length === 0 || !this.userDAO) return uniqueIds;
+    if (uniqueIds.length === 0) return uniqueIds;
 
     const { items: users } = await this.userDAO.list(
       { _id: { $in: uniqueIds }, cuids: { $elemMatch: { cuid, isConnected: true } } },
@@ -1750,9 +1719,7 @@ export class FacilityService {
           return true;
         }
         if (!roles.includes(ROLES.STAFF)) return false;
-        const grants =
-          getStaffGrantSet(departmentByUser.get(user._id.toString()))['facility'] ?? [];
-        return grants.some((grant) => grant.startsWith('read:'));
+        return staffCanRead('facility', departmentByUser.get(user._id.toString()));
       })
       .map((user) => user._id.toString());
   }

@@ -368,18 +368,6 @@ export class MaintenanceRequestService {
     const currentuser = ctx.currentuser;
     const { cuid } = ctx.request.params;
 
-    if (currentuser.client.role === ROLES.TENANT) {
-      const anyActiveLease = await this.leaseDAO.findFirst({
-        cuid,
-        tenantId: new Types.ObjectId(currentuser.sub),
-        status: LeaseStatus.ACTIVE,
-        deletedAt: null,
-      });
-      if (!anyActiveLease) {
-        throw new ForbiddenError({ message: t('maintenance.errors.noActiveLease') });
-      }
-    }
-
     const property = await this.propertyDAO.findFirst({
       pid: data.pid,
       cuid,
@@ -453,24 +441,18 @@ export class MaintenanceRequestService {
     // Employees (staff/manager/admin) cannot create MRs on properties they personally
     // occupy — prevents gaming the system by filing requests on their own unit via staff access.
     if (ROLE_GROUPS.EMPLOYEE_ROLES.includes(currentuser.client.role as any)) {
-      const [asPrimaryTenant, asCoTenant] = await Promise.all([
-        this.leaseDAO.findFirst({
-          cuid,
-          'property.id': property._id,
-          tenantId: new Types.ObjectId(currentuser.sub),
-          status: LeaseStatus.ACTIVE,
-          deletedAt: null,
-        }),
-        this.leaseDAO.findFirst({
-          cuid,
-          'property.id': property._id,
-          'coTenants.email': currentuser.email,
-          status: LeaseStatus.ACTIVE,
-          deletedAt: null,
-        }),
-      ]);
+      const conflictLease = await this.leaseDAO.findFirst({
+        cuid,
+        'property.id': property._id,
+        status: LeaseStatus.ACTIVE,
+        deletedAt: null,
+        $or: [
+          { tenantId: new Types.ObjectId(currentuser.sub) },
+          { 'coTenants.email': currentuser.email },
+        ],
+      });
 
-      if (asPrimaryTenant || asCoTenant) {
+      if (conflictLease) {
         throw new ForbiddenError({ message: t('maintenance.errors.staffCannotCreateForOwnUnit') });
       }
     }

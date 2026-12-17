@@ -841,7 +841,8 @@ export class LeaseService {
       if (response.documents?.length) {
         await this.s3Service.signFileUrls(response.documents as any[]);
       }
-      response.activity = constructActivityFeed(lease);
+      // The feed names staff and shows approval and rejection notes, so tenants don't get it
+      response.activity = userRole === IUserRole.TENANT ? [] : constructActivityFeed(lease);
       response.timeline = buildLeaseTimeline(lease);
       response.permissions = getUserPermissions(lease, cxt.currentuser!);
       response.financialSummary = calculateFinancialSummary(lease, leasePayments || []);
@@ -2002,13 +2003,18 @@ export class LeaseService {
 
   async getLeaseStats(
     cuid: string,
-    filters: { pid?: string; startDate?: Date; endDate?: Date } = {}
+    filters: { pid?: string; startDate?: Date; endDate?: Date } = {},
+    currentuser?: ICurrentUser
   ): IPromiseReturnedData<any> {
     this.log.info(`Getting lease statistics for client ${cuid}`, { filters });
 
     try {
       const { pid, startDate, endDate } = filters;
       const statsFilters: Record<string, unknown> = {};
+      // A tenant only ever counts their own leases, never the whole portfolio
+      if (currentuser?.client?.role === IUserRole.TENANT) {
+        statsFilters.tenantId = new Types.ObjectId(currentuser.sub);
+      }
       // Leases whose term overlaps the requested window
       if (endDate) statsFilters['duration.startDate'] = { $lte: endDate };
       if (startDate) statsFilters['duration.endDate'] = { $gte: startDate };

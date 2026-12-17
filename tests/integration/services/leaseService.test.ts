@@ -2011,6 +2011,66 @@ describe('LeaseService Integration Tests - Read Operations', () => {
 
       await expect(leaseService.getLeaseById(mockContext, 'non-existent-luid')).rejects.toThrow();
     });
+
+    it('leaves the activity feed (staff names, approval notes) out for the tenant', async () => {
+      const asRole = (user: any, role: string) =>
+        ({
+          request: { params: { cuid: testClient.cuid } },
+          currentuser: {
+            uid: user.uid,
+            sub: user._id.toString(),
+            client: { cuid: testClient.cuid, role },
+          },
+        }) as any;
+
+      const managerView = await leaseService.getLeaseById(
+        asRole(testManager, ROLES.ADMIN),
+        testLease.luid
+      );
+      const tenantView = await leaseService.getLeaseById(
+        asRole(testTenant, ROLES.TENANT),
+        testLease.luid
+      );
+
+      expect(managerView.data.activity.length).toBeGreaterThan(0);
+      expect(tenantView.data.activity).toEqual([]);
+    });
+  });
+
+  describe('getLeaseStats', () => {
+    it("counts only the tenant's own leases for a tenant", async () => {
+      await Lease.create({
+        ...testLease.toObject(),
+        _id: new Types.ObjectId(),
+        luid: `lease-other-${Date.now()}`,
+        leaseNumber: `LEASE-OTHER-${Date.now()}`,
+        tenantId: new Types.ObjectId(),
+        status: LeaseStatus.DRAFT,
+        signatures: [],
+        eSignature: undefined,
+      });
+      const asRole = (user: any, role: string) =>
+        ({ sub: user._id.toString(), client: { cuid: testClient.cuid, role } }) as any;
+
+      const managerStats = await leaseService.getLeaseStats(
+        testClient.cuid,
+        {},
+        asRole(testManager, ROLES.ADMIN)
+      );
+      const tenantStats = await leaseService.getLeaseStats(
+        testClient.cuid,
+        {},
+        asRole(testTenant, ROLES.TENANT)
+      );
+      const tenantLeaseCount = await Lease.countDocuments({
+        cuid: testClient.cuid,
+        tenantId: testTenant._id,
+        deletedAt: null,
+      });
+
+      expect(managerStats.data.totalLeases).toBeGreaterThan(tenantStats.data.totalLeases);
+      expect(tenantStats.data.totalLeases).toBe(tenantLeaseCount);
+    });
   });
 
   describe('getFilteredLeases', () => {

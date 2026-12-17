@@ -513,20 +513,21 @@ export class PaymentService implements ICronProvider {
         throw new NotFoundError({ message: 'Payment not found' });
       }
 
-      // Role-based ownership enforcement — external roles may only read their own records
+      // External roles may only read their own records. Someone else's payment answers the same
+      // 404 as a missing one, so a pytuid can't be probed to learn whether it exists.
       const callerRole = context?.currentuser?.client?.role;
       if (callerRole === ROLES.TENANT || callerRole === ROLES.OWNER) {
         const callerProfile = await this.profileDAO.findFirst({
           user: new Types.ObjectId(context!.currentuser.sub),
         });
         if (!callerProfile || !payment.tenant?._id?.equals(callerProfile._id)) {
-          throw new ForbiddenError({ message: 'You do not have permission to view this payment' });
+          throw new NotFoundError({ message: 'Payment not found' });
         }
       } else if (callerRole === 'vendor') {
         // Vendor payouts are tracked on Invoice documents; no direct payment records use vendorId.
         // A vendor may only read a payment record if it is explicitly linked to them via vendorId.
         if (!payment.vendorId || payment.vendorId.toString() !== context!.currentuser.sub) {
-          throw new ForbiddenError({ message: 'You do not have permission to view this payment' });
+          throw new NotFoundError({ message: 'Payment not found' });
         }
       }
 

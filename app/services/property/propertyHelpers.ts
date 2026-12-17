@@ -6,8 +6,13 @@ import type { MediaUploadService } from '@services/mediaUpload';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
 import type { PermissionService } from '@services/permission/permission.service';
-import { IPropertyDocument, IPendingChanges } from '@interfaces/property.interface';
 import { PermissionResource, PermissionAction, PermissionScope } from '@interfaces/utils.interface';
+import {
+  IOwnershipHistoryEntry,
+  IPropertyDocument,
+  IPendingChanges,
+  IPropertyOwner,
+} from '@interfaces/property.interface';
 import {
   IMMUTABLE_PROPERTY_FIELDS_WITH_LEASE_HISTORY,
   OPERATIONAL_PROPERTY_FIELDS,
@@ -557,4 +562,36 @@ export const mergePendingFieldChanges = (
         : value;
   }
   return merged;
+};
+
+/**
+ * The ownership-history entry to record when an update replaces the property's owner, or null
+ * when the owner is unchanged. Owner edits are often partial (e.g. only bank details), so only
+ * the identifying fields that were sent are compared. The outgoing owner's period starts where
+ * the previous history entry ended, or at the property's creation for the first entry.
+ */
+export const buildOwnershipHistoryEntry = (
+  property: Pick<IPropertyDocument, 'owner' | 'ownershipHistory' | 'createdAt'>,
+  newOwner: Partial<IPropertyOwner> | undefined,
+  recordedBy: Types.ObjectId,
+  transferNote: string
+): IOwnershipHistoryEntry | null => {
+  const currentOwner = property.owner;
+  if (!newOwner || !currentOwner) return null;
+
+  const ownerChanged = (['name', 'email', 'type'] as const).some(
+    (field) => newOwner[field] !== undefined && newOwner[field] !== currentOwner[field]
+  );
+  if (!ownerChanged) return null;
+
+  const history = property.ownershipHistory ?? [];
+  const lastEntry = history.length ? history[history.length - 1] : null;
+  return {
+    owner: currentOwner,
+    effectiveFrom: lastEntry?.effectiveTo || property.createdAt || new Date(),
+    effectiveTo: new Date(),
+    transferNote,
+    recordedBy,
+    recordedAt: new Date(),
+  };
 };

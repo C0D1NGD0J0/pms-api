@@ -349,7 +349,7 @@ export class LeaseController {
 
     this.log.info(`Getting lease statistics for client ${cuid}`);
 
-    const result = await this.leaseService.getLeaseStats(cuid, filters);
+    const result = await this.leaseService.getLeaseStats(cuid, filters, req.context.currentuser);
 
     res.status(httpStatusCodes.OK).json(result);
   };

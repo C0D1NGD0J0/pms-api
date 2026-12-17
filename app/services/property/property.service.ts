@@ -112,6 +112,7 @@ import {
   validateOccupancyStatusChange,
   getAccessiblePropertyFilter,
   cleanUpRemovedPropertyMedia,
+  buildOwnershipHistoryEntry,
   filterPropertyByDepartment,
   splitStaffPropertyChanges,
   mergePendingFieldChanges,
@@ -1217,6 +1218,8 @@ export class PropertyService implements ICronProvider {
           message: t('common.success.retrieved', { resource: 'Property' }),
         };
       }
+
+      return this.buildTenantPropertyResponse(property);
     }
 
     const unitInfo = await this.getUnitInfoForProperty(property);
@@ -1513,6 +1516,52 @@ export class PropertyService implements ICronProvider {
   }
 
   /**
+   * What a current tenant may see of their property: the basics and who manages it. Never the
+   * portfolio metrics, other tenants' leases, payments or maintenance, staff or documents.
+   */
+  private async buildTenantPropertyResponse(
+    property: IPropertyDocument
+  ): Promise<ISuccessReturnData<IPropertyWithUnitInfo>> {
+    let manager = null;
+    if (property.managedBy) {
+      const managerProfile = await this.profileDAO.findFirst(
+        { user: property.managedBy, deletedAt: null },
+        {
+          select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
+          populate: { path: 'user', select: 'email' },
+        }
+      );
+      if (managerProfile) {
+        manager = {
+          fullName:
+            `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
+          email: (managerProfile as any).user?.email || '',
+          phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+        };
+      }
+    }
+
+    const images = property.toObject ? property.toObject().images : property.images;
+    if (images?.length) await this.s3Service.signFileUrls(images);
+
+    return {
+      success: true,
+      data: {
+        property: {
+          pid: property.pid,
+          name: property.name,
+          address: property.address,
+          propertyType: property.propertyType,
+          specifications: property.specifications,
+          images: images ?? [],
+          manager,
+        } as unknown as IPropertyDocument,
+      },
+      message: t('common.success.retrieved', { resource: 'Property' }),
+    };
+  }
+
+  /**
    * Build jurisdiction compliance reference data from a property document (reads
    * `address.state`). See `buildComplianceForState` for the core logic.
    */
@@ -1631,7 +1680,8 @@ export class PropertyService implements ICronProvider {
     }
 
     // owner is select: false — needed for ownership history and to re-verify a moved address
-    const selectOpts = updateData.owner || updateData.address ? { select: '+owner' } : {};
+    const selectOpts =
+      updateData.owner || updateData.address ? { select: '+owner +ownershipHistory' } : {};
     const property = await this.propertyDAO.findFirst({ pid, cuid, deletedAt: null }, selectOpts);
     if (!property) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Property' }) });
@@ -1766,17 +1816,13 @@ export class PropertyService implements ICronProvider {
         ...(overrideMessage && { notes: `Direct update${overrideMessage}` }),
       };
 
-      // Preserve ownership history when owner changes
-      if (cleanUpdateData.owner && property.owner) {
-        updateOperation.$push.ownershipHistory = {
-          owner: property.owner,
-          effectiveFrom: property.createdAt || new Date(),
-          effectiveTo: new Date(),
-          transferNote: 'Ownership updated',
-          recordedBy: actorId,
-          recordedAt: new Date(),
-        };
-      }
+      const ownershipEntry = buildOwnershipHistoryEntry(
+        property,
+        cleanUpdateData.owner,
+        actorId,
+        'Ownership updated'
+      );
+      if (ownershipEntry) updateOperation.$push.ownershipHistory = ownershipEntry;
     } else if (heldFields.length) {
       updateOperation.$set.pendingChanges = this.buildStaffPendingChanges(
         ctx.currentuser,

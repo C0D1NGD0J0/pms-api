@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   # Every PR, whatever its base (e.g. task/* → feat/*), so the required checks run before merge
   pull_request:
     types: [opened, synchronize, reopened, labeled]

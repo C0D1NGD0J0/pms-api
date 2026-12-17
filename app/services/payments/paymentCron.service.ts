@@ -1463,48 +1463,49 @@ export class PaymentCronService implements ICronProvider {
     )) {
       if (!timezoneCuids || timezoneCuids.includes(processor.cuid)) cuids.push(processor.cuid);
     }
-    if (cuids.length === 0) return;
-
-    const autoDebitLeaseIds: unknown[] = [];
-    for await (const lease of iterateInPages(
-      this.leaseDAO,
-      {
-        cuid: { $in: cuids },
-        status: LeaseStatus.ACTIVE,
-        'fees.acceptedPaymentMethod': 'auto-debit',
-        deletedAt: null,
-      },
-      { projection: '_id' },
-      1000
-    )) {
-      autoDebitLeaseIds.push(lease._id);
-    }
-    if (autoDebitLeaseIds.length === 0) return;
-
-    const filter = {
-      paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
-      status: { $in: CHARGEABLE_STATUSES },
-      isManualEntry: false,
-      cuid: { $in: cuids },
-      lease: { $in: autoDebitLeaseIds },
-      // null also matches a missing field: Paystack charges get no gateway id until paid
-      gatewayPaymentId: null,
-      gatewayChargeId: { $exists: false },
-      dueDate: { $lt: startOfLocalTomorrow },
-      'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
-      deletedAt: null,
-    };
-
+    // One client at a time, so the lease list in each query stays the size of one portfolio
     const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
-    for await (const batch of this.iteratePaymentBatches(filter)) {
-      totals.total += batch.length;
-      const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
-        this.chargePaystackCard(payment)
-      );
-      totals.charged += result.charged;
-      totals.failed += result.failed;
-      totals.deferred += result.deferred;
-      totals.skipped += result.skipped;
+    for (const cuid of cuids) {
+      const autoDebitLeaseIds: unknown[] = [];
+      for await (const lease of iterateInPages(
+        this.leaseDAO,
+        {
+          cuid,
+          status: LeaseStatus.ACTIVE,
+          'fees.acceptedPaymentMethod': 'auto-debit',
+          deletedAt: null,
+        },
+        { projection: '_id' },
+        1000
+      )) {
+        autoDebitLeaseIds.push(lease._id);
+      }
+      if (autoDebitLeaseIds.length === 0) continue;
+
+      const filter = {
+        paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
+        status: { $in: CHARGEABLE_STATUSES },
+        isManualEntry: false,
+        cuid,
+        lease: { $in: autoDebitLeaseIds },
+        // null also matches a missing field: Paystack charges get no gateway id until paid
+        gatewayPaymentId: null,
+        gatewayChargeId: { $exists: false },
+        dueDate: { $lt: startOfLocalTomorrow },
+        'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
+        deletedAt: null,
+      };
+
+      for await (const batch of this.iteratePaymentBatches(filter)) {
+        totals.total += batch.length;
+        const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
+          this.chargePaystackCard(payment)
+        );
+        totals.charged += result.charged;
+        totals.failed += result.failed;
+        totals.deferred += result.deferred;
+        totals.skipped += result.skipped;
+      }
     }
 
     this.log.info(totals, '[Cron] Auto-charge due Paystack card payments complete');

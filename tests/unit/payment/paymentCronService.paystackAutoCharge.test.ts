@@ -105,14 +105,14 @@ describe('PaymentCronService — automatic Paystack card charges', () => {
 
     await service.autoChargeDueRentPayments('Africa/Lagos');
 
-    // Only this timezone's client, and only its auto-debit leases
+    // Only this timezone's client (one client per query), and only its auto-debit leases
     expect(leaseDAO.list.mock.calls[0][0]).toMatchObject({
-      cuid: { $in: [NG_CUID] },
+      cuid: NG_CUID,
       'fees.acceptedPaymentMethod': 'auto-debit',
     });
     const query = paystackPaymentQuery(paymentDAO);
     expect(query).toMatchObject({
-      cuid: { $in: [NG_CUID] },
+      cuid: NG_CUID,
       lease: { $in: [AUTO_DEBIT_LEASE_ID] },
       gatewayPaymentId: null,
       isManualEntry: false,

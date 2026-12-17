@@ -2,7 +2,7 @@ import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { CircuitBreakerOpenError } from '@utils/index';
 import { EventTypes } from '@interfaces/events.interface';
-import { ServiceUnavailableError, BadRequestError } from '@shared/customErrors';
+import { ServiceUnavailableError, BadRequestError, ForbiddenError } from '@shared/customErrors';
 import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
@@ -598,10 +598,15 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     });
     expect(charge.reference).toMatch(/^psk-[a-f0-9]{20}$/);
     expect(JSON.parse(charge.metadata)).toMatchObject({ pytuid: PYTUID, cuid: CUID });
-    // Claimed before charging, only while the charge is still open
-    expect(paymentDAO.update.mock.calls[0][0]).toMatchObject({
+    // Claimed before charging, only while the charge is still open and no other attempt holds it
+    const claimFilter = paymentDAO.update.mock.calls[0][0];
+    expect(claimFilter).toMatchObject({
       status: { $in: [PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE] },
     });
+    expect(claimFilter.$or).toEqual([
+      { chargedAt: null },
+      { chargedAt: { $lt: expect.any(Date) } },
+    ]);
     expect(paymentGatewayService.verifyPaystackTransaction).toHaveBeenCalledWith(charge.reference);
   });
 
@@ -651,9 +656,10 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('declined');
+    // Only this attempt's own claim is cleared, so a checkout opened since then survives
     expect(paymentDAO.update).toHaveBeenLastCalledWith(
-      { _id: expect.anything() },
-      { $unset: { cardCheckoutSessionId: '' } }
+      { _id: expect.anything(), cardCheckoutSessionId: expect.stringMatching(/^psk-/) },
+      { $unset: { cardCheckoutSessionId: '', chargedAt: '' } }
     );
     expect(paymentGatewayService.verifyPaystackTransaction).not.toHaveBeenCalled();
   });
@@ -707,7 +713,7 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
   });
 
   it('leaves the charge for the reconcile when a timeout leaves the result unknown', async () => {
@@ -721,6 +727,26 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     expect(lastUpdate(paymentDAO)).toEqual({ $set: { status: PaymentRecordStatus.PROCESSING } });
   });
 
+  it('reopens the charge without counting a failed attempt when Paystack is switched off', async () => {
+    const { service, paymentDAO, paymentGatewayService } = makeService();
+    paymentDAO.update.mockResolvedValue({});
+    paymentGatewayService.chargeSavedCard.mockRejectedValue(
+      new ForbiddenError({ message: 'Online payments are unavailable' })
+    );
+
+    await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
+    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
+  });
+
+  it('does not charge while another attempt holds the charge', async () => {
+    const { service, paymentDAO, paymentGatewayService } = makeService();
+    // The claim matches nothing: a concurrent "pay now" or cron run claimed it first
+    paymentDAO.update.mockResolvedValueOnce(null);
+
+    await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('no_saved_card');
+    expect(paymentGatewayService.chargeSavedCard).not.toHaveBeenCalled();
+  });
+
   it('passes on a rejected charge request as a failed attempt', async () => {
     const { service, paymentDAO, paymentGatewayService } = makeService();
     paymentDAO.update.mockResolvedValue({});
@@ -729,7 +755,7 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).rejects.toBeInstanceOf(BadRequestError);
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
   });
 });
 

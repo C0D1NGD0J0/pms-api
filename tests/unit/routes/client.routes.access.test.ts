@@ -46,7 +46,7 @@ const clientDAO = {
 };
 const clientService = new ClientService({
   clientDAO,
-  paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) },
+  paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(null) },
   permissionService,
 } as any);
 

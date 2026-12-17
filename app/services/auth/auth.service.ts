@@ -1312,11 +1312,7 @@ export class AuthService {
       }
 
       // ownerType may be absent on legacy documents created before the field was added
-      const processor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: { $in: ['client', null] } as any,
-        deletedAt: null,
-      });
+      const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!processor) {
         throw new NotFoundError({
           message: t('common.errors.operationFailedContact', { action: 'process payment' }),
@@ -1483,11 +1479,7 @@ export class AuthService {
       throw new BadRequestError({ message: t('auth.errors.tenantOnlyViewPaymentMethods') });
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: { $in: ['client', null] } as any,
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor) {
       const provider = await this.paymentGatewayService.getProviderForClient(cuid);
       return {
@@ -1586,11 +1578,7 @@ export class AuthService {
       throw new BadRequestError({ message: t('auth.errors.tenantOnlyRemovePaymentMethods') });
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: { $in: ['client', null] } as any,
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor) {
       throw new NotFoundError({
         message: t('common.errors.operationFailedContact', { action: 'process payment' }),

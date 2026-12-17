@@ -1167,7 +1167,7 @@ export class PaymentCronService implements ICronProvider {
     cache: Map<string, { accountId?: string; chargesEnabled?: boolean; provider?: string } | null>
   ): Promise<{ accountId?: string; chargesEnabled?: boolean; provider?: string } | null> {
     if (!cache.has(cuid)) {
-      const processor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       cache.set(cuid, processor ?? null);
     }
     return cache.get(cuid) ?? null;
@@ -1816,7 +1816,7 @@ export class PaymentCronService implements ICronProvider {
       throw new Error(`Tenant profile not found for userId ${tenantUserId}`);
     }
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
       throw new Error('Payment account not configured or not ready for charges');
     }

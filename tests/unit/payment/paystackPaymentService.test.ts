@@ -57,7 +57,7 @@ const makeService = () => {
     update: jest.fn(),
     updateById: jest.fn().mockResolvedValue({}),
   };
-  const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(processor) };
+  const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(processor) };
   const profileDAO = {
     update: jest.fn().mockResolvedValue({}),
     findFirst: jest.fn().mockResolvedValue({

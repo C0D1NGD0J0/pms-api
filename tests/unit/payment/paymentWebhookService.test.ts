@@ -62,6 +62,7 @@ const makeMocks = () => {
   };
   const paymentProcessorDAO = {
     findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_pm' }),
+    findClientProcessor: jest.fn().mockResolvedValue({ accountId: 'acct_pm' }),
     update: jest.fn().mockResolvedValue({}),
   };
   const invoiceDAO = {

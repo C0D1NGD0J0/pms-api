@@ -180,7 +180,7 @@ export class ClientService {
 
     // ── Immutable field guard: block changes once payment infrastructure exists ──
     // Locked fields must not be sent at all (even unchanged); the UI omits them from the payload.
-    const processor = await this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (processor) {
       const locked: string[] = [];
       if (updateData.companyProfile?.companyAddress !== undefined) locked.push('company address');

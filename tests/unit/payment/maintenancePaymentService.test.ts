@@ -60,7 +60,7 @@ function buildService() {
     profileDAO: { getProfileByUserId: jest.fn() },
     clientDAO: { findFirst: jest.fn() },
     subscriptionDAO: { findFirst: jest.fn() },
-    paymentProcessorDAO: { findFirst: jest.fn(), findByVuid: jest.fn() },
+    paymentProcessorDAO: { findClientProcessor: jest.fn(), findByVuid: jest.fn() },
     vendorDAO: { findFirst: jest.fn() },
     leaseDAO: { getActiveLeaseByTenant: jest.fn(), findFirst: jest.fn() },
     propertyUnitDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) },
@@ -100,7 +100,7 @@ describe('MaintenancePaymentService - chargeForMaintenance', () => {
     mocks.subscriptionDAO.findFirst.mockReturnValue(
       Promise.resolve({ status: 'active', planName: 'growth' })
     );
-    mocks.paymentProcessorDAO.findFirst.mockReturnValue(
+    mocks.paymentProcessorDAO.findClientProcessor.mockReturnValue(
       Promise.resolve({ accountId: 'acct_pm', chargesEnabled: true })
     );
     mocks.profileDAO.getProfileByUserId.mockReturnValue(
@@ -425,7 +425,7 @@ describe('MaintenancePaymentService - payVendor claim and refunds', () => {
       Promise.resolve(makeInvoice({ submittedBy: VENDOR_USER_ID }))
     );
     mocks.invoiceDAO.update.mockReturnValue(Promise.resolve({ vendorPayoutStatus: 'processing' }));
-    mocks.paymentProcessorDAO.findFirst.mockReturnValue(
+    mocks.paymentProcessorDAO.findClientProcessor.mockReturnValue(
       Promise.resolve({ accountId: 'acct_pm', chargesEnabled: true })
     );
     mocks.userDAO.findFirst.mockReturnValue(
@@ -597,7 +597,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
     );
     // The claim returns the claimed invoice; later updates succeed
     mocks.invoiceDAO.update.mockResolvedValue({ vendorPayoutStatus: 'processing' });
-    mocks.paymentProcessorDAO.findFirst.mockResolvedValue({
+    mocks.paymentProcessorDAO.findClientProcessor.mockResolvedValue({
       accountId: 'ACCT_landlord',
       chargesEnabled: true,
       provider: 'paystack',
@@ -636,11 +636,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   it("uses the landlord's own account and the vendor's Paystack bank account", async () => {
     await service.payVendor(CUID, MRUID);
 
-    expect(mocks.paymentProcessorDAO.findFirst).toHaveBeenCalledWith({
-      cuid: CUID,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    expect(mocks.paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(CUID);
     expect(mocks.paymentProcessorDAO.findByVuid).toHaveBeenCalledWith('VUID-1', 'paystack');
     expect(gateway.createTransfer).not.toHaveBeenCalled();
   });

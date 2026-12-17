@@ -1716,10 +1716,7 @@ export class SubscriptionService {
   private async syncPayoutSchedule(cuid: string, newStatus: ISubscriptionStatus): Promise<void> {
     try {
       // The client's own processor — vendor processors also carry the inviting client's cuid
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-      });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId) return;
 
       if (

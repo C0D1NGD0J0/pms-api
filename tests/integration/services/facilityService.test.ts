@@ -459,6 +459,27 @@ describe('FacilityService (integration)', () => {
       expect(await balanceOf(tenant.lease)).toBe(40000);
     });
 
+    it('should skip a top-up the emitter already credited, without reading the payment', async () => {
+      const tenant = await createTenantWithLease(property);
+      const payment = await createTopUpPayment(tenant);
+      service.registerEventListeners();
+      const onPaymentSucceeded = emitterService.on.mock.calls[0][1];
+      const findPayment = jest.spyOn(paymentDAO, 'findFirst');
+
+      await onPaymentSucceeded({
+        cuid: CUID,
+        pytuid: payment.pytuid,
+        paymentType: PaymentRecordType.FACILITY_TOPUP,
+        walletCredited: true,
+        invoiceId: 'inv',
+        amount: 100000,
+      });
+
+      expect(findPayment).not.toHaveBeenCalled();
+      expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
+      findPayment.mockRestore();
+    });
+
     it('should ignore PAYMENT_SUCCEEDED events for other payment types', async () => {
       const tenant = await createTenantWithLease(property);
       const payment = await createTopUpPayment(tenant);

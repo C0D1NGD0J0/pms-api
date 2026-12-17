@@ -897,7 +897,7 @@ export class ProfileService {
           existingProfile &&
           existingProfile.personalInfo?.location !== profileData.personalInfo.location
         ) {
-          const processor = await this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null });
+          const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
           if (processor?.accountId) {
             throw new BadRequestError({
               message: t('client.errors.immutableFieldLocked'),
@@ -1268,7 +1268,7 @@ export class ProfileService {
     if (isAdmin) {
       const [subscription, processor, userStats, leaseCount] = await Promise.all([
         this.subscriptionDAO.findFirst({ cuid }),
-        this.paymentProcessorDAO.findFirst({ cuid, deletedAt: null }),
+        this.paymentProcessorDAO.findClientProcessor(cuid),
         this.userDAO.getUserStats(cuid),
         this.leaseDAO.countDocuments({ cuid, deletedAt: null }),
       ]);

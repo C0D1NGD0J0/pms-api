@@ -1893,7 +1893,7 @@ export class PaymentService implements ICronProvider {
         });
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId) {
         throw new BadRequestError({ message: 'Payment processor not configured for this account' });
       }
@@ -2433,6 +2433,8 @@ export class PaymentService implements ICronProvider {
       paidAt: payment.tenantProof!.paidAt,
       tenantId: payment.tenant.toString(),
       paymentType: payment.paymentType,
+      // recordManualPayment above already credited a facility top-up
+      walletCredited: true,
     });
     return {
       success: true,
@@ -2519,11 +2521,7 @@ export class PaymentService implements ICronProvider {
         throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
         throw new BadRequestError({
           message: 'Payment account not configured or not ready for charges',

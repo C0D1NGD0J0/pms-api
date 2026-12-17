@@ -91,7 +91,7 @@ describe('ClientController Integration Tests', () => {
       notificationService: {} as any,
       sseService: { sendToUser: jest.fn().mockResolvedValue(undefined) } as any,
       paymentGatewayService: {} as any,
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) } as any,
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(null) } as any,
       featureFlagService: { isEnabled: jest.fn().mockReturnValue(true) } as any,
       permissionService: new PermissionService(),
       queueFactory: { getQueue: jest.fn().mockReturnValue({ addToEmailQueue: jest.fn() }) } as any,

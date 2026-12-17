@@ -344,7 +344,7 @@ export class RentPaymentService {
   }
 
   private async getActiveProcessorOrThrow(cuid: string) {
-    const processor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId || !processor.chargesEnabled) {
       throw new BadRequestError({
         message: 'Payment account not configured or not ready for charges',
@@ -551,7 +551,7 @@ export class RentPaymentService {
         );
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor || !paymentProcessor.accountId) {
         throw new BadRequestError({
           message: 'Payment account not setup. Please complete onboarding.',

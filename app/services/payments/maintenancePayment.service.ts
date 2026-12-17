@@ -234,7 +234,7 @@ export class MaintenancePaymentService {
       );
     }
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
       throw new BadRequestError({
         message:
@@ -481,11 +481,7 @@ export class MaintenancePaymentService {
       }
 
       // Vendor payout accounts carry their inviting client's cuid too; only the client's own counts
-      const pmProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const pmProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!pmProcessor?.accountId || !pmProcessor.chargesEnabled) {
         throw new BadRequestError({
           message: 'Payment account not configured or charges not enabled.',

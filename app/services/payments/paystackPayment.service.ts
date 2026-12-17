@@ -197,11 +197,7 @@ export class PaystackPaymentService {
       return 'already_paid';
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid: payment.cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     const mismatch = this.findMismatch(payment, transaction, processor);
     if (mismatch) {
       return this.flagForReview(payment, transaction, mismatch);
@@ -307,11 +303,7 @@ export class PaystackPaymentService {
    * those. A charge whose result is unknown is left PROCESSING, so it's never charged twice.
    */
   async chargeSavedCard(payment: IPaymentDocument): Promise<PaystackAutoChargeOutcome> {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid: payment.cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     if (!processor?.accountId || payment.currency?.toUpperCase() !== 'NGN') {
       return 'no_saved_card';
     }

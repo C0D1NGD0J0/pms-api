@@ -374,7 +374,7 @@ export class FacilityService {
 
   private onPaymentSucceeded = async (payload: PaymentSucceededPayload): Promise<void> => {
     // Every PAYMENT_SUCCEEDED emitter sets paymentType, so other payments never cost a lookup
-    if (payload.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    if (payload.paymentType !== PaymentRecordType.FACILITY_TOPUP || payload.walletCredited) return;
     try {
       const payment = await this.paymentDAO.findFirst({
         pytuid: payload.pytuid,

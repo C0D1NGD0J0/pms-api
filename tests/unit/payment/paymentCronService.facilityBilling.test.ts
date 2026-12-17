@@ -253,7 +253,7 @@ describe('PaymentCronService — no platform fee when auto-charging facility mon
         paymentMandates: new Map(),
       },
     });
-    service.paymentProcessorDAO.findFirst = jest
+    service.paymentProcessorDAO.findClientProcessor = jest
       .fn()
       .mockResolvedValue({ accountId: 'acct_1', chargesEnabled: true });
     service.subscriptionDAO.findFirst = jest.fn().mockResolvedValue({ planName: 'portfolio' });

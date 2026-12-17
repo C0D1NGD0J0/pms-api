@@ -134,11 +134,7 @@ export class PayoutAccountService {
   }
 
   private async getProcessorOrThrow(cuid: string) {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId) {
       throw new BadRequestError({ message: t('payment.payout.errors.notConfigured') });
     }
@@ -236,11 +232,7 @@ export class PayoutAccountService {
     try {
       // Vendor processors carry the inviting client's cuid too — only the client's own counts
       // A removed (soft-deleted) account doesn't block setting up a new one
-      const existingProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const existingProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (existingProcessor?.accountId) {
         throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
       }
@@ -320,11 +312,7 @@ export class PayoutAccountService {
 
   /** The landlord's payout account for the payment settings page, or null when none is set up. */
   async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountInfo> {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId) {
       // Nothing set up yet: the provider still tells the page which setup to offer
       const provider = await this.paymentGatewayService.getProviderForClient(cuid);
@@ -505,11 +493,7 @@ export class PayoutAccountService {
       await this.assertPaystackClient(cuid);
 
       // A removed (soft-deleted) account doesn't block setting up a new one
-      const existingProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const existingProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (existingProcessor?.accountId) {
         throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
       }

@@ -306,47 +306,6 @@ describe('FacilityService (integration)', () => {
     it('should be false when the client has no subscription', async () => {
       await expect(service.isAvailableForClient('NO_SUB_CUID')).resolves.toBe(false);
     });
-
-    it('should throw ForbiddenError from every guarded method when the plan is growth', async () => {
-      const tenant = await createTenantWithLease(property);
-      await Subscription.updateOne({ cuid: CUID }, { $set: { planName: 'growth' } });
-
-      await expect(
-        chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 100 }])
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.adjustBalance(
-          CUID,
-          { luid: tenant.lease.luid },
-          { amountInCents: 100, reason: 'x' },
-          MANAGER_ID
-        )
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.getLeaseAccount(CUID, tenant.lease.luid, { role: ROLES.ADMIN, sub: MANAGER_ID })
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.getPropertySummary(CUID, property.pid, STAFF_READER, {})
-      ).rejects.toThrow(ForbiddenError);
-      await expect(service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID)).rejects.toThrow(
-        ForbiddenError
-      );
-      expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
-    });
-
-    it('should throw ForbiddenError when the flag is off even on a portfolio plan', async () => {
-      const tenant = await createTenantWithLease(property);
-      featureFlagService.isEnabled.mockReturnValue(false);
-
-      await expect(
-        service.recordMeterReadings(
-          CUID,
-          property.pid,
-          { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 10 }] },
-          MANAGER_ID
-        )
-      ).rejects.toThrow(ForbiddenError);
-    });
   });
 
   // ── Property settings ──────────────────────────────────────────────────────
@@ -2094,10 +2053,8 @@ describe('FacilityService (integration)', () => {
       await createTenantWithLease(property);
 
       await expect(service.updateClientSetting(CUID, false)).resolves.toEqual({ enabled: false });
+      // The routes refuse wallet requests while it's off (facility.routes test)
       await expect(service.isAvailableForClient(CUID)).resolves.toBe(false);
-      await expect(
-        service.getPropertySummary(CUID, property.pid, STAFF_READER, {})
-      ).rejects.toThrow(ForbiddenError);
 
       await expect(service.updateClientSetting(CUID, true)).resolves.toEqual({ enabled: true });
       await expect(service.isAvailableForClient(CUID)).resolves.toBe(true);

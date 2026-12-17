@@ -1,5 +1,7 @@
+import { t } from '@shared/languages';
 import express, { Router } from 'express';
 import { asyncWrapper } from '@utils/helpers';
+import { ForbiddenError } from '@shared/customErrors';
 import { validateRequest } from '@shared/validations';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ROLE_GROUPS } from '@shared/constants/roles.constants';
@@ -24,12 +26,24 @@ import {
 
 export const router: Router = express.Router();
 
-// Every facility route: platform flag on + plan includes the facility wallet (Portfolio+)
+// Routes that work while the PM has switched the wallet off: the switch itself (to turn it back
+// on), and the owner records that don't touch wallet money
+const WALLET_SWITCH_EXEMPT = [/\/client-setting$/, /\/owners\/mine$/, /\/units\/[^/]+\/owner$/];
+
+// Every facility route: platform flag on + plan includes the facility wallet (Portfolio+), and the
+// PM hasn't switched it off (read from the session, so no lookup per request)
 router.use(
   isAuthenticated,
   requireFeatureFlag(FeatureFlag.FACILITY_WALLET),
   subscriptionEntitlements,
-  requireFeature('facilityWallet')
+  requireFeature('facilityWallet'),
+  (req, _res, next) => {
+    const switchedOff = req.context?.currentuser?.client?.facilityWalletEnabled === false;
+    if (switchedOff && !WALLET_SWITCH_EXEMPT.some((path) => path.test(req.path))) {
+      return next(new ForbiddenError({ message: t('facility.errors.notAvailable') }));
+    }
+    next();
+  }
 );
 
 const resolveController = (req: express.Request) =>

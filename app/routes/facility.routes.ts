@@ -84,6 +84,30 @@ router.put(
   asyncWrapper((req, res) => resolveController(req).updatePropertySettings(req, res))
 );
 
+// Recent charge rounds, so staff can correct or remove one
+router.get(
+  '/:cuid/properties/:pid/charges',
+  basicLimiter(),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
+  validateRequest({ params: FacilityValidations.propertyParams }),
+  asyncWrapper((req, res) => resolveController(req).listChargeBatches(req, res))
+);
+
+// Nudges one tenant or owner to top up; capped so a wallet holder can't be spammed
+router.post(
+  '/:cuid/properties/:pid/reminders',
+  basicLimiter({ max: 10, windowMs: 60 * 60 * 1000 }),
+  staffOnly,
+  requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
+  ...writeGuards,
+  validateRequest({
+    params: FacilityValidations.propertyParams,
+    body: FacilityValidations.topUpReminder,
+  }),
+  asyncWrapper((req, res) => resolveController(req).sendTopUpReminder(req, res))
+);
+
 router.post(
   '/:cuid/properties/:pid/charges',
   basicLimiter(),

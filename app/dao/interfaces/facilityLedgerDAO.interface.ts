@@ -25,6 +25,11 @@ export interface IFacilityLedgerDAO extends IBaseDAO<IFacilityLedgerEntryDocumen
     itemKey: string,
     lastN?: number
   ): Promise<number>;
+  listChargeBatches(
+    cuid: string,
+    propertyId: string,
+    limit?: number
+  ): Promise<IFacilityChargeBatch[]>;
   insertEntriesOnce(
     entries: Partial<IFacilityLedgerEntry>[]
   ): Promise<IFacilityLedgerEntryDocument[]>;
@@ -32,6 +37,18 @@ export interface IFacilityLedgerDAO extends IBaseDAO<IFacilityLedgerEntryDocumen
   getNonZeroBalances(cuid: string): Promise<{ accountId: string; balance: number }[]>;
   softDeleteBatch(cuid: string, propertyId: string, batchId: string): Promise<number>;
   getBalance(cuid: string, accountId: string): Promise<number>;
+}
+
+/** One staff-entered charge round (typed amounts or a meter round), newest first. */
+export interface IFacilityChargeBatch {
+  charges: { accountId: string; amountInCents: number }[];
+  sourceExpenseId: string | null;
+  isMeterRound: boolean;
+  totalInCents: number;
+  description: string;
+  createdAt: Date;
+  batchId: string;
+  itemKey: string;
 }
 
 export interface IFacilityCategoryTotal {

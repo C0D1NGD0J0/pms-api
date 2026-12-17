@@ -1228,7 +1228,9 @@
       "payBackTitle": "Service charge balance to pay back",
       "payBackMessage": "{{unit}} moved out with {{amount}} left in their service charge wallet. Please pay this back to the tenant, either outside the platform or as a refund from the platform.",
       "topUpRefundedTitle": "Service charge top-up refunded",
-      "topUpRefundedMessage": "A service charge top-up of {{amount}} for {{unit}} was refunded, but the wallet still includes it. Review the wallet and add an adjustment, or recover the amount from the tenant."
+      "topUpRefundedMessage": "A service charge top-up of {{amount}} for {{unit}} was refunded, but the wallet still includes it. Review the wallet and add an adjustment, or recover the amount from the tenant.",
+      "reminderTitle": "Service charge top-up reminder",
+      "reminderMessage": "Your property manager is reminding you that the service charge balance for {{unit}} is {{balance}}. Please top up from Payments."
     },
     "descriptions": {
       "topUp": "Service charge top-up",
@@ -1244,7 +1246,8 @@
       "settingsUpdated": "Service charge settings updated.",
       "batchDeleted": "Charges removed.",
       "ownerBillingUpdated": "Owner facility billing updated",
-      "clientSettingUpdated": "Facility wallet setting updated"
+      "clientSettingUpdated": "Facility wallet setting updated",
+      "reminderSent": "Reminder sent."
     }
   }
 }

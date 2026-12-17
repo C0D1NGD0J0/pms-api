@@ -237,7 +237,9 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
       }
 
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, {
+        processor: existingProcessor,
+      });
       if (provider === IPaymentGatewayProvider.PAYSTACK) {
         throw new BadRequestError({
           message: t('payment.payout.errors.useBankAccountSetup'),
@@ -315,7 +317,7 @@ export class PayoutAccountService {
     const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId) {
       // Nothing set up yet: the provider still tells the page which setup to offer
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, { processor });
       return {
         success: true,
         data: {

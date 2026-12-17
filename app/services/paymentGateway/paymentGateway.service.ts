@@ -1201,20 +1201,29 @@ export class PaymentGatewayService {
    * non-naira leases (e.g. a USD Lagos lease) are paid by bank transfer outside the app; that is
    * enforced when charging (P3/P4).
    */
-  async getProviderForClient(cuid: string): Promise<IPaymentGatewayProvider> {
-    // ownerType: vendors' payout accounts carry their client's cuid too
-    const processor = await this.paymentProcessorDAO?.findFirst({
-      cuid,
-      ownerType: { $ne: 'vendor' },
-      deletedAt: null,
-    });
+  /**
+   * The client's payment provider: its processor's, or before it has one, Paystack for a naira
+   * account. A caller that already loaded the processor or the client passes it (null = none).
+   */
+  async getProviderForClient(
+    cuid: string,
+    known: {
+      processor?: { provider?: string } | null;
+      client?: { settings?: { defaultCurrency?: string } } | null;
+    } = {}
+  ): Promise<IPaymentGatewayProvider> {
+    const processor =
+      known.processor !== undefined
+        ? known.processor
+        : await this.paymentProcessorDAO?.findClientProcessor(cuid);
     if (processor) {
       return processor.provider === 'paystack'
         ? IPaymentGatewayProvider.PAYSTACK
         : IPaymentGatewayProvider.STRIPE;
     }
 
-    const client = await this.clientDAO?.getClientByCuid(cuid);
+    const client =
+      known.client !== undefined ? known.client : await this.clientDAO?.getClientByCuid(cuid);
     const isNairaAccount = client?.settings?.defaultCurrency === 'NGN';
     return isNairaAccount && this.featureFlagService?.isEnabled(FeatureFlag.PAYSTACK)
       ? IPaymentGatewayProvider.PAYSTACK

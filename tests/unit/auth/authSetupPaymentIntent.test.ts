@@ -320,7 +320,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, processor not fou
 describe('AuthService.setupPaymentIntent — electronic lease, profile not found', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
   let paymentProcessorDAO: { findClientProcessor: jest.Mock };
-  let profileDAO: { findClientProcessor: jest.Mock };
+  let profileDAO: { findFirst: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
@@ -351,7 +351,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, profile not found
 describe('AuthService.setupPaymentIntent — electronic lease, existing customer', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
   let paymentProcessorDAO: { findClientProcessor: jest.Mock };
-  let profileDAO: { findClientProcessor: jest.Mock };
+  let profileDAO: { findFirst: jest.Mock };
   let paymentGatewayService: { createCustomer: jest.Mock; createSetupCheckoutSession: jest.Mock };
 
   beforeEach(() => {
@@ -793,7 +793,7 @@ describe('AuthService — Paystack accounts', () => {
 
     const result = await service.getPaymentMethod(CUID, makeTenantUser());
 
-    expect(getProviderForClient).toHaveBeenCalledWith(CUID);
+    expect(getProviderForClient).toHaveBeenCalledWith(CUID, { processor: null });
     expect(result.data).toEqual({
       hasPaymentMethod: false,
       provider: 'paystack',

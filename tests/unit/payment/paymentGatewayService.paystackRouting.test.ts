@@ -11,7 +11,7 @@ const makeGateway = ({
   defaultCurrency = 'CAD',
   paystackEnabled = false,
 } = {}) => {
-  const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(processor) };
+  const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(processor) };
   const clientDAO = {
     getClientByCuid: jest.fn().mockResolvedValue({ settings: { defaultCurrency } }),
   };
@@ -26,7 +26,7 @@ const makeGateway = ({
     featureFlagService: featureFlagService as any,
     paystackService: paystackService as any,
   });
-  return { gateway, paymentProcessorDAO, paystackService };
+  return { gateway, paymentProcessorDAO, clientDAO, paystackService };
 };
 
 describe('PaymentGatewayService - getProviderForClient', () => {
@@ -40,11 +40,7 @@ describe('PaymentGatewayService - getProviderForClient', () => {
       IPaymentGatewayProvider.PAYSTACK
     );
     // Vendor payout accounts share the cuid and must not decide the landlord's provider
-    expect(paymentProcessorDAO.findFirst).toHaveBeenCalledWith({
-      cuid: 'C1',
-      ownerType: { $ne: 'vendor' },
-      deletedAt: null,
-    });
+    expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith('C1');
   });
 
   it('keeps an existing Stripe account on Stripe, even for a naira account', async () => {
@@ -81,6 +77,18 @@ describe('PaymentGatewayService - getProviderForClient', () => {
     const { gateway } = makeGateway({ defaultCurrency: 'CAD', paystackEnabled: true });
 
     await expect(gateway.getProviderForClient('C1')).resolves.toBe(IPaymentGatewayProvider.STRIPE);
+  });
+  it('uses the processor and client the caller already loaded, without looking them up', async () => {
+    const { gateway, paymentProcessorDAO, clientDAO } = makeGateway({ paystackEnabled: true });
+
+    await expect(
+      gateway.getProviderForClient('C1', {
+        processor: null,
+        client: { settings: { defaultCurrency: 'NGN' } },
+      })
+    ).resolves.toBe(IPaymentGatewayProvider.PAYSTACK);
+    expect(paymentProcessorDAO.findClientProcessor).not.toHaveBeenCalled();
+    expect(clientDAO.getClientByCuid).not.toHaveBeenCalled();
   });
 });
 

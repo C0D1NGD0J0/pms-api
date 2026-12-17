@@ -1481,7 +1481,9 @@ export class AuthService {
 
     const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor) {
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, {
+        processor: null,
+      });
       return {
         success: true,
         data: {

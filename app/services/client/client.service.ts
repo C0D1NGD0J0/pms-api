@@ -1126,7 +1126,7 @@ export class ClientService {
     if (client.isVerified)
       throw new BadRequestError({ message: t('client.errors.alreadyVerified') });
     // Paystack accounts are verified by adding their payout bank account, not an ID check
-    const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+    const provider = await this.paymentGatewayService.getProviderForClient(cuid, { client });
     if (provider === IPaymentGatewayProvider.PAYSTACK) {
       throw new BadRequestError({ message: t('client.errors.verifyWithBankAccount') });
     }

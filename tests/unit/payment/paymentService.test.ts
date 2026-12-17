@@ -5429,9 +5429,9 @@ describe('MaintenancePaymentService - payVendor', () => {
   let service: MaintenancePaymentService;
   let mockInvoiceDAO: jest.Mocked<InvoiceDAO>;
   let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
-  let mockVendorDAO: { findClientProcessor: jest.Mock };
+  let mockVendorDAO: { findFirst: jest.Mock };
   let mockGateway: jest.Mocked<PaymentGatewayService>;
-  let mockPaymentDAO: { findClientProcessor: jest.Mock };
+  let mockPaymentDAO: { findFirst: jest.Mock };
   let mockEmitter: { emit: jest.Mock; on: jest.Mock };
   let mockUserDAO: jest.Mocked<UserDAO>;
 
@@ -7218,7 +7218,7 @@ describe('PaymentCronService - checkFundsAvailability', () => {
 
   let cronService: PaymentCronService;
   let mockInvoiceDAO: jest.Mocked<InvoiceDAO>;
-  let mockPaymentDAO: { findClientProcessor: jest.Mock };
+  let mockPaymentDAO: { findFirst: jest.Mock };
   let mockGateway: { getConnectBalance: jest.Mock };
   let mockEmitter: { emit: jest.Mock; on: jest.Mock };
 

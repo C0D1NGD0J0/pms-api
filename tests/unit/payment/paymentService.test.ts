@@ -178,6 +178,7 @@ const makeServiceWithMocks = (
   });
 
   const rentPaymentService = new RentPaymentService({
+    propertyUnitDAO: { findFirst: jest.fn().mockResolvedValue(null) } as any,
     paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     subscriptionPlanConfig,
     paymentGatewayService,

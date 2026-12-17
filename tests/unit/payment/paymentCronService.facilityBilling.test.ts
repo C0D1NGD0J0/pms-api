@@ -67,14 +67,17 @@ const makeService = (
     findFirst: jest.fn().mockResolvedValue(opts.existingBill ? { pytuid: 'PYT-OLD' } : null),
     insert: jest.fn().mockResolvedValue({ pytuid: 'PYT-NEW', currency: 'NGN' }),
   };
-  const realFacility = new FacilityService({} as any);
+  const ownerProfileId = new Types.ObjectId();
+  const realFacility = new FacilityService({
+    profileDAO: { findFirst: jest.fn().mockResolvedValue({ _id: ownerProfileId }) },
+  } as any);
   const facilityService = {
     isAvailableForClient: jest.fn().mockResolvedValue(opts.available ?? true),
     getPeriodStart: jest.fn().mockReturnValue(PERIOD_START),
     getEffectiveItems: jest.fn().mockReturnValue(effectiveItems),
     chargeFixedItemsForPeriod: jest.fn().mockResolvedValue(1),
     leaseToAccount: jest.fn((l: any) => realFacility.leaseToAccount(l)),
-    billTargetForAccount: jest.fn((a: any) => realFacility.billTargetForAccount(a)),
+    billFilterFor: jest.fn((a: any) => realFacility.billFilterFor(a)),
     listEnrolledOwnerAccounts: jest
       .fn()
       .mockResolvedValue({ accounts: opts.owners ? [ownerAccount] : [], hasMore: false }),
@@ -109,6 +112,7 @@ const makeService = (
     emitterService,
     lease,
     ownerAccount,
+    ownerProfileId,
   };
 };
 
@@ -148,7 +152,7 @@ describe('PaymentCronService — facility wallet billing', () => {
   });
 
   it('bills an external owner through their unit, with no lease', async () => {
-    const { service, paymentDAO, facilityService, ownerAccount } = makeService({
+    const { service, paymentDAO, facilityService, ownerAccount, ownerProfileId } = makeService({
       leases: false,
       owners: true,
     });
@@ -167,12 +171,13 @@ describe('PaymentCronService — facility wallet billing', () => {
     });
     expect(bill.lease).toBeUndefined();
     // The duplicate check looks for this owner's lease-less bill on the unit, so a previous
-    // owner's bill for the same period never stops a new owner's first bill
+    // owner's bill for the same period never stops a new owner's first bill. Bills store the
+    // owner's profile, not their user id, or every run would add another bill.
     expect(paymentDAO.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         lease: null,
         unitId: ownerAccount.unitId,
-        tenant: ownerAccount.billedUserId,
+        tenant: ownerProfileId,
       })
     );
     expect(facilityService.chargeFixedItemsForPeriod).toHaveBeenCalledWith(

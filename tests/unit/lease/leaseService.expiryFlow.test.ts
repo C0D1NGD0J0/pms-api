@@ -449,9 +449,11 @@ describe('LeaseService — Expiry Flow', () => {
       const data = await (leaseService as any).buildEmailData(makeLease(true), 30, '30_day_notice');
 
       expect(data.unitNumber).toBe('4B');
+      // One unit read gives both the number and the manager
+      expect((leaseService as any).propertyUnitDAO.findFirst).toHaveBeenCalledTimes(1);
       expect((leaseService as any).propertyUnitDAO.findFirst).toHaveBeenCalledWith(
         { _id: unitId },
-        { select: 'unitNumber' }
+        { select: 'unitNumber managedBy' }
       );
     });
 

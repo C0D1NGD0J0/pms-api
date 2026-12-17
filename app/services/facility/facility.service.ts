@@ -143,7 +143,7 @@ const MOVED_OUT_STATUSES: LeaseStatus[] = [
 const FINAL_BILL_NOTICE_DAYS = 5;
 
 // Leases keep only the unit's id; its number comes from the unit (shown on every wallet row)
-const LEASE_UNIT_POPULATE = { path: 'propertyUnitInfo', select: 'unitNumber' };
+export const LEASE_UNIT_POPULATE = { path: 'propertyUnitInfo', select: 'unitNumber' };
 
 const PERIOD_MONTHS: Record<FacilityBillingFrequency, number> = {
   [FacilityBillingFrequency.QUARTERLY]: 3,
@@ -1839,6 +1839,15 @@ export class FacilityService {
   private billFilterForAccount(account: IFacilityAccount, billedProfileId: Types.ObjectId) {
     if (account.leaseId) return { cuid: account.cuid, lease: account.leaseId };
     return { cuid: account.cuid, lease: null, unitId: account.unitId, tenant: billedProfileId };
+  }
+
+  /**
+   * The same filter when the caller has only the account. Bills store the billed person's
+   * profile, so an owner wallet looks it up; a lease wallet needs no lookup.
+   */
+  async billFilterFor(account: IFacilityAccount) {
+    if (account.leaseId) return { cuid: account.cuid, lease: account.leaseId };
+    return this.billFilterForAccount(account, await this.getProfileIdForUser(account.billedUserId));
   }
 
   /** Fields that tie a new bill to this wallet. */

@@ -13,11 +13,11 @@ import { SubscriptionPlanConfig } from '@services/subscription';
 import { IFacilityAccount } from '@interfaces/facility.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
-import { FacilityService } from '@services/facility/facility.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
 import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
+import { LEASE_UNIT_POPULATE, FacilityService } from '@services/facility/facility.service';
 import { MaintenanceFundsAvailablePayload, EventTypes } from '@interfaces/events.interface';
 import {
   PAYSTACK_REFERENCE_PREFIX,
@@ -740,7 +740,7 @@ export class PaymentCronService implements ICronProvider {
     while (hasMore) {
       const { items: leases } = await this.leaseDAO.list(
         { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
-        { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE }
+        { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE, populate: LEASE_UNIT_POPULATE }
       );
 
       for (const lease of leases) {
@@ -853,13 +853,9 @@ export class PaymentCronService implements ICronProvider {
       month: periodStart.getMonth() + 1,
       year: periodStart.getFullYear(),
     };
-    const billTarget = this.facilityService!.billTargetForAccount(account);
     const existing = await this.paymentDAO.findFirst({
-      cuid: account.cuid,
       // An owner's bill is matched to that owner too, so a new owner after a sale is never skipped
-      ...(billTarget.lease
-        ? { lease: billTarget.lease }
-        : { lease: null, unitId: account.unitId, tenant: account.billedUserId }),
+      ...(await this.facilityService!.billFilterFor(account)),
       paymentType: PaymentRecordType.FACILITY_TOPUP,
       'period.month': period.month,
       'period.year': period.year,

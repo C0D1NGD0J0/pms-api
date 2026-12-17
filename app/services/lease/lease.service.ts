@@ -3228,65 +3228,34 @@ export class LeaseService {
     const noticePeriod = lease.renewalOptions?.noticePeriodDays || 30;
     const noticeDeadline = dayjs(lease.duration.endDate).subtract(noticePeriod, 'days').toDate();
     const responseDeadline = dayjs().add(14, 'days').toDate();
-    let propertyManager: IUserBasicInfo | null = null;
-
-    const propertyForCountry = await this.propertyDAO.findFirst(
+    const property = await this.propertyDAO.findFirst(
       { _id: new Types.ObjectId(lease.property.id) },
-      { projection: 'address.country' }
+      { projection: 'address.country managedBy' }
     );
-    const isUSProperty = this.isUSProperty(propertyForCountry?.address?.country);
+    const isUSProperty = this.isUSProperty(property?.address?.country);
 
-    if (lease.property.id && !lease.property.unitId) {
-      const property = await this.propertyDAO.findFirst({
-        _id: new Types.ObjectId(lease.property.id),
-      });
-
-      if (!property) {
-        this.log.warn('Property not found when building email data', {
-          propertyId: lease.property.id,
-        });
-        return {
-          message: 'Unable to build email data: Property not found',
-          success: false,
-          data: null,
-        };
-      }
-
-      if (property && property.managedBy) {
-        propertyManager = await this.profileDAO.getUserBasicInfo(
-          property.managedBy.toString(),
-          lease.cuid
-        );
-      }
-    }
-
-    if (lease.property.unitId && !propertyManager) {
-      const pUnit = await this.propertyUnitDAO.findFirst({
-        _id: new Types.ObjectId(lease.property.unitId),
-      });
-
-      if (!pUnit) {
-        this.log.warn('Property not found when building email data', {
-          propertyId: lease.property.unitId,
-        });
-        return {
-          message: 'Unable to build email data: Property Unit not found',
-          success: false,
-          data: null,
-        };
-      }
-      propertyManager = await this.profileDAO.getUserBasicInfo(
-        pUnit.managedBy.toString(),
-        lease.cuid
-      );
-    }
-
-    // The lease keeps only the unit's id; the number comes from the unit
+    // The lease keeps only the unit's id; its number and manager come from the unit
     const unit = lease.property.unitId
       ? await this.propertyUnitDAO.findFirst(
           { _id: new Types.ObjectId(lease.property.unitId) },
-          { select: 'unitNumber' }
+          { select: 'unitNumber managedBy' }
         )
+      : null;
+
+    if (lease.property.unitId ? !unit : !property) {
+      this.log.warn('Property not found when building email data', {
+        propertyId: lease.property.unitId ?? lease.property.id,
+      });
+      return {
+        message: `Unable to build email data: ${lease.property.unitId ? 'Property Unit' : 'Property'} not found`,
+        success: false,
+        data: null,
+      };
+    }
+
+    const managerId = unit ? unit.managedBy : property?.managedBy;
+    const propertyManager: IUserBasicInfo | null = managerId
+      ? await this.profileDAO.getUserBasicInfo(managerId.toString(), lease.cuid)
       : null;
 
     return {

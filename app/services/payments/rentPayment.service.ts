@@ -21,6 +21,7 @@ import {
 } from '@shared/customErrors';
 import {
   PaymentProcessorDAO,
+  PropertyUnitDAO,
   SubscriptionDAO,
   PaymentDAO,
   ProfileDAO,
@@ -60,6 +61,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   paymentCronService: PaymentCronService;
   emitterService: EventEmitterService;
+  propertyUnitDAO: PropertyUnitDAO;
   subscriptionDAO: SubscriptionDAO;
   queueFactory: QueueFactory;
   paymentDAO: PaymentDAO;
@@ -76,6 +78,7 @@ export class RentPaymentService {
   private readonly paymentWebhookService: PaymentWebhookService;
   private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
+  private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly emitterService: EventEmitterService;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentCronService: PaymentCronService;
@@ -92,6 +95,7 @@ export class RentPaymentService {
     paymentWebhookService,
     paystackPaymentService,
     paymentProcessorDAO,
+    propertyUnitDAO,
     emitterService,
     subscriptionDAO,
     paymentCronService,
@@ -108,6 +112,7 @@ export class RentPaymentService {
     this.paymentWebhookService = paymentWebhookService;
     this.paystackPaymentService = paystackPaymentService;
     this.paymentProcessorDAO = paymentProcessorDAO;
+    this.propertyUnitDAO = propertyUnitDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
     this.paymentCronService = paymentCronService;
@@ -1782,13 +1787,13 @@ export class RentPaymentService {
       const propertyAddress =
         (typeof addr === 'string' ? addr : addr?.fullAddress) ?? 'your property';
       // The lease keeps only the unit's id; the number comes from the unit
-      const leaseWithUnit = opts.lease.property?.unitId
-        ? await this.leaseDAO.findFirst(
-            { _id: opts.lease._id },
-            { populate: { path: 'propertyUnitInfo', select: 'unitNumber' } }
+      const unit = opts.lease.property?.unitId
+        ? await this.propertyUnitDAO.findFirst(
+            { _id: opts.lease.property.unitId },
+            { select: 'unitNumber' }
           )
         : null;
-      const unitNumber = leaseWithUnit?.propertyUnitInfo?.unitNumber ?? '';
+      const unitNumber = unit?.unitNumber ?? '';
       const paymentTypeLabels: Partial<Record<PaymentRecordType, string>> = {
         [PaymentRecordType.FACILITY_TOPUP]: 'Facility Top-up',
         [PaymentRecordType.LATE_FEE]: 'Late Fee',

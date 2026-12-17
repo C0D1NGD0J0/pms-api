@@ -10,18 +10,27 @@ import { envVariables } from '@shared/config';
 import { clearTestDatabase } from '@tests/helpers';
 import { runSchemaSync } from '@database/schema-sync';
 import { FinancialCalculator } from '@utils/financial';
+import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { EventTypes } from '@interfaces/events.interface';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { subscriptionPlanConfig } from '@services/subscription';
 import { PaymentService } from '@services/payments/payments.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
 import { RentPaymentService } from '@services/payments/rentPayment.service';
-import { PaymentProcessor, Payment, Profile, Client, Lease, User } from '@models/index';
 import {
   PaymentRecordStatus,
   PaymentRecordType,
   PaymentMethod,
 } from '@interfaces/payments.interface';
+import {
+  PaymentProcessor,
+  PropertyUnit,
+  Payment,
+  Profile,
+  Client,
+  Lease,
+  User,
+} from '@models/index';
 
 import {
   createTestPropertyUnit,
@@ -132,6 +141,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       paymentGatewayService: paymentGatewayService as any,
       paymentWebhookService: { retryPaymentWithCard: jest.fn() } as any,
       paymentProcessorDAO,
+      propertyUnitDAO: new PropertyUnitDAO({ propertyUnitModel: PropertyUnit }),
       paymentCronService: paymentCronService as any,
       emitterService: emitterService as any,
       subscriptionDAO: subscriptionDAO as any,

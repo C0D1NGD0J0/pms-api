@@ -497,7 +497,7 @@ export class PaymentService implements ICronProvider {
                 {
                   path: 'property.id',
                   select:
-                    'propertyType specifications.bedrooms specifications.bathrooms status managedBy',
+                    'propertyType specifications.bedrooms specifications.bathrooms operationalStatus managedBy',
                 },
                 {
                   path: 'property.unitId',
@@ -568,7 +568,7 @@ export class PaymentService implements ICronProvider {
             startDate: payment.lease.duration?.startDate,
             endDate: payment.lease.duration?.endDate,
             leaseUid: payment.lease.luid,
-            unitNumber: unitDoc?.unitNumber ?? (payment.lease.property as any)?.unitNumber,
+            unitNumber: unitDoc?.unitNumber,
             propertyName: payment.lease.property?.name,
             propertyType: propertyDoc?.propertyType,
             propertyStatus: propertyDoc?.operationalStatus,

@@ -821,7 +821,7 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
     expect(filter).not.toHaveProperty('vendorPayoutStatus');
   });
 
-  it('leaves a transfer.success with no transfer code for the hourly check', async () => {
+  it('leaves a transfer.success with no transfer code for the daily payout reconcile', async () => {
     (mocks.invoiceDAO as any).findFirst.mockResolvedValue({
       ...invoice,
       vendorPayoutTransferId: undefined,
@@ -865,7 +865,7 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
     expect(mocks.invoiceDAO.update).not.toHaveBeenCalled();
   });
 
-  it('the hourly check completes, reopens or leaves transfers as Paystack reports them', async () => {
+  it('the payout reconcile completes, reopens or leaves transfers as Paystack reports them', async () => {
     paystack.verifyTransfer.mockResolvedValueOnce({
       status: 'success',
       transfer_code: 'TRF_1',

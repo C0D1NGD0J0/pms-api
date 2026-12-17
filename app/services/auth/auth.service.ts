@@ -1420,10 +1420,6 @@ export class AuthService {
   }
 
   /**
-   * Return the tenant's saved payment method details for the PM's connected account.
-   * Reads from the profile's paymentMethods map, then fetches human-readable details from Stripe.
-   */
-  /**
    * A Paystack tenant's saved card, for display only: brand and last 4 digits. The authorization
    * code that can charge it never leaves the API.
    */
@@ -1460,6 +1456,11 @@ export class AuthService {
     };
   }
 
+  /**
+   * Return the tenant's saved payment method details for the PM's connected account.
+   * Paystack: the saved card. Stripe: reads the profile's paymentMethods map, then fetches
+   * human-readable details from Stripe.
+   */
   async getPaymentMethod(
     cuid: string,
     currentuser: ICurrentUser

@@ -882,11 +882,6 @@ export class PaymentCronService implements ICronProvider {
   }
 
   /**
-   * Daily cron (1 AM client time): flip PENDING → OVERDUE for payments whose due date is before
-   * the client's local "today". For rent past the lease's grace period, adds the late fee.
-   * PM-recorded (manual) entries are never touched.
-   */
-  /**
    * A charge whose tenant sent proof of payment in the last 72 hours is waiting for the landlord:
    * no overdue marking, late fees or overdue notices until then. After that they resume.
    */
@@ -899,6 +894,11 @@ export class PaymentCronService implements ICronProvider {
     };
   }
 
+  /**
+   * Daily cron (1 AM client time): flip PENDING → OVERDUE for payments whose due date is before
+   * the client's local "today". For rent past the lease's grace period, adds the late fee.
+   * PM-recorded (manual) entries are never touched.
+   */
   private async markOverduePayments(timezone?: string): Promise<void> {
     try {
       const cuidFilter = await this.buildCuidFilter(timezone);

@@ -453,10 +453,6 @@ export class InvitationService {
   }
 
   /**
-   * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
-   * client. The uid is kept in the invitation and resolved to the user on acceptance.
-   */
-  /**
    * The unit named on an owner invite: it must exist in this client and have no linked owner
    * yet, and no other owner invite may be waiting for it.
    */
@@ -561,6 +557,10 @@ export class InvitationService {
     }
   }
 
+  /**
+   * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
+   * client. The uid is kept in the invitation and resolved to the user on acceptance.
+   */
   private async assertSupervisorIsEmployee(
     cuid: string,
     invitationData: Pick<IInvitationData, 'metadata'>

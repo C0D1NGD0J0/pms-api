@@ -900,10 +900,10 @@ export class MaintenancePaymentService {
     if (event === 'transfer.success') {
       const transferCode = data.transfer_code ?? invoice.vendorPayoutTransferId;
       if (!transferCode) {
-        // The hourly check verifies the transfer with Paystack and completes it from there
+        // The daily vendor payout cron (12:00) verifies the transfer with Paystack and completes it
         this.log.error(
           { reference: data.reference },
-          'transfer.success has no transfer code — left for the hourly check'
+          'transfer.success has no transfer code — left for the daily payout reconcile'
         );
         return;
       }

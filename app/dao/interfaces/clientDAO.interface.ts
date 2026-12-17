@@ -35,11 +35,6 @@ export interface IClientDAO extends IBaseDAO<IClientDocument> {
     data: IClientDocument['accountType']
   ): Promise<IClientDocument | null>;
 
-  updateSubscription(
-    clientId: string,
-    subscriptionId: string | null
-  ): Promise<IClientDocument | null>;
-
   searchClients(
     searchTerm: string,
     opts?: IFindOptions

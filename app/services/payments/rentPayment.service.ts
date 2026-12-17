@@ -919,11 +919,6 @@ export class RentPaymentService {
     }
   }
 
-  /**
-   * Charges tenant's CC on file for a pending maintenance payment.
-   * Creates a Stripe invoice → finalizes (auto-charges) → updates payment record with gateway ID.
-   * Status stays PENDING until webhook confirms PAID.
-   */
   /** "Pay now" on a Paystack account: charges the card the tenant saved on an earlier card payment. */
   private async payPendingChargeWithSavedCard(
     payment: IPaymentDocument
@@ -950,6 +945,11 @@ export class RentPaymentService {
     };
   }
 
+  /**
+   * "Pay now": charges the tenant's card on file for a pending, overdue or failed charge.
+   * Stripe: creates an invoice → finalizes (auto-charges) → updates the record with the gateway
+   * ID; status stays PENDING until the webhook confirms PAID. Paystack: charges the saved card.
+   */
   async payPendingCharge(
     cuid: string,
     pytuid: string,

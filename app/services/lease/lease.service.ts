@@ -125,6 +125,7 @@ import {
   buildManualSignatures,
   constructActivityFeed,
   filterDocumentsByRole,
+  switchesToAnnualRent,
   resolveLeaseCurrency,
   handleActiveUpdate,
   buildLeaseTimeline,
@@ -949,12 +950,15 @@ export class LeaseService {
       if (cleanUpdateData.fees) {
         cleanUpdateData.fees = MoneyUtils.parseMoneyInput(cleanUpdateData.fees);
         applyRentFrequencyRules(cleanUpdateData.fees!, { fees: lease.fees, status: lease.status });
-        // The lease keeps its property's address, so no property lookup is needed
-        assertAnnualRentAvailable(
-          (cleanUpdateData.fees as Partial<ILeaseFees>).paymentFrequency,
-          await getLeaseMarketAddress(this.propertyDAO, lease),
-          lease.fees?.paymentFrequency
-        );
+        const requestedFrequency = (cleanUpdateData.fees as Partial<ILeaseFees>).paymentFrequency;
+        // The property's address is looked up only when the rent is moving to yearly
+        if (switchesToAnnualRent(requestedFrequency, lease.fees?.paymentFrequency)) {
+          assertAnnualRentAvailable(
+            requestedFrequency,
+            await getLeaseMarketAddress(this.propertyDAO, lease),
+            lease.fees?.paymentFrequency
+          );
+        }
       }
       // Only when the edit touches the term, so older yearly leases stay editable otherwise
       if (cleanUpdateData.fees || cleanUpdateData.type || cleanUpdateData.duration) {

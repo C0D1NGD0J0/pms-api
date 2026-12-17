@@ -57,6 +57,7 @@ import {
   validateAnnualLeaseTerm,
   assertPropertyLeasable,
   getLeaseMarketAddress,
+  switchesToAnnualRent,
   resolveLeaseCurrency,
   createSystemContext,
   findActiveLeasePDF,
@@ -439,11 +440,15 @@ export class LeaseRenewalService {
         ...(renewalData.fees && MoneyUtils.parseMoneyInput(renewalData.fees)),
       };
       applyRentFrequencyRules(renewalFees);
-      assertAnnualRentAvailable(
-        renewalFees.paymentFrequency,
-        await getLeaseMarketAddress(this.propertyDAO, existingLease),
-        existingLease.fees?.paymentFrequency
-      );
+      if (
+        switchesToAnnualRent(renewalFees.paymentFrequency, existingLease.fees?.paymentFrequency)
+      ) {
+        assertAnnualRentAvailable(
+          renewalFees.paymentFrequency,
+          await getLeaseMarketAddress(this.propertyDAO, existingLease),
+          existingLease.fees?.paymentFrequency
+        );
+      }
       // The renewal keeps its currency; a USD lease must stay paid outside the app
       const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, existingLease);
       if (propertyCurrency) {
@@ -1095,11 +1100,13 @@ export class LeaseRenewalService {
       const requestedFrequency = (renewalData.fees as Partial<ILeaseFees> | undefined)
         ?.paymentFrequency;
       // Same market rule as the draft: yearly rent only where it's offered (MARKET_RULES)
-      assertAnnualRentAvailable(
-        requestedFrequency,
-        await getLeaseMarketAddress(this.propertyDAO, renewal),
-        renewal.fees?.paymentFrequency
-      );
+      if (switchesToAnnualRent(requestedFrequency, renewal.fees?.paymentFrequency)) {
+        assertAnnualRentAvailable(
+          requestedFrequency,
+          await getLeaseMarketAddress(this.propertyDAO, renewal),
+          renewal.fees?.paymentFrequency
+        );
+      }
       if (renewalData.duration || requestedFrequency) {
         validateAnnualLeaseTerm({
           paymentFrequency: requestedFrequency ?? renewal.fees?.paymentFrequency,

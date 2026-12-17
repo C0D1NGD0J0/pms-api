@@ -297,12 +297,18 @@ export const resolveLeaseCurrency = (
  * Rent can only be switched to yearly where that's the norm (MARKET_RULES). Leases already
  * paid yearly keep working wherever they are.
  */
+/** Whether an edit moves the rent to yearly; only then does its market need checking. */
+export const switchesToAnnualRent = (
+  paymentFrequency: string | undefined,
+  previousFrequency?: string
+): boolean => paymentFrequency === 'annual' && previousFrequency !== 'annual';
+
 export const assertAnnualRentAvailable = (
   paymentFrequency: string | undefined,
   propertyAddress: Parameters<typeof allowsAnnualRent>[0],
   previousFrequency?: string
 ): void => {
-  if (paymentFrequency !== 'annual' || previousFrequency === 'annual') return;
+  if (!switchesToAnnualRent(paymentFrequency, previousFrequency)) return;
   if (allowsAnnualRent(propertyAddress)) return;
   throw new ValidationRequestError({
     message: t('lease.errors.validationFailed'),

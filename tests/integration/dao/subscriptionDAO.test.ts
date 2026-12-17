@@ -100,6 +100,37 @@ describe('SubscriptionDAO - updateResourceCount', () => {
       expect(shared.reportGenerationUsage?.countThisPeriod).toBe(4);
     });
 
+    it('goes straight to the shared subscription once the link is known', async () => {
+      const linkedDAO = new SubscriptionDAO();
+      await linkedDAO.findFirst({ cuid: 'LINKED_CLIENT' });
+      const clientLookups = jest.spyOn(Client, 'findOne');
+      const subscriptionReads = jest.spyOn(Subscription, 'findOne');
+
+      const found = await linkedDAO.findFirst({ cuid: 'LINKED_CLIENT' });
+
+      expect(found?._id).toEqual(sharedId);
+      expect(clientLookups).not.toHaveBeenCalled();
+      expect(subscriptionReads).toHaveBeenCalledTimes(1);
+      clientLookups.mockRestore();
+      subscriptionReads.mockRestore();
+    });
+
+    it("doesn't look for a link again when an account's own capped counter is full", async () => {
+      const ownDAO = new SubscriptionDAO();
+      await ownDAO.incrementUsageCounterIfUnder('TEST_CLIENT', 'manualRecords.countThisPeriod', 0);
+      const clientLookups = jest.spyOn(Client, 'findOne');
+
+      const atLimit = await ownDAO.incrementUsageCounterIfUnder(
+        'TEST_CLIENT',
+        'manualRecords.countThisPeriod',
+        0
+      );
+
+      expect(atLimit).toBeNull();
+      expect(clientLookups).not.toHaveBeenCalled();
+      clientLookups.mockRestore();
+    });
+
     it('returns nothing for an account with no subscription and no link', async () => {
       expect(await subscriptionDAO.findFirst({ cuid: 'UNKNOWN_CLIENT' })).toBeNull();
     });

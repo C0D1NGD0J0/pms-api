@@ -39,7 +39,9 @@ const makeService = (payments: ReturnType<typeof makePayment>[] = []) => {
     updateById: jest.fn().mockResolvedValue({}),
   };
   const paymentProcessorDAO = {
-    findClientProcessor: jest.fn().mockResolvedValue({ accountId: 'ACCT_landlord1', provider: 'paystack' }),
+    findClientProcessor: jest
+      .fn()
+      .mockResolvedValue({ accountId: 'ACCT_landlord1', provider: 'paystack' }),
     list: jest.fn().mockResolvedValue({
       items: [{ cuid: NG_CUID }, { cuid: OTHER_TZ_CUID }],
     }),

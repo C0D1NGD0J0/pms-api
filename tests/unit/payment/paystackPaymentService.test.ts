@@ -713,7 +713,9 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
   });
 
   it('leaves the charge for the reconcile when a timeout leaves the result unknown', async () => {
@@ -735,7 +737,9 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
   });
 
   it('does not charge while another attempt holds the charge', async () => {
@@ -755,7 +759,9 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).rejects.toBeInstanceOf(BadRequestError);
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '', chargedAt: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
   });
 });
 

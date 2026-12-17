@@ -408,4 +408,61 @@ describe('LeaseService — Expiry Flow', () => {
       );
     });
   });
+
+  // ─── lease expiry email data ────────────────────────────────────────────────
+
+  describe('expiry email data (buildEmailData)', () => {
+    const unitId = new Types.ObjectId();
+    const makeLease = (withUnit: boolean) =>
+      ({
+        luid: 'LEASE-EXP-1',
+        leaseNumber: 'L-EXP-001',
+        cuid: 'client-1',
+        tenantInfo: { fullname: 'Jane Doe' },
+        property: {
+          id: new Types.ObjectId(),
+          address: '1 Sunset Blvd',
+          ...(withUnit ? { unitId } : {}),
+        },
+        duration: { endDate: dayjs().add(30, 'day').toDate() },
+      }) as any;
+
+    beforeEach(() => {
+      (leaseService as any).propertyDAO = {
+        findFirst: jest
+          .fn()
+          .mockReturnValue(
+            Promise.resolve({ address: { country: 'Canada' }, managedBy: new Types.ObjectId() })
+          ),
+      };
+      (leaseService as any).propertyUnitDAO = {
+        findFirst: jest
+          .fn()
+          .mockReturnValue(Promise.resolve({ unitNumber: '4B', managedBy: new Types.ObjectId() })),
+      };
+      (leaseService as any).profileDAO = {
+        getUserBasicInfo: jest.fn().mockReturnValue(Promise.resolve(null)),
+      };
+    });
+
+    it("names the lease's unit, read from the unit record", async () => {
+      const data = await (leaseService as any).buildEmailData(makeLease(true), 30, '30_day_notice');
+
+      expect(data.unitNumber).toBe('4B');
+      expect((leaseService as any).propertyUnitDAO.findFirst).toHaveBeenCalledWith(
+        { _id: unitId },
+        { select: 'unitNumber' }
+      );
+    });
+
+    it('leaves the unit number empty for a lease without a unit', async () => {
+      const data = await (leaseService as any).buildEmailData(
+        makeLease(false),
+        30,
+        '30_day_notice'
+      );
+
+      expect(data.unitNumber).toBe('');
+    });
+  });
 });

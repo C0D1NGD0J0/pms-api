@@ -696,6 +696,8 @@ describe('OffboardingService - Renewal Requests', () => {
       });
       expect(result.data[1].tenant.fullName).toBe('no-profile@example.com');
       expect(result.data[1].property.address).toBe('9 Elm St');
+      // No unit on the lease: the unit number only ever comes from the unit record
+      expect(result.data[1].property.unitNumber).toBeUndefined();
     });
   });
 });

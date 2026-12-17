@@ -686,7 +686,8 @@ describe('PaymentService - getPaymentByUid', () => {
           managedBy: new Types.ObjectId(),
         },
         address: '12 Sunset Blvd, Los Angeles, CA 90028',
-        unitNumber: '4A',
+        // The unit number lives on the unit record, populated through property.unitId
+        unitId: { unitNumber: '4A', specifications: { bedrooms: 2, bathrooms: 1 } },
         name: 'Sunset Apartments',
       },
     },

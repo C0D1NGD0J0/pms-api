@@ -24,6 +24,7 @@ import {
 } from '@interfaces/payments.interface';
 
 import {
+  createTestPropertyUnit,
   createTestProperty,
   createTestProfile,
   createTestClient,
@@ -674,6 +675,29 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           paymentType: PaymentRecordType.RENT,
           acceptedPaymentMethod: 'auto-debit',
         })
+      );
+    });
+
+    it("names the lease's unit in the payment request email, read from the unit record", async () => {
+      const unit = await createTestPropertyUnit(cuid, propertyId, { unitNumber: '204' });
+      const lease = await createActiveLease({ 'property.unitId': unit._id });
+
+      await createRent(lease, { notifyByEmail: true });
+
+      expect(addJobToQueue).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ data: expect.objectContaining({ unitNumber: '204' }) })
+      );
+    });
+
+    it('sends an empty unit number when the lease has no unit', async () => {
+      const lease = await createActiveLease();
+
+      await createRent(lease, { notifyByEmail: true });
+
+      expect(addJobToQueue).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ data: expect.objectContaining({ unitNumber: '' }) })
       );
     });
 

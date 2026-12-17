@@ -3281,11 +3281,19 @@ export class LeaseService {
       );
     }
 
+    // The lease keeps only the unit's id; the number comes from the unit
+    const unit = lease.property.unitId
+      ? await this.propertyUnitDAO.findFirst(
+          { _id: new Types.ObjectId(lease.property.unitId) },
+          { select: 'unitNumber' }
+        )
+      : null;
+
     return {
       tenantName: lease.tenantInfo?.fullname || 'Tenant',
       propertyAddress: lease.property.address,
       leaseNumber: lease.leaseNumber,
-      unitNumber: lease.property.unitNumber || '',
+      unitNumber: unit?.unitNumber || '',
       endDate: lease.duration.endDate,
       daysRemaining,
       isUSProperty,

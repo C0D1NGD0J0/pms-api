@@ -1612,6 +1612,25 @@ describe('FacilityService (integration)', () => {
       expect(summary.spentInCents).toBe(25000);
     });
 
+    it("should show a lease wallet's unit number, read from the lease's unit", async () => {
+      const tenant = await createTenantWithLease(property);
+      const unit = await createTestPropertyUnit(CUID, property._id, { unitNumber: '1203' });
+      await Lease.collection.updateOne(
+        { _id: tenant.lease._id },
+        { $set: { 'property.unitId': unit._id } }
+      );
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 5000 }]);
+
+      const summary = await service.getClientSummary(CUID, STAFF_READER, {});
+
+      expect(summary.attention).toHaveLength(1);
+      expect(summary.attention[0]).toMatchObject({
+        luid: tenant.lease.luid,
+        unitNumber: '1203',
+        status: 'owing',
+      });
+    });
+
     it('should forbid tenants from the account-wide view', async () => {
       const tenant = await createTenantWithLease(property);
 

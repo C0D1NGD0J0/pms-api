@@ -492,7 +492,7 @@ export class PaymentService implements ICronProvider {
             {
               path: 'lease',
               select:
-                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
+                'property.id property.unitId property.address property.name leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
               populate: [
                 {
                   path: 'property.id',

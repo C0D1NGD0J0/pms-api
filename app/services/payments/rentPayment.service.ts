@@ -1781,7 +1781,14 @@ export class RentPaymentService {
       const addr = opts.lease.property?.address;
       const propertyAddress =
         (typeof addr === 'string' ? addr : addr?.fullAddress) ?? 'your property';
-      const unitNumber = opts.lease.property?.unitNumber ?? '';
+      // The lease keeps only the unit's id; the number comes from the unit
+      const leaseWithUnit = opts.lease.property?.unitId
+        ? await this.leaseDAO.findFirst(
+            { _id: opts.lease._id },
+            { populate: { path: 'propertyUnitInfo', select: 'unitNumber' } }
+          )
+        : null;
+      const unitNumber = leaseWithUnit?.propertyUnitInfo?.unitNumber ?? '';
       const paymentTypeLabels: Partial<Record<PaymentRecordType, string>> = {
         [PaymentRecordType.FACILITY_TOPUP]: 'Facility Top-up',
         [PaymentRecordType.LATE_FEE]: 'Late Fee',

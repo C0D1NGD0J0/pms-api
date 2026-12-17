@@ -1206,7 +1206,7 @@ export class OffboardingService {
           pid: property?.pid,
           name: property?.name,
           address: property?.address?.fullAddress ?? this.getLeaseAddress(lease),
-          unitNumber: unit?.unitNumber ?? lease.property?.unitNumber,
+          unitNumber: unit?.unitNumber,
           puid: unit?.puid,
         },
         requestedTermMonths: lease.renewalRequest?.requestedTermMonths,

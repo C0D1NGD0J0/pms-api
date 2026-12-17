@@ -142,6 +142,9 @@ const MOVED_OUT_STATUSES: LeaseStatus[] = [
 // Days between the move-out bill and the automatic charge — the tenant's chance to pay first
 const FINAL_BILL_NOTICE_DAYS = 5;
 
+// Leases keep only the unit's id; its number comes from the unit (shown on every wallet row)
+const LEASE_UNIT_POPULATE = { path: 'propertyUnitInfo', select: 'unitNumber' };
+
 const PERIOD_MONTHS: Record<FacilityBillingFrequency, number> = {
   [FacilityBillingFrequency.QUARTERLY]: 3,
   [FacilityBillingFrequency.ANNUAL]: 12,
@@ -424,7 +427,10 @@ export class FacilityService {
    */
   private async getAccountForPayment(payment: IPaymentDocument): Promise<IFacilityAccount | null> {
     if (payment.lease) {
-      const lease = await this.leaseDAO.findFirst({ _id: payment.lease, cuid: payment.cuid });
+      const lease = await this.leaseDAO.findFirst(
+        { _id: payment.lease, cuid: payment.cuid },
+        { populate: LEASE_UNIT_POPULATE }
+      );
       return lease ? this.leaseToAccount(lease) : null;
     }
     if (!payment.unitId) return null;
@@ -907,7 +913,10 @@ export class FacilityService {
     amountInCents: number;
   }> {
     await this.assertAvailable(cuid);
-    const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
+    const lease = await this.leaseDAO.findFirst(
+      { luid, cuid, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE }
+    );
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }
@@ -1900,7 +1909,7 @@ export class FacilityService {
         ? { unitId: new Types.ObjectId(lease.property.unitId.toString()) }
         : {}),
       leaseId: lease._id,
-      unitNumber: lease.property.unitNumber ?? null,
+      unitNumber: lease.propertyUnitInfo?.unitNumber ?? null,
       billedUserId: new Types.ObjectId(lease.tenantId.toString()),
       overrides: lease.fees.facility?.overrides ?? [],
       currency: lease.fees.currency,
@@ -1956,7 +1965,7 @@ export class FacilityService {
         'fees.facility.enabled': true,
         deletedAt: null,
       },
-      { limit: 5000 }
+      { limit: 5000, populate: LEASE_UNIT_POPULATE }
     );
     const { items: ownerUnits } = await this.propertyUnitDAO.list(
       {
@@ -1995,7 +2004,10 @@ export class FacilityService {
     wallet: FacilityWalletTarget
   ): Promise<IFacilityAccount> {
     if ('luid' in wallet) {
-      const lease = await this.leaseDAO.findFirst({ luid: wallet.luid, cuid, deletedAt: null });
+      const lease = await this.leaseDAO.findFirst(
+        { luid: wallet.luid, cuid, deletedAt: null },
+        { populate: LEASE_UNIT_POPULATE }
+      );
       if (!lease) {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
       }
@@ -2026,7 +2038,10 @@ export class FacilityService {
       if (seen.has(entry.accountId)) continue;
       seen.add(entry.accountId);
       if (entry.accountType === FacilityAccountType.LEASE) {
-        const lease = await this.leaseDAO.findFirst({ _id: entry.leaseId, cuid });
+        const lease = await this.leaseDAO.findFirst(
+          { _id: entry.leaseId, cuid },
+          { populate: LEASE_UNIT_POPULATE }
+        );
         if (lease) accounts.push(this.leaseToAccount(lease));
         continue;
       }
@@ -2220,7 +2235,10 @@ export class FacilityService {
     luid: string,
     requestingUser: IRequestingUser
   ): Promise<ILeaseDocument> {
-    const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
+    const lease = await this.leaseDAO.findFirst(
+      { luid, cuid, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE }
+    );
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }

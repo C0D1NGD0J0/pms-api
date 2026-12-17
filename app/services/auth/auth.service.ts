@@ -17,6 +17,7 @@ import { IActiveAccountInfo } from '@interfaces/client.interface';
 import { PaymentService } from '@services/payments/payments.service';
 import { IUserDocument, ISignupData } from '@interfaces/user.interface';
 import { TwilioService } from '@services/external/twilio/twilio.service';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { PaymentProcessorProvider } from '@interfaces/paymentProcessor.interface';
 import { UserDisconnectedPayload, EventTypes } from '@interfaces/events.interface';
@@ -64,6 +65,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   featureFlagService: FeatureFlagService;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   webAuthnService: WebAuthnService;
   paymentService: PaymentService;
@@ -92,6 +94,7 @@ export class AuthService {
   private readonly leaseDAO: LeaseDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly subscriptionService: SubscriptionService;
   private readonly paymentService: PaymentService;
   private readonly emitterService: EventEmitterService;
@@ -112,6 +115,7 @@ export class AuthService {
     leaseDAO,
     paymentProcessorDAO,
     paymentGatewayService,
+    paystackService,
     subscriptionService,
     paymentService,
     emitterService,
@@ -131,6 +135,7 @@ export class AuthService {
     this.leaseDAO = leaseDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.subscriptionService = subscriptionService;
     this.paymentService = paymentService;
     this.emitterService = emitterService;
@@ -1645,7 +1650,7 @@ export class AuthService {
       throw new NotFoundError({ message: t('auth.errors.noPaymentMethodOnFile') });
     }
 
-    await this.paymentGatewayService.deactivateSavedCard(card.authorizationCode).catch((error) => {
+    await this.paystackService.deactivateAuthorization(card.authorizationCode).catch((error) => {
       this.log.warn({ error, cuid }, 'Could not deactivate the card at Paystack; removed locally');
     });
     await this.profileDAO.update(

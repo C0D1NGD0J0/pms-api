@@ -98,6 +98,7 @@ const makeService = (overrides: Record<string, any> = {}) =>
     profileDAO: (overrides.profileDAO ?? {}) as any,
     paymentProcessorDAO: (overrides.paymentProcessorDAO ?? {}) as any,
     paymentGatewayService: (overrides.paymentGatewayService ?? {}) as any,
+    paystackService: (overrides.paystackService ?? {}) as any,
     paymentService: {} as any,
     userDAO: {} as any,
     clientDAO: {} as any,
@@ -814,7 +815,7 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
 
   const makeRemoval = (
     profile: Record<string, unknown> | null,
-    deactivateSavedCard = jest.fn().mockResolvedValue(undefined)
+    deactivateAuthorization = jest.fn().mockResolvedValue(undefined)
   ) => {
     const profileDAO = {
       findFirst: jest.fn().mockResolvedValue(profile),
@@ -822,14 +823,14 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
     };
     const service = makeService({
       paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
-      paymentGatewayService: { deactivateSavedCard },
+      paystackService: { deactivateAuthorization },
       profileDAO,
     });
-    return { service, profileDAO, deactivateSavedCard };
+    return { service, profileDAO, deactivateAuthorization };
   };
 
   it('deactivates the card at Paystack and removes it from the profile', async () => {
-    const { service, profileDAO, deactivateSavedCard } = makeRemoval(savedCardProfile());
+    const { service, profileDAO, deactivateAuthorization } = makeRemoval(savedCardProfile());
 
     await expect(service.removePaymentMethod(CUID, makeTenantUser())).resolves.toEqual({
       success: true,
@@ -840,7 +841,7 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
       { user: new Types.ObjectId(TENANT_SUB) },
       { select: '+tenantInfo.paystackCards' }
     );
-    expect(deactivateSavedCard).toHaveBeenCalledWith('AUTH_8dfhjjdt');
+    expect(deactivateAuthorization).toHaveBeenCalledWith('AUTH_8dfhjjdt');
     expect(profileDAO.update).toHaveBeenCalledWith(
       { user: new Types.ObjectId(TENANT_SUB) },
       { $unset: { 'tenantInfo.paystackCards.ACCT_landlord1': '' } }
@@ -860,12 +861,12 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
   });
 
   it('reports no card on file when the tenant has none saved', async () => {
-    const { service, profileDAO, deactivateSavedCard } = makeRemoval({ tenantInfo: {} });
+    const { service, profileDAO, deactivateAuthorization } = makeRemoval({ tenantInfo: {} });
 
     await expect(service.removePaymentMethod(CUID, makeTenantUser())).rejects.toThrow(
       NotFoundError
     );
-    expect(deactivateSavedCard).not.toHaveBeenCalled();
+    expect(deactivateAuthorization).not.toHaveBeenCalled();
     expect(profileDAO.update).not.toHaveBeenCalled();
   });
 });

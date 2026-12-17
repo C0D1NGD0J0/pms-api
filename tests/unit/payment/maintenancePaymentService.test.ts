@@ -572,24 +572,26 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   let service: MaintenancePaymentService;
   let mocks: ReturnType<typeof buildService>['mocks'];
   let gateway: Record<string, jest.Mock>;
+  let paystack: Record<string, jest.Mock>;
   const VENDOR_USER_ID = new Types.ObjectId();
   const NGN_INVOICE = 5_000_000; // ₦50,000 in kobo
 
   beforeEach(() => {
     ({ service, mocks } = buildService());
-    gateway = {
-      createTransfer: jest.fn(),
-      getPaystackNairaBalance: jest.fn().mockResolvedValue(10_000_000),
-      initiatePaystackTransfer: jest.fn().mockResolvedValue({
+    gateway = { createTransfer: jest.fn() };
+    paystack = {
+      getNairaBalance: jest.fn().mockResolvedValue(10_000_000),
+      initiateTransfer: jest.fn().mockResolvedValue({
         status: 'pending',
         transfer_code: 'TRF_1',
         reference: 'x',
         amount: NGN_INVOICE,
         currency: 'NGN',
       }),
-      verifyPaystackTransfer: jest.fn(),
+      verifyTransfer: jest.fn(),
     };
     (mocks as any).paymentGatewayService = gateway;
+    (mocks as any).paystackService = paystack;
     service = new MaintenancePaymentService(mocks as any);
 
     mocks.invoiceDAO.findByMaintenanceRequest.mockResolvedValue(
@@ -644,7 +646,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   it('sends the transfer from the balance and waits for Paystack to confirm it', async () => {
     const result = await service.payVendor(CUID, MRUID);
 
-    expect(gateway.initiatePaystackTransfer).toHaveBeenCalledWith(
+    expect(paystack.initiateTransfer).toHaveBeenCalledWith(
       expect.objectContaining({
         source: 'balance',
         amount: NGN_INVOICE,
@@ -666,7 +668,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   });
 
   it('marks the vendor paid straight away when Paystack reports success', async () => {
-    gateway.initiatePaystackTransfer.mockResolvedValue({
+    paystack.initiateTransfer.mockResolvedValue({
       status: 'success',
       transfer_code: 'TRF_2',
     });
@@ -681,18 +683,16 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   });
 
   it("refuses while the tenant's money is still settling, and frees the payout to retry", async () => {
-    gateway.getPaystackNairaBalance.mockResolvedValue(1_000);
+    paystack.getNairaBalance.mockResolvedValue(1_000);
 
     await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
-    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+    expect(paystack.initiateTransfer).not.toHaveBeenCalled();
     expect(releaseCall()).toBeDefined();
   });
 
   it('keeps the reference after an outage so the retry checks it instead of paying twice', async () => {
     const { ServiceUnavailableError } = jest.requireActual('@shared/customErrors');
-    gateway.initiatePaystackTransfer.mockRejectedValue(
-      new ServiceUnavailableError({ message: 'down' })
-    );
+    paystack.initiateTransfer.mockRejectedValue(new ServiceUnavailableError({ message: 'down' }));
 
     await expect(service.payVendor(CUID, MRUID)).rejects.toThrow('down');
     const [, op] = releaseCall();
@@ -700,7 +700,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   });
 
   it('drops the reference when Paystack refuses the transfer, so the retry starts fresh', async () => {
-    gateway.initiatePaystackTransfer.mockRejectedValue(new BadRequestError({ message: 'Invalid' }));
+    paystack.initiateTransfer.mockRejectedValue(new BadRequestError({ message: 'Invalid' }));
 
     await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
     const [, op] = releaseCall();
@@ -708,7 +708,7 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
   });
 
   it('refuses when transfer OTP is still switched on in Paystack', async () => {
-    gateway.initiatePaystackTransfer.mockResolvedValue({ status: 'otp', transfer_code: 'TRF_3' });
+    paystack.initiateTransfer.mockResolvedValue({ status: 'otp', transfer_code: 'TRF_3' });
 
     await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
     expect(releaseCall()).toBeDefined();
@@ -719,15 +719,15 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
       vendorPayoutStatus: 'processing',
       vendorPayoutReference: 'vpo_inv-maint-001_1',
     });
-    gateway.verifyPaystackTransfer.mockResolvedValue({
+    paystack.verifyTransfer.mockResolvedValue({
       status: 'success',
       transfer_code: 'TRF_OLD',
     });
 
     const result = await service.payVendor(CUID, MRUID);
 
-    expect(gateway.verifyPaystackTransfer).toHaveBeenCalledWith('vpo_inv-maint-001_1');
-    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+    expect(paystack.verifyTransfer).toHaveBeenCalledWith('vpo_inv-maint-001_1');
+    expect(paystack.initiateTransfer).not.toHaveBeenCalled();
     expect(result.data).toEqual({ status: 'paid' });
   });
 
@@ -736,11 +736,11 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
       vendorPayoutStatus: 'processing',
       vendorPayoutReference: 'vpo_inv-maint-001_1',
     });
-    gateway.verifyPaystackTransfer.mockRejectedValue(new BadRequestError({ message: 'Not found' }));
+    paystack.verifyTransfer.mockRejectedValue(new BadRequestError({ message: 'Not found' }));
 
     await service.payVendor(CUID, MRUID);
 
-    expect(gateway.initiatePaystackTransfer).toHaveBeenCalledWith(
+    expect(paystack.initiateTransfer).toHaveBeenCalledWith(
       expect.objectContaining({ reference: 'vpo_inv-maint-001_1' })
     );
   });
@@ -749,14 +749,14 @@ describe('MaintenancePaymentService - payVendor by Paystack transfer', () => {
     mocks.paymentProcessorDAO.findByVuid.mockResolvedValue(null);
 
     await expect(service.payVendor(CUID, MRUID)).rejects.toThrow(BadRequestError);
-    expect(gateway.initiatePaystackTransfer).not.toHaveBeenCalled();
+    expect(paystack.initiateTransfer).not.toHaveBeenCalled();
   });
 });
 
 describe('MaintenancePaymentService - Paystack transfer webhooks and checks', () => {
   let service: MaintenancePaymentService;
   let mocks: ReturnType<typeof buildService>['mocks'];
-  let gateway: Record<string, jest.Mock>;
+  let paystack: Record<string, jest.Mock>;
   const invoice = makeInvoice({
     currency: 'NGN',
     vendorPayoutStatus: 'processing',
@@ -766,11 +766,11 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
 
   beforeEach(() => {
     ({ service, mocks } = buildService());
-    gateway = { verifyPaystackTransfer: jest.fn() };
+    paystack = { verifyTransfer: jest.fn() };
     (mocks.invoiceDAO as any).findFirst = jest.fn().mockResolvedValue(invoice);
     (mocks.invoiceDAO as any).list = jest.fn().mockResolvedValue({ items: [invoice] });
     mocks.invoiceDAO.update.mockResolvedValue({});
-    (mocks as any).paymentGatewayService = gateway;
+    (mocks as any).paystackService = paystack;
     service = new MaintenancePaymentService(mocks as any);
   });
 
@@ -866,7 +866,7 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
   });
 
   it('the hourly check completes, reopens or leaves transfers as Paystack reports them', async () => {
-    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+    paystack.verifyTransfer.mockResolvedValueOnce({
       status: 'success',
       transfer_code: 'TRF_1',
     });
@@ -877,7 +877,7 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
     );
 
     mocks.emitterService.emit.mockClear();
-    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+    paystack.verifyTransfer.mockResolvedValueOnce({
       status: 'failed',
       transfer_code: 'TRF_1',
     });
@@ -889,7 +889,7 @@ describe('MaintenancePaymentService - Paystack transfer webhooks and checks', ()
 
     mocks.emitterService.emit.mockClear();
     mocks.invoiceDAO.update.mockClear();
-    gateway.verifyPaystackTransfer.mockResolvedValueOnce({
+    paystack.verifyTransfer.mockResolvedValueOnce({
       status: 'pending',
       transfer_code: 'TRF_1',
     });

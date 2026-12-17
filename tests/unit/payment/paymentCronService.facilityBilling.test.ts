@@ -89,6 +89,7 @@ const makeService = (
     paystackPaymentService: {} as any,
     subscriptionPlanConfig: {} as any,
     paymentGatewayService: {} as any,
+    paystackService: {} as any,
     paymentProcessorDAO: {} as any,
     emitterService: emitterService as any,
     subscriptionDAO: {} as any,

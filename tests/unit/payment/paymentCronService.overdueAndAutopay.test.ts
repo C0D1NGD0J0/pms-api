@@ -86,6 +86,7 @@ const makeService = () => {
     paystackPaymentService: {} as any,
     maintenancePaymentService: noop,
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: {} as any,
     paymentProcessorDAO: {
       findClientProcessor: jest
         .fn()

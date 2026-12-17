@@ -11,6 +11,7 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { IClientDocument } from '@interfaces/client.interface';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { paystackSubaccountDescription } from '@utils/paystackReference';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
 import { IPromiseReturnedData, ISuccessReturnData } from '@interfaces/utils.interface';
 import {
@@ -65,6 +66,7 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   profileDAO: ProfileDAO;
   authCache: AuthCache;
   clientDAO: ClientDAO;
@@ -107,6 +109,7 @@ interface IStripeBalanceEntry {
 export class PayoutAccountService {
   private readonly log: Logger;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly emitterService: EventEmitterService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly profileDAO: ProfileDAO;
@@ -116,6 +119,7 @@ export class PayoutAccountService {
 
   constructor({
     paymentGatewayService,
+    paystackService,
     emitterService,
     paymentProcessorDAO,
     profileDAO,
@@ -125,6 +129,7 @@ export class PayoutAccountService {
   }: IConstructor) {
     this.log = createLogger('PayoutAccountService');
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.emitterService = emitterService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.profileDAO = profileDAO;
@@ -356,7 +361,7 @@ export class PayoutAccountService {
   /** Active Nigerian banks for the payout form. */
   async listPayoutBanks(cuid: string): IPromiseReturnedData<{ name: string; code: string }[]> {
     await this.assertPaystackClient(cuid);
-    const banks = await this.paymentGatewayService.listBanks();
+    const banks = await this.paystackService.listBanks();
     const data = banks
       .filter((bank) => bank.active)
       .map((bank) => ({ name: bank.name, code: bank.code }));
@@ -379,7 +384,7 @@ export class PayoutAccountService {
     data: { bankCode: string; accountNumber: string }
   ) {
     try {
-      return await this.paymentGatewayService.resolveBankAccount(data.accountNumber, data.bankCode);
+      return await this.paystackService.resolveAccount(data.accountNumber, data.bankCode);
     } catch (error) {
       if (error instanceof BadRequestError) {
         this.log.warn({ cuid, bankCode: data.bankCode }, 'Bank account could not be verified');
@@ -394,7 +399,7 @@ export class PayoutAccountService {
    * rather than trusting the name the form showed.
    */
   private async verifyBankAccount(cuid: string, data: { bankCode: string; accountNumber: string }) {
-    const banks = await this.paymentGatewayService.listBanks();
+    const banks = await this.paystackService.listBanks();
     const bank = banks.find((entry) => entry.code === data.bankCode && entry.active);
     if (!bank) {
       throw new BadRequestError({ message: t('payment.payout.errors.chooseBankFromList') });
@@ -420,10 +425,10 @@ export class PayoutAccountService {
 
       const { bank, account } = await this.verifyBankAccount(cuid, data);
 
-      const subaccount = await this.paymentGatewayService.updatePayoutSubaccount(
-        processor.accountId,
-        { settlement_bank: data.bankCode, account_number: data.accountNumber }
-      );
+      const subaccount = await this.paystackService.updateSubaccount(processor.accountId, {
+        settlement_bank: data.bankCode,
+        account_number: data.accountNumber,
+      });
 
       const bankDetails = {
         bankCode: bank.code,
@@ -509,13 +514,13 @@ export class PayoutAccountService {
 
       // An earlier attempt may have created the subaccount but failed to save it here. Reusing it
       // (pointed at the bank chosen now) keeps one subaccount per client instead of an orphan.
-      const unlinked = await this.paymentGatewayService.findPayoutSubaccountForClient(cuid);
+      const unlinked = await this.paystackService.findPayoutSubaccountForClient(cuid);
       const subaccount = unlinked
-        ? await this.paymentGatewayService.updatePayoutSubaccount(unlinked.subaccount_code, {
+        ? await this.paystackService.updateSubaccount(unlinked.subaccount_code, {
             settlement_bank: data.bankCode,
             account_number: data.accountNumber,
           })
-        : await this.paymentGatewayService.createPayoutSubaccount({
+        : await this.paystackService.createSubaccount({
             business_name:
               client.companyProfile?.tradingName ||
               client.companyProfile?.legalEntityName ||
@@ -1041,7 +1046,7 @@ export class PayoutAccountService {
       }
 
       const { bank, account } = await this.verifyBankAccount(cuid, data);
-      const recipient = await this.paymentGatewayService.createTransferRecipient({
+      const recipient = await this.paystackService.createTransferRecipient({
         type: 'nuban',
         name: account.account_name,
         account_number: data.accountNumber,

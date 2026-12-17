@@ -55,6 +55,7 @@ const makeMocks = () => {
     paystackPaymentService: {} as any,
     maintenancePaymentService,
     paymentGatewayService: noop,
+    paystackService: {} as any,
     paymentProcessorDAO: noop,
     subscriptionPlanConfig: noop,
     emitterService,

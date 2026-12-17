@@ -8,34 +8,13 @@ import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { PaystackService } from '@services/external/paystack/paystack.service';
+import { toPaystackRefundReference, PAYSTACK_REFERENCE_PREFIX } from '@utils/paystackReference';
 import {
   ServiceUnavailableError,
   InternalServerError,
   BadRequestError,
   CustomError,
 } from '@shared/customErrors';
-import {
-  paystackSubaccountDescription,
-  toPaystackRefundReference,
-  PAYSTACK_REFERENCE_PREFIX,
-  readSubaccountCuid,
-} from '@utils/paystackReference';
-import {
-  IPaystackChargeAuthorizationInput,
-  IPaystackInitiateTransferInput,
-  IPaystackUpdateSubaccountInput,
-  IPaystackCreateSubaccountInput,
-  IPaystackCreateRecipientInput,
-  IPaystackInitializeResult,
-  IPaystackInitializeInput,
-  IPaystackResolvedAccount,
-  IPaystackWebhookEvent,
-  IPaystackTransaction,
-  IPaystackSubaccount,
-  IPaystackRecipient,
-  IPaystackTransfer,
-  IPaystackBank,
-} from '@interfaces/paystack.interface';
 import {
   IIdentityVerificationReport,
   ICreateIdentitySessionInput,
@@ -73,9 +52,6 @@ export { PAYSTACK_REFERENCE_PREFIX };
 /** `error` on a failure result when the provider was down rather than the request being wrong. */
 export const PROVIDER_UNAVAILABLE = 'provider_unavailable';
 
-// 100 per page: enough to find a client's subaccount without walking an unbounded list
-const MAX_SUBACCOUNT_PAGES = 20;
-
 export class PaymentGatewayService {
   private log = createLogger('PaymentGatewayService');
   private providers: Map<IPaymentGatewayProvider, IPaymentProvider>;
@@ -110,7 +86,7 @@ export class PaymentGatewayService {
   }
 
   private getProvider(provider: IPaymentGatewayProvider): IPaymentProvider {
-    // Paystack has its own methods below; the Stripe-shaped ones don't apply to it
+    // Paystack is called through PaystackService; the Stripe-shaped methods don't apply to it
     if (provider === IPaymentGatewayProvider.PAYSTACK) {
       throw new BadRequestError({ message: t('payment.payout.errors.notAvailableForAccount') });
     }
@@ -1235,87 +1211,6 @@ export class PaymentGatewayService {
     return payment.gatewayPaymentId?.startsWith(PAYSTACK_REFERENCE_PREFIX)
       ? IPaymentGatewayProvider.PAYSTACK
       : IPaymentGatewayProvider.STRIPE;
-  }
-
-  listBanks(): Promise<IPaystackBank[]> {
-    return this.paystack().listBanks();
-  }
-
-  resolveBankAccount(accountNumber: string, bankCode: string): Promise<IPaystackResolvedAccount> {
-    return this.paystack().resolveAccount(accountNumber, bankCode);
-  }
-
-  createPayoutSubaccount(input: IPaystackCreateSubaccountInput): Promise<IPaystackSubaccount> {
-    return this.paystack().createSubaccount(input);
-  }
-
-  updatePayoutSubaccount(
-    subaccountCode: string,
-    input: IPaystackUpdateSubaccountInput
-  ): Promise<IPaystackSubaccount> {
-    return this.paystack().updateSubaccount(subaccountCode, input);
-  }
-
-  deactivateSavedCard(authorizationCode: string): Promise<void> {
-    return this.paystack().deactivateAuthorization(authorizationCode);
-  }
-
-  fetchPayoutSubaccount(subaccountCode: string): Promise<IPaystackSubaccount> {
-    return this.paystack().fetchSubaccount(subaccountCode);
-  }
-
-  /**
-   * A subaccount made for this client on an earlier attempt that was never saved here (the save
-   * failed after Paystack created it). Found by the `cuid` we store in its metadata, or by the
-   * description older subaccounts were given.
-   */
-  async findPayoutSubaccountForClient(cuid: string): Promise<IPaystackSubaccount | null> {
-    const legacyDescription = paystackSubaccountDescription(cuid);
-    for (let page = 1; page <= MAX_SUBACCOUNT_PAGES; page++) {
-      const { items, hasMore } = await this.paystack().listSubaccounts(page);
-      const match = items.find(
-        (item) =>
-          readSubaccountCuid(item.metadata) === cuid || item.description === legacyDescription
-      );
-      if (match) return match;
-      if (!hasMore) return null;
-    }
-    this.log.warn({ cuid }, 'Stopped searching Paystack subaccounts after the page limit');
-    return null;
-  }
-
-  createTransferRecipient(input: IPaystackCreateRecipientInput): Promise<IPaystackRecipient> {
-    return this.paystack().createTransferRecipient(input);
-  }
-
-  initiatePaystackTransfer(input: IPaystackInitiateTransferInput): Promise<IPaystackTransfer> {
-    return this.paystack().initiateTransfer(input);
-  }
-
-  verifyPaystackTransfer(reference: string): Promise<IPaystackTransfer> {
-    return this.paystack().verifyTransfer(reference);
-  }
-
-  /** Available NGN balance in kobo (0 when Paystack reports none). */
-  async getPaystackNairaBalance(): Promise<number> {
-    const balances = await this.paystack().fetchBalance();
-    return balances.find((entry) => entry.currency === 'NGN')?.balance ?? 0;
-  }
-
-  initializeCardCheckout(input: IPaystackInitializeInput): Promise<IPaystackInitializeResult> {
-    return this.paystack().initializeTransaction(input);
-  }
-
-  verifyPaystackTransaction(reference: string): Promise<IPaystackTransaction> {
-    return this.paystack().verifyTransaction(reference);
-  }
-
-  chargeSavedCard(input: IPaystackChargeAuthorizationInput): Promise<IPaystackTransaction> {
-    return this.paystack().chargeAuthorization(input);
-  }
-
-  verifyPaystackWebhook(rawBody: Buffer | string, signature?: string): IPaystackWebhookEvent {
-    return this.paystack().verifyWebhookSignature(rawBody, signature);
   }
 
   /**

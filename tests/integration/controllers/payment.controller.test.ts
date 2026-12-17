@@ -115,6 +115,7 @@ describe('PaymentController Integration Tests', () => {
       }),
       subscriptionPlanConfig,
       paymentGatewayService: mockPaymentGatewayService,
+      paystackService: {} as any,
       paymentProcessorDAO,
       emitterService,
       subscriptionDAO,

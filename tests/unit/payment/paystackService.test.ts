@@ -416,3 +416,76 @@ describe('PaystackService', () => {
     });
   });
 });
+
+describe('PaystackService - findPayoutSubaccountForClient', () => {
+  const makeWithPages = (pages: { items: Record<string, unknown>[]; hasMore: boolean }[]) => {
+    const service = new PaystackService({
+      featureFlagService: { isEnabled: () => true } as any,
+      paystackCache: {} as any,
+    });
+    const listSubaccounts = jest
+      .spyOn(service, 'listSubaccounts')
+      .mockImplementation((page: number) => Promise.resolve(pages[page - 1] as any));
+    return { service, listSubaccounts };
+  };
+
+  it("finds the client's subaccount by the cuid in its metadata, on a later page", async () => {
+    const { service, listSubaccounts } = makeWithPages([
+      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: true },
+      { items: [{ subaccount_code: 'ACCT_mine', metadata: '{"cuid":"CUID1"}' }], hasMore: false },
+    ]);
+
+    await expect(service.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
+      subaccount_code: 'ACCT_mine',
+    });
+    expect(listSubaccounts).toHaveBeenCalledTimes(2);
+  });
+
+  it('also finds older subaccounts by their description', async () => {
+    const { service } = makeWithPages([
+      {
+        items: [{ subaccount_code: 'ACCT_old', description: 'PropertyDesk client CUID1' }],
+        hasMore: false,
+      },
+    ]);
+
+    await expect(service.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
+      subaccount_code: 'ACCT_old',
+    });
+  });
+
+  it('returns null once the last page has no match', async () => {
+    const { service, listSubaccounts } = makeWithPages([
+      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: false },
+    ]);
+
+    await expect(service.findPayoutSubaccountForClient('CUID1')).resolves.toBeNull();
+    expect(listSubaccounts).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PaystackService - getNairaBalance', () => {
+  const makeWithBalances = (balances: { currency: string; balance: number }[]) => {
+    const service = new PaystackService({
+      featureFlagService: { isEnabled: () => true } as any,
+      paystackCache: {} as any,
+    });
+    jest.spyOn(service, 'fetchBalance').mockResolvedValue(balances);
+    return service;
+  };
+
+  it('returns the NGN balance in kobo', async () => {
+    const service = makeWithBalances([
+      { currency: 'USD', balance: 100 },
+      { currency: 'NGN', balance: 2500000 },
+    ]);
+
+    await expect(service.getNairaBalance()).resolves.toBe(2500000);
+  });
+
+  it('returns 0 when Paystack reports no NGN balance', async () => {
+    const service = makeWithBalances([{ currency: 'USD', balance: 100 }]);
+
+    await expect(service.getNairaBalance()).resolves.toBe(0);
+  });
+});

@@ -73,7 +73,7 @@ describe('WebhookController - Stripe Webhooks', () => {
       paymentService: mockPaymentService,
       paymentWebhookService: mockPaymentWebhookService,
       paystackPaymentService: {} as any,
-      paymentGatewayService: {} as any,
+      paystackService: {} as any,
       clientService: {} as any,
       idempotencyCache: mockIdempotencyCache,
       maintenanceInvoiceService: {} as any,

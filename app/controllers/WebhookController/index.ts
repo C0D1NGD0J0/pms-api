@@ -12,11 +12,11 @@ import { ClientService } from '@services/client/client.service';
 import { PaymentService } from '@services/payments/payments.service';
 import { TwilioService } from '@services/external/twilio/twilio.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { BoldSignService } from '@services/external/esignature/boldSign.service';
 import { SubscriptionService } from '@services/subscription/subscription.service';
 import { PaymentWebhookService } from '@services/payments/paymentWebhook.service';
 import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { IInvoiceWebhookPayload, InvoiceSource } from '@interfaces/maintenanceRequest.interface';
 import { MaintenanceInvoiceService } from '@services/maintenanceRequest/maintenanceInvoice.service';
 
@@ -24,9 +24,9 @@ interface IConstructor {
   maintenanceInvoiceService: MaintenanceInvoiceService;
   paystackPaymentService: PaystackPaymentService;
   paymentWebhookService: PaymentWebhookService;
-  paymentGatewayService: PaymentGatewayService;
   subscriptionService: SubscriptionService;
   idempotencyCache: IdempotencyCache;
+  paystackService: PaystackService;
   boldSignService: BoldSignService;
   paymentService: PaymentService;
   twilioService: TwilioService;
@@ -46,7 +46,7 @@ export class WebhookController {
   private paymentWebhookService: PaymentWebhookService;
   private paystackPaymentService: PaystackPaymentService;
   private queueFactory: QueueFactory;
-  private paymentGatewayService: PaymentGatewayService;
+  private paystackService: PaystackService;
   private clientService: ClientService;
   private idempotencyCache: IdempotencyCache;
   private maintenanceInvoiceService: MaintenanceInvoiceService;
@@ -63,7 +63,7 @@ export class WebhookController {
     paymentWebhookService,
     paystackPaymentService,
     queueFactory,
-    paymentGatewayService,
+    paystackService,
     twilioService,
     clientService,
     idempotencyCache,
@@ -78,7 +78,7 @@ export class WebhookController {
     this.paymentWebhookService = paymentWebhookService;
     this.paystackPaymentService = paystackPaymentService;
     this.queueFactory = queueFactory;
-    this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.twilioService = twilioService;
     this.clientService = clientService;
     this.idempotencyCache = idempotencyCache;
@@ -156,7 +156,7 @@ export class WebhookController {
 
     let event;
     try {
-      event = this.paymentGatewayService.verifyPaystackWebhook(
+      event = this.paystackService.verifyWebhookSignature(
         rawBody,
         typeof signature === 'string' ? signature : undefined
       );

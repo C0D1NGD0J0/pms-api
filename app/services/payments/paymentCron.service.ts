@@ -15,6 +15,7 @@ import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
 import { LEASE_UNIT_POPULATE, FacilityService } from '@services/facility/facility.service';
@@ -70,6 +71,7 @@ interface IConstructor {
   emitterService: EventEmitterService;
   // Facility wallet billing; optional so existing tests can build the service without it
   facilityService?: FacilityService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   // Kept for DI compatibility — Stripe is only reached through paymentGatewayService.
   stripeService?: StripeService;
@@ -132,6 +134,7 @@ export class PaymentCronService implements ICronProvider {
   private readonly maintenancePaymentService: MaintenancePaymentService;
   private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
   private readonly emitterService: EventEmitterService;
@@ -150,6 +153,7 @@ export class PaymentCronService implements ICronProvider {
     maintenancePaymentService,
     paystackPaymentService,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
     emitterService,
@@ -170,6 +174,7 @@ export class PaymentCronService implements ICronProvider {
     this.maintenancePaymentService = maintenancePaymentService;
     this.paystackPaymentService = paystackPaymentService;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.emitterService = emitterService;
@@ -2356,7 +2361,7 @@ export class PaymentCronService implements ICronProvider {
    * `active` flag drives both charges and payouts, as it does when the account is first saved.
    */
   private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<void> {
-    const subaccount = await this.paymentGatewayService.fetchPayoutSubaccount(proc.accountId);
+    const subaccount = await this.paystackService.fetchSubaccount(proc.accountId);
     const isActive = subaccount.active !== false;
     if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return;
 

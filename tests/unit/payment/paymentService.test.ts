@@ -78,6 +78,7 @@ const makeServiceWithMocks = (
     leaseDAO: jest.Mocked<LeaseDAO>;
     paymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
     paymentGatewayService: jest.Mocked<PaymentGatewayService>;
+    paystackService: Record<string, jest.Mock>;
     subscriptionDAO: jest.Mocked<SubscriptionDAO>;
     emitterService: { emit: jest.Mock; on: jest.Mock };
     stripeService: { createPaymentCheckoutSession: jest.Mock };
@@ -101,6 +102,7 @@ const makeServiceWithMocks = (
   }) as jest.Mocked<PaymentProcessorDAO>;
   const paymentGatewayService = (overrides.paymentGatewayService ??
     {}) as jest.Mocked<PaymentGatewayService>;
+  const paystackService = (overrides.paystackService ?? {}) as any;
   const emitterService = (overrides.emitterService ?? { emit: jest.fn(), on: jest.fn() }) as any;
   const subscriptionDAO = (overrides.subscriptionDAO ?? {}) as jest.Mocked<SubscriptionDAO>;
   const userDAO = (overrides.userDAO ?? {}) as jest.Mocked<UserDAO>;
@@ -135,6 +137,7 @@ const makeServiceWithMocks = (
 
   const payoutAccountService = new PayoutAccountService({
     paymentGatewayService,
+    paystackService,
     emitterService,
     paymentProcessorDAO,
     profileDAO,
@@ -146,6 +149,7 @@ const makeServiceWithMocks = (
   const maintenancePaymentService = new MaintenancePaymentService({
     maintenanceRequestDAO: {} as any,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
     emitterService,
@@ -164,6 +168,7 @@ const makeServiceWithMocks = (
     paystackPaymentService: ((overrides as any).paystackPaymentService ?? {}) as any,
     maintenancePaymentService,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
     emitterService,
@@ -5474,6 +5479,7 @@ describe('MaintenancePaymentService - payVendor', () => {
 
     service = new MaintenancePaymentService({
       maintenanceRequestDAO: {} as any,
+      paystackService: {} as any,
       invoiceDAO: mockInvoiceDAO,
       paymentDAO: mockPaymentDAO as any,
       paymentProcessorDAO: mockPaymentProcessorDAO,
@@ -5676,6 +5682,7 @@ describe('MaintenancePaymentService - handleMaintenanceInvoiceApproved', () => {
 
     service = new MaintenancePaymentService({
       maintenanceRequestDAO: {} as any,
+      paystackService: {} as any,
       invoiceDAO: {} as any,
       paymentDAO: mockPaymentDAO,
       paymentProcessorDAO: {} as any,
@@ -7233,6 +7240,7 @@ describe('PaymentCronService - checkFundsAvailability', () => {
 
     cronService = new PaymentCronService({
       paystackPaymentService: {} as any,
+      paystackService: {} as any,
       maintenancePaymentService: {
         payVendor: jest.fn().mockResolvedValue({ success: true }),
       } as any,
@@ -7328,6 +7336,7 @@ describe('PaymentCronService - getCronJobs', () => {
 
     cronService = new PaymentCronService({
       paystackPaymentService: {} as any,
+      paystackService: {} as any,
       maintenancePaymentService: {
         payVendor: jest.fn().mockResolvedValue({ success: true }),
       } as any,
@@ -7556,6 +7565,7 @@ describe('PaymentService - Paystack payout account', () => {
   let mockClientDAO: jest.Mocked<ClientDAO>;
   let mockPaymentProcessorDAO: jest.Mocked<PaymentProcessorDAO>;
   let mockPaymentGatewayService: Record<string, jest.Mock>;
+  let mockPaystackService: Record<string, jest.Mock>;
 
   const banks = [
     { name: 'Guaranty Trust Bank', code: '058', slug: 'gtb', currency: 'NGN', active: true },
@@ -7580,11 +7590,14 @@ describe('PaymentService - Paystack payout account', () => {
     } as unknown as jest.Mocked<PaymentProcessorDAO>;
     mockPaymentGatewayService = {
       getProviderForClient: jest.fn().mockResolvedValue(IPaymentGatewayProvider.PAYSTACK),
+      getConnectBalance: jest.fn(),
+    };
+    mockPaystackService = {
       listBanks: jest.fn().mockResolvedValue(banks),
-      resolveBankAccount: jest
+      resolveAccount: jest
         .fn()
         .mockResolvedValue({ account_number: '0123456789', account_name: 'ADEBAYO TOLU' }),
-      createPayoutSubaccount: jest.fn().mockResolvedValue({
+      createSubaccount: jest.fn().mockResolvedValue({
         subaccount_code: 'ACCT_landlord1',
         settlement_bank: 'Guaranty Trust Bank',
         account_number: '0123456789',
@@ -7593,7 +7606,7 @@ describe('PaymentService - Paystack payout account', () => {
         active: true,
       }),
       findPayoutSubaccountForClient: jest.fn().mockResolvedValue(null),
-      updatePayoutSubaccount: jest.fn().mockResolvedValue({
+      updateSubaccount: jest.fn().mockResolvedValue({
         subaccount_code: 'ACCT_leftover1',
         settlement_bank: 'Guaranty Trust Bank',
         account_number: '0123456789',
@@ -7601,13 +7614,13 @@ describe('PaymentService - Paystack payout account', () => {
         percentage_charge: 0,
         active: true,
       }),
-      getConnectBalance: jest.fn(),
     };
 
     paymentService = makeServiceWithMocks({
       clientDAO: mockClientDAO,
       paymentProcessorDAO: mockPaymentProcessorDAO,
       paymentGatewayService: mockPaymentGatewayService as any,
+      paystackService: mockPaystackService,
     });
   });
 
@@ -7706,7 +7719,7 @@ describe('PaymentService - Paystack payout account', () => {
   it("returns the account holder's name for confirmation", async () => {
     const result = await paymentService.resolvePayoutBankAccount(CUID, bankAccount);
 
-    expect(mockPaymentGatewayService.resolveBankAccount).toHaveBeenCalledWith('0123456789', '058');
+    expect(mockPaystackService.resolveAccount).toHaveBeenCalledWith('0123456789', '058');
     expect(result.data).toEqual({ accountName: 'ADEBAYO TOLU' });
   });
 
@@ -7719,14 +7732,14 @@ describe('PaymentService - Paystack payout account', () => {
     await expect(paymentService.createPaystackPayoutAccount(CUID, bankAccount)).rejects.toThrow(
       BadRequestError
     );
-    expect(mockPaymentGatewayService.listBanks).not.toHaveBeenCalled();
-    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.listBanks).not.toHaveBeenCalled();
+    expect(mockPaystackService.createSubaccount).not.toHaveBeenCalled();
   });
 
   it('creates the subaccount and saves a Paystack payout account with only the last 4 digits', async () => {
     const result = await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
 
-    expect(mockPaymentGatewayService.createPayoutSubaccount).toHaveBeenCalledWith(
+    expect(mockPaystackService.createSubaccount).toHaveBeenCalledWith(
       expect.objectContaining({
         business_name: 'Lekki Homes Ltd',
         settlement_bank: '058',
@@ -7785,19 +7798,19 @@ describe('PaymentService - Paystack payout account', () => {
   });
 
   it('links a subaccount left over from an earlier failed setup instead of creating another', async () => {
-    mockPaymentGatewayService.findPayoutSubaccountForClient.mockResolvedValue({
+    mockPaystackService.findPayoutSubaccountForClient.mockResolvedValue({
       subaccount_code: 'ACCT_leftover1',
       description: `PropertyDesk client ${CUID}`,
     });
 
     const result = await paymentService.createPaystackPayoutAccount(CUID, bankAccount);
 
-    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.createSubaccount).not.toHaveBeenCalled();
     // Pointed at the bank chosen now, not whatever the failed attempt used
-    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalledWith(
-      'ACCT_leftover1',
-      { settlement_bank: '058', account_number: '0123456789' }
-    );
+    expect(mockPaystackService.updateSubaccount).toHaveBeenCalledWith('ACCT_leftover1', {
+      settlement_bank: '058',
+      account_number: '0123456789',
+    });
     expect(mockPaymentProcessorDAO.insert).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: 'ACCT_leftover1', provider: 'paystack' })
     );
@@ -7805,14 +7818,14 @@ describe('PaymentService - Paystack payout account', () => {
   });
 
   it('checks the account name itself before creating the subaccount, with a neutral message', async () => {
-    mockPaymentGatewayService.resolveBankAccount.mockRejectedValue(
+    mockPaystackService.resolveAccount.mockRejectedValue(
       new BadRequestError({ message: 'Could not resolve account name' })
     );
 
     await expect(paymentService.createPaystackPayoutAccount(CUID, bankAccount)).rejects.toThrow(
       t('payment.payout.errors.accountNotVerified')
     );
-    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.createSubaccount).not.toHaveBeenCalled();
     expect(mockPaymentProcessorDAO.insert).not.toHaveBeenCalled();
   });
 
@@ -7820,7 +7833,7 @@ describe('PaymentService - Paystack payout account', () => {
     await expect(
       paymentService.createPaystackPayoutAccount(CUID, { ...bankAccount, bankCode: '999' })
     ).rejects.toThrow(BadRequestError);
-    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.createSubaccount).not.toHaveBeenCalled();
   });
 
   it('refuses a second payout account for the same client', async () => {
@@ -7832,7 +7845,7 @@ describe('PaymentService - Paystack payout account', () => {
       BadRequestError
     );
     expect(mockPaymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(CUID);
-    expect(mockPaymentGatewayService.createPayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.createSubaccount).not.toHaveBeenCalled();
   });
 
   it('refuses Stripe-only payout actions on a Paystack account without calling Stripe', async () => {
@@ -7859,7 +7872,7 @@ describe('PaymentService - change Paystack payout bank account', () => {
   const newAccount = { bankCode: '044', accountNumber: '9876543210' };
   let paymentService: PaymentService;
   let mockPaymentProcessorDAO: Record<string, jest.Mock>;
-  let mockPaymentGatewayService: Record<string, jest.Mock>;
+  let mockPaystackService: Record<string, jest.Mock>;
   let emitterService: { emit: jest.Mock; on: jest.Mock };
 
   beforeEach(() => {
@@ -7872,16 +7885,16 @@ describe('PaymentService - change Paystack payout bank account', () => {
       }),
       update: jest.fn().mockResolvedValue({}),
     };
-    mockPaymentGatewayService = {
+    mockPaystackService = {
       listBanks: jest
         .fn()
         .mockResolvedValue([
           { name: 'Access Bank', code: '044', slug: 'access', currency: 'NGN', active: true },
         ]),
-      resolveBankAccount: jest
+      resolveAccount: jest
         .fn()
         .mockResolvedValue({ account_number: '9876543210', account_name: 'ADEBAYO TOLU' }),
-      updatePayoutSubaccount: jest
+      updateSubaccount: jest
         .fn()
         .mockResolvedValue({ subaccount_code: 'ACCT_landlord1', active: true }),
     };
@@ -7889,7 +7902,7 @@ describe('PaymentService - change Paystack payout bank account', () => {
 
     paymentService = makeServiceWithMocks({
       paymentProcessorDAO: mockPaymentProcessorDAO as any,
-      paymentGatewayService: mockPaymentGatewayService as any,
+      paystackService: mockPaystackService,
       emitterService,
     });
   });
@@ -7899,10 +7912,10 @@ describe('PaymentService - change Paystack payout bank account', () => {
   it('moves the same subaccount to the new bank and stores only the last 4 digits', async () => {
     const result = await paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount);
 
-    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalledWith(
-      'ACCT_landlord1',
-      { settlement_bank: '044', account_number: '9876543210' }
-    );
+    expect(mockPaystackService.updateSubaccount).toHaveBeenCalledWith('ACCT_landlord1', {
+      settlement_bank: '044',
+      account_number: '9876543210',
+    });
     expect(mockPaymentProcessorDAO.update).toHaveBeenCalledWith(
       { _id: processorId },
       {
@@ -7940,14 +7953,14 @@ describe('PaymentService - change Paystack payout bank account', () => {
   });
 
   it('changes nothing when the new account cannot be verified', async () => {
-    mockPaymentGatewayService.resolveBankAccount.mockRejectedValue(
+    mockPaystackService.resolveAccount.mockRejectedValue(
       new BadRequestError({ message: 'Could not resolve account name' })
     );
 
     await expect(
       paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
     ).rejects.toThrow(BadRequestError);
-    expect(mockPaymentGatewayService.updatePayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.updateSubaccount).not.toHaveBeenCalled();
     expect(mockPaymentProcessorDAO.update).not.toHaveBeenCalled();
     expect(emitterService.emit).not.toHaveBeenCalled();
   });
@@ -7958,7 +7971,7 @@ describe('PaymentService - change Paystack payout bank account', () => {
     await expect(
       paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
     ).rejects.toThrow('db down');
-    expect(mockPaymentGatewayService.updatePayoutSubaccount).toHaveBeenCalled();
+    expect(mockPaystackService.updateSubaccount).toHaveBeenCalled();
     expect(emitterService.emit).not.toHaveBeenCalled();
   });
 
@@ -7972,7 +7985,7 @@ describe('PaymentService - change Paystack payout bank account', () => {
     await expect(
       paymentService.updatePaystackPayoutBankAccount(CUID, ACTOR_ID, newAccount)
     ).rejects.toThrow(BadRequestError);
-    expect(mockPaymentGatewayService.updatePayoutSubaccount).not.toHaveBeenCalled();
+    expect(mockPaystackService.updateSubaccount).not.toHaveBeenCalled();
   });
 
   it('refuses when no payout account is set up yet', async () => {

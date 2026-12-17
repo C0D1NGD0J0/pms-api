@@ -16,10 +16,12 @@ const bankAccount = { bankCode: '058', accountNumber: '0123456789' };
 const build = () => {
   const paymentGatewayService = {
     getProviderForClient: jest.fn().mockResolvedValue(IPaymentGatewayProvider.PAYSTACK),
+  };
+  const paystackService = {
     listBanks: jest
       .fn()
       .mockResolvedValue([{ name: 'Guaranty Trust Bank', code: '058', active: true }]),
-    resolveBankAccount: jest
+    resolveAccount: jest
       .fn()
       .mockResolvedValue({ account_number: '0123456789', account_name: 'CHIDI OKAFOR' }),
     createTransferRecipient: jest
@@ -49,6 +51,7 @@ const build = () => {
   const emitterService = { emit: jest.fn() };
   const service = new PayoutAccountService({
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: paystackService as any,
     emitterService: emitterService as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     profileDAO: {} as any,
@@ -59,6 +62,7 @@ const build = () => {
   return {
     service,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     clientDAO,
     vendorDAO,
@@ -68,11 +72,11 @@ const build = () => {
 
 describe('PayoutAccountService - vendor payout bank account (Paystack clients)', () => {
   it('checks the account with the bank, then saves it at Paystack as a transfer recipient', async () => {
-    const { service, paymentGatewayService, paymentProcessorDAO, vendorDAO } = build();
+    const { service, paystackService, paymentProcessorDAO, vendorDAO } = build();
 
     const result = await service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add');
 
-    expect(paymentGatewayService.createTransferRecipient).toHaveBeenCalledWith({
+    expect(paystackService.createTransferRecipient).toHaveBeenCalledWith({
       type: 'nuban',
       name: 'CHIDI OKAFOR',
       account_number: '0123456789',
@@ -169,26 +173,26 @@ describe('PayoutAccountService - vendor payout bank account (Paystack clients)',
   });
 
   it('refuses to add a second bank account; changing is a separate action', async () => {
-    const { service, paymentProcessorDAO, paymentGatewayService } = build();
+    const { service, paymentProcessorDAO, paystackService } = build();
     paymentProcessorDAO.findByVuid.mockResolvedValue({ accountId: 'RCP_old' });
 
     await expect(
       service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add')
     ).rejects.toThrow(BadRequestError);
-    expect(paymentGatewayService.createTransferRecipient).not.toHaveBeenCalled();
+    expect(paystackService.createTransferRecipient).not.toHaveBeenCalled();
   });
 
   it('refuses to change a bank account that was never added', async () => {
-    const { service, paymentGatewayService } = build();
+    const { service, paystackService } = build();
 
     await expect(
       service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'change')
     ).rejects.toThrow(BadRequestError);
-    expect(paymentGatewayService.createTransferRecipient).not.toHaveBeenCalled();
+    expect(paystackService.createTransferRecipient).not.toHaveBeenCalled();
   });
 
   it('saves the bank account whatever the Stripe express/hold setting says', async () => {
-    const { service, clientDAO, paymentGatewayService } = build();
+    const { service, clientDAO, paystackService } = build();
     clientDAO.getClientByCuid.mockResolvedValue({
       _id: new Types.ObjectId(),
       settings: { vendorPayoutMode: 'platform_hold' },
@@ -196,17 +200,17 @@ describe('PayoutAccountService - vendor payout bank account (Paystack clients)',
 
     await service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add');
 
-    expect(paymentGatewayService.createTransferRecipient).toHaveBeenCalled();
+    expect(paystackService.createTransferRecipient).toHaveBeenCalled();
   });
 
   it('refuses for clients that use Stripe', async () => {
-    const { service, paymentGatewayService } = build();
+    const { service, paymentGatewayService, paystackService } = build();
     paymentGatewayService.getProviderForClient.mockResolvedValue(IPaymentGatewayProvider.STRIPE);
 
     await expect(
       service.saveVendorPaystackBankAccount(CUID, VUID, bankAccount, 'add')
     ).rejects.toThrow(BadRequestError);
-    expect(paymentGatewayService.createTransferRecipient).not.toHaveBeenCalled();
+    expect(paystackService.createTransferRecipient).not.toHaveBeenCalled();
   });
 
   it("shows the vendor's bank account for a Paystack client, masked", async () => {

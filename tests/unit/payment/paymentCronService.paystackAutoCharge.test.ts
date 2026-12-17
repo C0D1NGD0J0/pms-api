@@ -61,6 +61,7 @@ const makeService = (payments: ReturnType<typeof makePayment>[] = []) => {
     paystackPaymentService: paystackPaymentService as any,
     maintenancePaymentService: {} as any,
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: {} as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     subscriptionPlanConfig: {} as any,
     emitterService: emitterService as any,

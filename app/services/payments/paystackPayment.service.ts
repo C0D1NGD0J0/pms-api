@@ -5,6 +5,7 @@ import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { createPaystackReference } from '@utils/paystackReference';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { PaymentProcessorDAO, SubscriptionDAO, PaymentDAO, ProfileDAO } from '@dao/index';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
@@ -58,6 +59,7 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   paymentDAO: PaymentDAO;
   profileDAO: ProfileDAO;
@@ -96,6 +98,7 @@ export class PaystackPaymentService {
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
   private readonly paymentWebhookService: PaymentWebhookService;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly emitterService: EventEmitterService;
   private readonly subscriptionDAO: SubscriptionDAO;
@@ -106,6 +109,7 @@ export class PaystackPaymentService {
     subscriptionPlanConfig,
     paymentWebhookService,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,
@@ -116,6 +120,7 @@ export class PaystackPaymentService {
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.paymentWebhookService = paymentWebhookService;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
@@ -142,7 +147,7 @@ export class PaystackPaymentService {
 
     const reference = createPaystackReference();
 
-    const checkout = await this.paymentGatewayService.initializeCardCheckout({
+    const checkout = await this.paystackService.initializeTransaction({
       email: input.customerEmail,
       amount: payment.baseAmount,
       currency: 'NGN',
@@ -181,8 +186,7 @@ export class PaystackPaymentService {
       processor?: IPaymentProcessorDocument | null;
     } = {}
   ): Promise<PaystackSettleOutcome> {
-    const transaction =
-      known.verified ?? (await this.paymentGatewayService.verifyPaystackTransaction(reference));
+    const transaction = known.verified ?? (await this.paystackService.verifyTransaction(reference));
     if (transaction.status !== 'success') {
       return 'not_successful';
     }
@@ -351,7 +355,7 @@ export class PaystackPaymentService {
     const applicationFee = await this.platformFeeFor(payment);
     let transaction: IPaystackTransaction;
     try {
-      transaction = await this.paymentGatewayService.chargeSavedCard({
+      transaction = await this.paystackService.chargeAuthorization({
         authorization_code: card.authorizationCode,
         email: card.email,
         amount: payment.baseAmount,
@@ -493,7 +497,7 @@ export class PaystackPaymentService {
 
     let transaction: IPaystackTransaction | null;
     try {
-      transaction = await this.paymentGatewayService.verifyPaystackTransaction(reference);
+      transaction = await this.paystackService.verifyTransaction(reference);
     } catch (error) {
       // Paystack rejects a reference it has never seen: the charge request never reached it.
       // Outages are passed on, and the next run checks again.

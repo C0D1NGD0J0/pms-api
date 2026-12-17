@@ -52,6 +52,7 @@ describe('AuthService Integration Tests', () => {
       leaseDAO: {} as any,
       paymentProcessorDAO: {} as any,
       paymentGatewayService: {} as any,
+      paystackService: {} as any,
       paymentService: {} as any,
       twilioService: {} as any,
       featureFlagService: { isEnabled: jest.fn().mockReturnValue(false) } as any,

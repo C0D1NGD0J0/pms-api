@@ -509,11 +509,12 @@ export class InvitationService {
     userId: Types.ObjectId,
     session: any
   ): Promise<void> {
-    const unit = await this.findOwnerInviteUnit(cuid, invitation.metadata?.ownerInfo);
+    const ownerInfo = invitation.metadata?.ownerInfo;
     const name =
       `${invitation.personalInfo?.firstName ?? ''} ${invitation.personalInfo?.lastName ?? ''}`.trim();
+    // The unit was checked when the invite was sent; one guarded write links it
     const linked = await this.propertyUnitDAO!.update(
-      { _id: unit._id, cuid, 'unitOwner.user': null },
+      { puid: ownerInfo?.unitId, cuid, deletedAt: null, 'unitOwner.user': null },
       {
         $set: {
           'unitOwner.user': userId,
@@ -528,6 +529,8 @@ export class InvitationService {
       session
     );
     if (!linked) {
+      // Only on failure: tell a removed unit (throws NotFound) from one already owned
+      await this.findOwnerInviteUnit(cuid, ownerInfo);
       throw new ConflictError({ message: t('invitation.errors.unitAlreadyHasOwner') });
     }
   }

@@ -727,107 +727,71 @@ export class PaymentCronService implements ICronProvider {
    */
   private async processFacilityBilling(): Promise<void> {
     if (!this.facilityService || !this.propertyDAO) return;
+    const facilityService = this.facilityService;
+    const propertyDAO = this.propertyDAO;
 
     const today = dayjs().startOf('day');
     const availableByCuid = new Map<string, boolean>();
     const propertyCache = new Map<string, IPropertyDocument | null>();
-    const BATCH_SIZE = 500;
-    let page = 1;
-    let hasMore = true;
     let billsCreated = 0;
     let chargesCreated = 0;
 
-    while (hasMore) {
-      const { items: leases } = await this.leaseDAO.list(
-        { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
-        { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE, populate: LEASE_UNIT_POPULATE }
-      );
-
-      for (const lease of leases) {
-        try {
-          if (!availableByCuid.has(lease.cuid)) {
-            availableByCuid.set(
-              lease.cuid,
-              await this.facilityService.isAvailableForClient(lease.cuid)
-            );
-          }
-          if (!availableByCuid.get(lease.cuid)) continue;
-
-          const propertyId = lease.property.id.toString();
-          if (!propertyCache.has(propertyId)) {
-            propertyCache.set(
-              propertyId,
-              await this.propertyDAO.findFirst({ _id: propertyId, cuid: lease.cuid })
-            );
-          }
-          const property = propertyCache.get(propertyId);
-          if (!property?.facility?.items?.length) continue;
-
-          const account = this.facilityService.leaseToAccount(lease);
-          const periodStart = this.facilityService.getPeriodStart(
-            account,
-            property.facility.billingFrequency,
-            today.toDate()
-          );
-          if (!periodStart || !this.isWithinLeaseTerm(lease, dayjs(periodStart))) continue;
-
-          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
-            billsCreated++;
-          }
-          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
-            account,
-            property,
-            periodStart
-          );
-        } catch (error) {
-          this.log.error({ error, leaseId: lease._id }, 'Facility billing: error processing lease');
-        }
+    /** Bills one wallet for the current period and charges its fixed items (lease or owner). */
+    const billWallet = async (account: IFacilityAccount, lease?: ILeaseDocument) => {
+      if (!availableByCuid.has(account.cuid)) {
+        availableByCuid.set(account.cuid, await facilityService.isAvailableForClient(account.cuid));
       }
+      if (!availableByCuid.get(account.cuid)) return;
 
-      hasMore = leases.length === BATCH_SIZE;
-      page++;
+      const propertyId = account.propertyId.toString();
+      if (!propertyCache.has(propertyId)) {
+        propertyCache.set(
+          propertyId,
+          await propertyDAO.findFirst({ _id: propertyId, cuid: account.cuid })
+        );
+      }
+      const property = propertyCache.get(propertyId);
+      if (!property?.facility?.items?.length) return;
+
+      const periodStart = facilityService.getPeriodStart(
+        account,
+        property.facility.billingFrequency,
+        today.toDate()
+      );
+      if (!periodStart) return;
+      if (lease && !this.isWithinLeaseTerm(lease, dayjs(periodStart))) return;
+
+      if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
+        billsCreated++;
+      }
+      chargesCreated += await facilityService.chargeFixedItemsForPeriod(
+        account,
+        property,
+        periodStart
+      );
+    };
+
+    for await (const lease of iterateInPages<ILeaseDocument>(
+      this.leaseDAO,
+      { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE },
+      500
+    )) {
+      try {
+        await billWallet(facilityService.leaseToAccount(lease), lease);
+      } catch (error) {
+        this.log.error({ error, leaseId: lease._id }, 'Facility billing: error processing lease');
+      }
     }
 
     // External unit owners: same bills and charges, with no lease behind them
-    page = 1;
-    hasMore = true;
+    let page = 1;
+    let hasMore = true;
     while (hasMore) {
-      const batch = await this.facilityService.listEnrolledOwnerAccounts(page, BATCH_SIZE);
+      const batch = await facilityService.listEnrolledOwnerAccounts(page, 500);
       for (const account of batch.accounts) {
         try {
-          if (!availableByCuid.has(account.cuid)) {
-            availableByCuid.set(
-              account.cuid,
-              await this.facilityService.isAvailableForClient(account.cuid)
-            );
-          }
-          if (!availableByCuid.get(account.cuid)) continue;
-
-          const propertyId = account.propertyId.toString();
-          if (!propertyCache.has(propertyId)) {
-            propertyCache.set(
-              propertyId,
-              await this.propertyDAO.findFirst({ _id: propertyId, cuid: account.cuid })
-            );
-          }
-          const property = propertyCache.get(propertyId);
-          if (!property?.facility?.items?.length) continue;
-
-          const periodStart = this.facilityService.getPeriodStart(
-            account,
-            property.facility.billingFrequency,
-            today.toDate()
-          );
-          if (!periodStart) continue;
-
-          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
-            billsCreated++;
-          }
-          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
-            account,
-            property,
-            periodStart
-          );
+          await billWallet(account);
         } catch (error) {
           this.log.error(
             { error, accountId: account.accountId },

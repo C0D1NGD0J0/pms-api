@@ -21,6 +21,7 @@ import {
 } from '@shared/customErrors';
 import {
   PaymentProcessorDAO,
+  PropertyUnitDAO,
   SubscriptionDAO,
   PaymentDAO,
   ProfileDAO,
@@ -60,6 +61,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   paymentCronService: PaymentCronService;
   emitterService: EventEmitterService;
+  propertyUnitDAO: PropertyUnitDAO;
   subscriptionDAO: SubscriptionDAO;
   queueFactory: QueueFactory;
   paymentDAO: PaymentDAO;
@@ -76,6 +78,7 @@ export class RentPaymentService {
   private readonly paymentWebhookService: PaymentWebhookService;
   private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
+  private readonly propertyUnitDAO: PropertyUnitDAO;
   private readonly emitterService: EventEmitterService;
   private readonly subscriptionDAO: SubscriptionDAO;
   private readonly paymentCronService: PaymentCronService;
@@ -92,6 +95,7 @@ export class RentPaymentService {
     paymentWebhookService,
     paystackPaymentService,
     paymentProcessorDAO,
+    propertyUnitDAO,
     emitterService,
     subscriptionDAO,
     paymentCronService,
@@ -108,6 +112,7 @@ export class RentPaymentService {
     this.paymentWebhookService = paymentWebhookService;
     this.paystackPaymentService = paystackPaymentService;
     this.paymentProcessorDAO = paymentProcessorDAO;
+    this.propertyUnitDAO = propertyUnitDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
     this.paymentCronService = paymentCronService;
@@ -339,7 +344,7 @@ export class RentPaymentService {
   }
 
   private async getActiveProcessorOrThrow(cuid: string) {
-    const processor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId || !processor.chargesEnabled) {
       throw new BadRequestError({
         message: 'Payment account not configured or not ready for charges',
@@ -546,7 +551,7 @@ export class RentPaymentService {
         );
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor || !paymentProcessor.accountId) {
         throw new BadRequestError({
           message: 'Payment account not setup. Please complete onboarding.',
@@ -914,11 +919,6 @@ export class RentPaymentService {
     }
   }
 
-  /**
-   * Charges tenant's CC on file for a pending maintenance payment.
-   * Creates a Stripe invoice → finalizes (auto-charges) → updates payment record with gateway ID.
-   * Status stays PENDING until webhook confirms PAID.
-   */
   /** "Pay now" on a Paystack account: charges the card the tenant saved on an earlier card payment. */
   private async payPendingChargeWithSavedCard(
     payment: IPaymentDocument
@@ -945,6 +945,11 @@ export class RentPaymentService {
     };
   }
 
+  /**
+   * "Pay now": charges the tenant's card on file for a pending, overdue or failed charge.
+   * Stripe: creates an invoice → finalizes (auto-charges) → updates the record with the gateway
+   * ID; status stays PENDING until the webhook confirms PAID. Paystack: charges the saved card.
+   */
   async payPendingCharge(
     cuid: string,
     pytuid: string,
@@ -972,6 +977,12 @@ export class RentPaymentService {
         });
       }
 
+      // Only the charge's own tenant may pay it — checked before a failed charge is reset below
+      const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
+      if (!payment.tenant.equals(tenantProfile._id)) {
+        throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
+      }
+
       // Retry: reset a previously-failed payment so a fresh invoice is created
       if (payment.status === PaymentRecordStatus.FAILED) {
         if ((payment.failure?.retryCount ?? 0) >= MAX_CHARGE_ATTEMPTS) {
@@ -988,11 +999,6 @@ export class RentPaymentService {
         payment.status = PaymentRecordStatus.PENDING;
         payment.gatewayPaymentId = undefined;
         payment.failure = { ...payment.failure, retryCount: nextRetryCount };
-      }
-
-      const tenantProfile = await this.getProfileOrThrow(tenantUserId, 'Tenant profile not found');
-      if (!payment.tenant.equals(tenantProfile._id)) {
-        throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
       }
 
       const paymentProcessor = await this.getActiveProcessorOrThrow(cuid);
@@ -1781,7 +1787,14 @@ export class RentPaymentService {
       const addr = opts.lease.property?.address;
       const propertyAddress =
         (typeof addr === 'string' ? addr : addr?.fullAddress) ?? 'your property';
-      const unitNumber = opts.lease.property?.unitNumber ?? '';
+      // The lease keeps only the unit's id; the number comes from the unit
+      const unit = opts.lease.property?.unitId
+        ? await this.propertyUnitDAO.findFirst(
+            { _id: opts.lease.property.unitId },
+            { select: 'unitNumber' }
+          )
+        : null;
+      const unitNumber = unit?.unitNumber ?? '';
       const paymentTypeLabels: Partial<Record<PaymentRecordType, string>> = {
         [PaymentRecordType.FACILITY_TOPUP]: 'Facility Top-up',
         [PaymentRecordType.LATE_FEE]: 'Late Fee',

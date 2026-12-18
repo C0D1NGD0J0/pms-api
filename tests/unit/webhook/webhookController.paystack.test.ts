@@ -20,14 +20,14 @@ const makeController = () => {
     markWebhookProcessed: jest.fn().mockResolvedValue(undefined),
     releaseWebhookClaim: jest.fn().mockResolvedValue(undefined),
   };
-  const paymentGatewayService = {
-    verifyPaystackWebhook: jest.fn().mockReturnValue(chargeSuccess),
+  const paystackService = {
+    verifyWebhookSignature: jest.fn().mockReturnValue(chargeSuccess),
   };
   const paymentQueue = { addPaystackWebhookJob: jest.fn().mockResolvedValue(undefined) };
   const queueFactory = { getQueue: jest.fn().mockReturnValue(paymentQueue) };
 
   const controller = new WebhookController({
-    paymentGatewayService: paymentGatewayService as any,
+    paystackService: paystackService as any,
     paystackPaymentService: {} as any,
     queueFactory: queueFactory as any,
     idempotencyCache: idempotencyCache as any,
@@ -42,7 +42,7 @@ const makeController = () => {
     leaseService: {} as any,
     smsService: {} as any,
   });
-  return { controller, idempotencyCache, paymentGatewayService, paymentQueue, queueFactory };
+  return { controller, idempotencyCache, paystackService, paymentQueue, queueFactory };
 };
 
 const makeRequest = (signature = 'abc123') =>
@@ -53,13 +53,13 @@ const makeRequest = (signature = 'abc123') =>
 
 describe('WebhookController - Paystack webhooks', () => {
   it('checks the signature, queues the event once and answers 200 straight away', async () => {
-    const { controller, idempotencyCache, paymentGatewayService, paymentQueue, queueFactory } =
+    const { controller, idempotencyCache, paystackService, paymentQueue, queueFactory } =
       makeController();
     const res = makeResponse();
 
     await controller.handlePaystackWebhook(makeRequest(), res);
 
-    expect(paymentGatewayService.verifyPaystackWebhook).toHaveBeenCalledWith(
+    expect(paystackService.verifyWebhookSignature).toHaveBeenCalledWith(
       expect.any(Buffer),
       'abc123'
     );
@@ -76,8 +76,8 @@ describe('WebhookController - Paystack webhooks', () => {
   });
 
   it('rejects a bad signature without queueing anything', async () => {
-    const { controller, paymentGatewayService, paymentQueue } = makeController();
-    paymentGatewayService.verifyPaystackWebhook.mockImplementation(() => {
+    const { controller, paystackService, paymentQueue } = makeController();
+    paystackService.verifyWebhookSignature.mockImplementation(() => {
       throw new UnauthorizedError({ message: 'Invalid webhook request.' });
     });
     const res = makeResponse();
@@ -89,9 +89,9 @@ describe('WebhookController - Paystack webhooks', () => {
   });
 
   it('queues an event with no id or reference without a shared idempotency key', async () => {
-    const { controller, idempotencyCache, paymentGatewayService, paymentQueue } = makeController();
+    const { controller, idempotencyCache, paystackService, paymentQueue } = makeController();
     const event = { event: 'customeridentification.success', data: {} };
-    paymentGatewayService.verifyPaystackWebhook.mockReturnValue(event);
+    paystackService.verifyWebhookSignature.mockReturnValue(event);
     const res = makeResponse();
 
     await controller.handlePaystackWebhook(makeRequest(), res);

@@ -2,8 +2,8 @@ import { getCountryCodeFromLocation } from './helpers';
 
 /**
  * Rules that depend on where a property is, keyed by ISO-2 country code. A country with no
- * entry gets the defaults (monthly rent only). Shaped so more per-market settings — e.g. the
- * payment provider once Paystack is added — can sit alongside.
+ * entry gets the defaults (monthly rent, Stripe payments). Other per-market settings can sit
+ * alongside annualRent and paymentProvider.
  *
  * Decisions (2026-11), kept here so they aren't re-litigated:
  * - Keyed by the PROPERTY's country, not the account's or the currency. One account can hold
@@ -78,14 +78,14 @@ export const allowsAnnualRent = (address?: AddressInput): boolean => {
   return !!code && MARKET_RULES[code]?.annualRent === true;
 };
 
-/**
- * The provider for rent, maintenance charges and payouts in a country (ISO-2), or null for
- * the default (Stripe). The app subscription is always Stripe, whatever this returns.
- */
 /** Countries whose rent and payouts go through Paystack (ISO-2). */
 export const PAYSTACK_COUNTRY_CODES = Object.keys(MARKET_RULES).filter(
   (code) => MARKET_RULES[code].paymentProvider === 'paystack'
 );
 
+/**
+ * The provider for rent, maintenance charges and payouts in a country (ISO-2), or null for
+ * the default (Stripe). The app subscription is always Stripe, whatever this returns.
+ */
 export const paymentProviderForCountry = (countryCode?: string | null): 'paystack' | null =>
   (countryCode && MARKET_RULES[countryCode.toUpperCase()]?.paymentProvider) || null;

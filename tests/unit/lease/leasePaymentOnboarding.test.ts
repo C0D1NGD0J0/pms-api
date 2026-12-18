@@ -15,7 +15,7 @@ jest.mock('@utils/systemBot', () => ({
 import { LeaseService } from '@services/lease/lease.service';
 
 const processorDAO = (processor: unknown) => ({
-  findFirst: (jest.fn() as any).mockResolvedValue(processor),
+  findClientProcessor: (jest.fn() as any).mockResolvedValue(processor),
 });
 const ready = () =>
   processorDAO({ accountId: 'acct_1', chargesEnabled: true, payoutsEnabled: true });
@@ -35,11 +35,7 @@ describe('assertOnlinePaymentsReady', () => {
 
     await assertOnlinePaymentsReady(dao as any, 'c1');
 
-    expect(dao.findFirst).toHaveBeenCalledWith({
-      cuid: 'c1',
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    expect(dao.findClientProcessor).toHaveBeenCalledWith('c1');
   });
 
   it('fails when there is no payment account', async () => {
@@ -106,7 +102,7 @@ describe('LeaseService — auto-debit leases require finished payment onboarding
       await expect(service.createLease('c1', leaseData('cash'), createCtx)).rejects.toThrow(
         'stop-after-check'
       );
-      expect(dao.findFirst).not.toHaveBeenCalled();
+      expect(dao.findClientProcessor).not.toHaveBeenCalled();
     });
 
     it('allows an auto-debit lease once onboarding is finished', async () => {
@@ -155,7 +151,7 @@ describe('LeaseService — auto-debit leases require finished payment onboarding
       await service
         .updateLease(updateCtx, 'l1', { fees: { acceptedPaymentMethod: 'auto-debit' } } as any)
         .catch(() => undefined);
-      expect(dao.findFirst).not.toHaveBeenCalled();
+      expect(dao.findClientProcessor).not.toHaveBeenCalled();
     });
   });
 });

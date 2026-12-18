@@ -2,10 +2,10 @@ import { Types } from 'mongoose';
 import { t } from '@shared/languages';
 import { CircuitBreakerOpenError } from '@utils/index';
 import { EventTypes } from '@interfaces/events.interface';
-import { ServiceUnavailableError, BadRequestError } from '@shared/customErrors';
 import { PaystackPaymentService } from '@services/payments/paystackPayment.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import { ServiceUnavailableError, BadRequestError, ForbiddenError } from '@shared/customErrors';
 
 const CUID = 'CLIENT1';
 const PYTUID = 'PY_RENT-1'; // nanoid ids can hold '_' and '-', which Paystack references can't
@@ -57,9 +57,10 @@ const makeService = () => {
     update: jest.fn(),
     updateById: jest.fn().mockResolvedValue({}),
   };
-  const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(processor) };
+  const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(processor) };
   const profileDAO = {
     update: jest.fn().mockResolvedValue({}),
+    setTenantInfoPath: jest.fn().mockResolvedValue({}),
     findFirst: jest.fn().mockResolvedValue({
       tenantInfo: {
         paystackCards: new Map([
@@ -85,15 +86,17 @@ const makeService = () => {
   const paymentWebhookService = {
     markMaintenanceChargePaid: jest.fn().mockResolvedValue(undefined),
   };
-  const paymentGatewayService = {
-    initializeCardCheckout: jest.fn().mockResolvedValue({
+  const paystackService = {
+    initializeTransaction: jest.fn().mockResolvedValue({
       authorization_url: 'https://checkout.paystack.com/abc',
       access_code: 'abc',
       reference: REFERENCE,
     }),
-    verifyPaystackTransaction: jest.fn().mockResolvedValue(makeTransaction()),
+    verifyTransaction: jest.fn().mockResolvedValue(makeTransaction()),
+    chargeAuthorization: jest.fn().mockResolvedValue(makeTransaction()),
+  };
+  const paymentGatewayService = {
     createRefund: jest.fn().mockResolvedValue({ success: true, data: { refundId: '1' } }),
-    chargeSavedCard: jest.fn().mockResolvedValue(makeTransaction()),
     providerForPayment: PaymentGatewayService.prototype.providerForPayment,
   };
 
@@ -106,6 +109,7 @@ const makeService = () => {
     emitterService: emitterService as any,
     paymentWebhookService: paymentWebhookService as any,
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: paystackService as any,
   });
   return {
     service,
@@ -114,6 +118,7 @@ const makeService = () => {
     emitterService,
     paymentWebhookService,
     paymentGatewayService,
+    paystackService,
   };
 };
 
@@ -131,12 +136,12 @@ describe('PaystackPaymentService - createCardCheckout', () => {
   });
 
   it('sends rent to the landlord subaccount with the platform fee, and remembers the reference', async () => {
-    const { service, paymentGatewayService, paymentDAO } = makeService();
+    const { service, paystackService, paymentDAO } = makeService();
     const payment = makePayment();
 
     const result = await service.createCardCheckout(checkoutInput(payment));
 
-    const body = paymentGatewayService.initializeCardCheckout.mock.calls[0][0];
+    const body = paystackService.initializeTransaction.mock.calls[0][0];
     expect(body).toMatchObject({
       email: 'tenant@example.com',
       amount: 120_000_000,
@@ -156,25 +161,25 @@ describe('PaystackPaymentService - createCardCheckout', () => {
   });
 
   it('keeps a maintenance charge in the platform balance (no subaccount or split)', async () => {
-    const { service, paymentGatewayService } = makeService();
+    const { service, paystackService } = makeService();
 
     await service.createCardCheckout(
       checkoutInput(makePayment({ paymentType: PaymentRecordType.MAINTENANCE }))
     );
 
-    const body = paymentGatewayService.initializeCardCheckout.mock.calls[0][0];
+    const body = paystackService.initializeTransaction.mock.calls[0][0];
     expect(body.subaccount).toBeUndefined();
     expect(body.transaction_charge).toBeUndefined();
     expect(body.bearer).toBeUndefined();
   });
 
   it('refuses a non-naira charge, which is paid by bank transfer instead', async () => {
-    const { service, paymentGatewayService } = makeService();
+    const { service, paystackService } = makeService();
 
     await expect(
       service.createCardCheckout(checkoutInput(makePayment({ currency: 'USD' })))
     ).rejects.toThrow(t('payment.errors.cardCheckoutCurrencyUnsupported'));
-    expect(paymentGatewayService.initializeCardCheckout).not.toHaveBeenCalled();
+    expect(paystackService.initializeTransaction).not.toHaveBeenCalled();
   });
 });
 
@@ -209,22 +214,15 @@ describe('PaystackPaymentService - settleTransaction', () => {
     });
     expect(update.$unset).toEqual({ cardCheckoutSessionId: '' });
 
-    expect(profileDAO.update).toHaveBeenCalledWith(
-      { _id: TENANT_PROFILE_ID, tenantInfo: null },
-      { $set: { tenantInfo: {} } }
-    );
-    expect(profileDAO.update).toHaveBeenCalledWith(
+    expect(profileDAO.setTenantInfoPath).toHaveBeenCalledWith(
       { _id: TENANT_PROFILE_ID },
-      {
-        $set: {
-          'tenantInfo.paystackCards.ACCT_landlord1': expect.objectContaining({
-            authorizationCode: 'AUTH_8dfhjjdt',
-            email: 'tenant@example.com',
-            brand: 'visa',
-            last4: '4081',
-          }),
-        },
-      }
+      'paystackCards.ACCT_landlord1',
+      expect.objectContaining({
+        authorizationCode: 'AUTH_8dfhjjdt',
+        email: 'tenant@example.com',
+        brand: 'visa',
+        last4: '4081',
+      })
     );
     expect(emitterService.emit).toHaveBeenCalledWith(
       EventTypes.PAYMENT_SUCCEEDED,
@@ -239,10 +237,8 @@ describe('PaystackPaymentService - settleTransaction', () => {
   });
 
   it('does nothing for a transaction that is not successful', async () => {
-    const { service, paymentGatewayService, paymentDAO } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ status: 'abandoned' })
-    );
+    const { service, paystackService, paymentDAO } = makeService();
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ status: 'abandoned' }));
 
     await expect(service.settleTransaction(REFERENCE)).resolves.toBe('not_successful');
     expect(paymentDAO.findFirst).not.toHaveBeenCalled();
@@ -264,9 +260,9 @@ describe('PaystackPaymentService - settleTransaction', () => {
     ['currency', { currency: 'USD' }],
     ['destination', { subaccount: { subaccount_code: 'ACCT_someone_else' } }],
   ])('leaves a %s mismatch for review instead of marking it paid', async (_label, change) => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.findFirst.mockResolvedValue(makePayment());
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(makeTransaction(change));
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction(change));
 
     await expect(service.settleTransaction(REFERENCE)).resolves.toBe('needs_review');
     const markedPaid = paymentDAO.update.mock.calls.some(
@@ -276,11 +272,9 @@ describe('PaystackPaymentService - settleTransaction', () => {
   });
 
   it('alerts managers once about money that needs review, not on every re-check', async () => {
-    const { service, paymentDAO, paymentGatewayService, emitterService } = makeService();
+    const { service, paymentDAO, paystackService, emitterService } = makeService();
     paymentDAO.findFirst.mockResolvedValue(makePayment());
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ amount: 1_000 })
-    );
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ amount: 1_000 }));
     paymentDAO.update.mockResolvedValueOnce({}).mockResolvedValueOnce(null); // flagged already
 
     await service.settleTransaction(REFERENCE);
@@ -393,10 +387,10 @@ describe('PaystackPaymentService - settleTransaction', () => {
   });
 
   it('reads metadata Paystack sends back as a JSON string', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.findFirst.mockResolvedValue(makePayment());
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
+    paystackService.verifyTransaction.mockResolvedValue(
       makeTransaction({ metadata: JSON.stringify({ pytuid: PYTUID, cuid: CUID }) })
     );
 
@@ -409,26 +403,26 @@ describe('PaystackPaymentService - settleTransaction', () => {
   });
 
   it('does not save a card that cannot be charged again', async () => {
-    const { service, paymentDAO, profileDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, profileDAO, paystackService } = makeService();
     paymentDAO.findFirst.mockResolvedValue(makePayment());
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
+    paystackService.verifyTransaction.mockResolvedValue(
       makeTransaction({ authorization: { channel: 'bank_transfer', reusable: false } })
     );
 
     await service.settleTransaction(REFERENCE);
-    expect(profileDAO.update).not.toHaveBeenCalled();
+    expect(profileDAO.setTenantInfoPath).not.toHaveBeenCalled();
   });
 });
 
 describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
   it("refuses a reference that isn't this charge's checkout", async () => {
-    const { service, paymentGatewayService } = makeService();
+    const { service, paystackService } = makeService();
 
     await expect(
       service.confirmCheckout(makePayment() as any, 'psk-ffffffffffffffffffff')
     ).rejects.toThrow(BadRequestError);
-    expect(paymentGatewayService.verifyPaystackTransaction).not.toHaveBeenCalled();
+    expect(paystackService.verifyTransaction).not.toHaveBeenCalled();
   });
 
   it('confirms the charge on the return page and reports its status', async () => {
@@ -442,6 +436,8 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
     const result = await service.confirmCheckout(payment as any, REFERENCE);
 
     expect(result).toEqual({ outcome: 'paid', status: PaymentRecordStatus.PAID });
+    // Settlement found it to pay; the status isn't read back afterwards
+    expect(paymentDAO.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it("doesn't show the tenant an error when only a step after recording the payment failed", async () => {
@@ -459,8 +455,8 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
   });
 
   it('passes the error on when nothing was recorded', async () => {
-    const { service, paymentGatewayService } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockRejectedValue(
+    const { service, paystackService } = makeService();
+    paystackService.verifyTransaction.mockRejectedValue(
       new ServiceUnavailableError({ message: 'down' })
     );
 
@@ -470,7 +466,7 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
   });
 
   it('settles charge.success events and ignores transactions the app did not start', async () => {
-    const { service, paymentGatewayService, paymentDAO } = makeService();
+    const { service, paystackService, paymentDAO } = makeService();
     paymentDAO.findFirst.mockResolvedValue(makePayment());
     paymentDAO.update.mockResolvedValue({});
 
@@ -478,10 +474,10 @@ describe('PaystackPaymentService - confirmCheckout and webhook events', () => {
       event: 'charge.success',
       data: { reference: 'T123dashboard' },
     });
-    expect(paymentGatewayService.verifyPaystackTransaction).not.toHaveBeenCalled();
+    expect(paystackService.verifyTransaction).not.toHaveBeenCalled();
 
     await service.handleWebhookEvent({ event: 'charge.success', data: { reference: REFERENCE } });
-    expect(paymentGatewayService.verifyPaystackTransaction).toHaveBeenCalledWith(REFERENCE);
+    expect(paystackService.verifyTransaction).toHaveBeenCalledWith(REFERENCE);
   });
 
   it('flags a failed refund on its payment and alerts managers', async () => {
@@ -573,7 +569,7 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
   const dueRent = () => makePayment({ cardCheckoutSessionId: undefined });
 
   it("charges the tenant's saved card to the landlord's subaccount, then records it", async () => {
-    const { service, paymentDAO, paymentGatewayService, profileDAO } = makeService();
+    const { service, paymentDAO, paystackService, profileDAO } = makeService();
     const payment = dueRent();
     paymentDAO.update.mockResolvedValue({ ...payment });
     paymentDAO.findFirst.mockResolvedValue(payment);
@@ -586,7 +582,7 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
       { _id: TENANT_PROFILE_ID },
       { select: '+tenantInfo.paystackCards' }
     );
-    const charge = paymentGatewayService.chargeSavedCard.mock.calls[0][0];
+    const charge = paystackService.chargeAuthorization.mock.calls[0][0];
     expect(charge).toMatchObject({
       authorization_code: 'AUTH_8dfhjjdt',
       email: 'tenant@example.com',
@@ -598,70 +594,76 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     });
     expect(charge.reference).toMatch(/^psk-[a-f0-9]{20}$/);
     expect(JSON.parse(charge.metadata)).toMatchObject({ pytuid: PYTUID, cuid: CUID });
-    // Claimed before charging, only while the charge is still open
-    expect(paymentDAO.update.mock.calls[0][0]).toMatchObject({
+    // Claimed before charging, only while the charge is still open and no other attempt holds it
+    const claimFilter = paymentDAO.update.mock.calls[0][0];
+    expect(claimFilter).toMatchObject({
       status: { $in: [PaymentRecordStatus.PENDING, PaymentRecordStatus.OVERDUE] },
     });
-    expect(paymentGatewayService.verifyPaystackTransaction).toHaveBeenCalledWith(charge.reference);
+    expect(claimFilter.$or).toEqual([
+      { chargedAt: null },
+      { chargedAt: { $lt: expect.any(Date) } },
+    ]);
+    expect(paystackService.verifyTransaction).toHaveBeenCalledWith(charge.reference);
   });
 
   it('charges a deposit to the subaccount without a platform fee', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
 
     await service.chargeSavedCard(
       makePayment({ paymentType: PaymentRecordType.SECURITY_DEPOSIT, applicationFee: 0 }) as any
     );
 
-    const charge = paymentGatewayService.chargeSavedCard.mock.calls[0][0];
+    const charge = paystackService.chargeAuthorization.mock.calls[0][0];
     expect(charge.subaccount).toBe('ACCT_landlord1');
     expect(charge.transaction_charge).toBeUndefined();
   });
 
   it('does nothing when the tenant has no saved card yet', async () => {
-    const { service, profileDAO, paymentGatewayService } = makeService();
+    const { service, profileDAO, paystackService } = makeService();
     profileDAO.findFirst.mockResolvedValue({ tenantInfo: {} });
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('no_saved_card');
-    expect(paymentGatewayService.chargeSavedCard).not.toHaveBeenCalled();
+    expect(paystackService.chargeAuthorization).not.toHaveBeenCalled();
   });
 
   it('does not charge a non-naira charge', async () => {
-    const { service, paymentGatewayService } = makeService();
+    const { service, paystackService } = makeService();
 
     await expect(service.chargeSavedCard(makePayment({ currency: 'USD' }) as any)).resolves.toBe(
       'no_saved_card'
     );
-    expect(paymentGatewayService.chargeSavedCard).not.toHaveBeenCalled();
+    expect(paystackService.chargeAuthorization).not.toHaveBeenCalled();
   });
 
   it('does not charge when the charge was paid or closed meanwhile', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue(null);
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('no_saved_card');
-    expect(paymentGatewayService.chargeSavedCard).not.toHaveBeenCalled();
+    expect(paystackService.chargeAuthorization).not.toHaveBeenCalled();
   });
 
   it('reports a declined card and clears the attempt', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.chargeSavedCard.mockResolvedValue(
+    paystackService.chargeAuthorization.mockResolvedValue(
       makeTransaction({ status: 'failed', gateway_response: 'Declined' })
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('declined');
+    // Only this attempt's own claim is cleared, so a checkout opened since then survives
     expect(paymentDAO.update).toHaveBeenLastCalledWith(
-      { _id: expect.anything() },
-      { $unset: { cardCheckoutSessionId: '' } }
+      { _id: expect.anything(), cardCheckoutSessionId: expect.stringMatching(/^psk-/) },
+      { $unset: { cardCheckoutSessionId: '', chargedAt: '' } }
     );
-    expect(paymentGatewayService.verifyPaystackTransaction).not.toHaveBeenCalled();
+    expect(paystackService.verifyTransaction).not.toHaveBeenCalled();
   });
 
   it('marks a charge Paystack is still working on as processing', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.chargeSavedCard.mockResolvedValue(makeTransaction({ status: 'pending' }));
+    paystackService.chargeAuthorization.mockResolvedValue(makeTransaction({ status: 'pending' }));
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('processing');
     expect(paymentDAO.update).toHaveBeenLastCalledWith(
@@ -674,32 +676,30 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     paymentDAO.update.mock.calls[paymentDAO.update.mock.calls.length - 1][1];
 
   it('keeps a charged card that needs review out of the auto-charge, so it is never charged twice', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     const payment = dueRent();
     paymentDAO.findFirst.mockResolvedValue(payment);
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ amount: 1_000 })
-    );
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ amount: 1_000 }));
 
     await expect(service.chargeSavedCard(payment as any)).resolves.toBe('needs_review');
     expect(lastUpdate(paymentDAO)).toEqual({ $set: { status: PaymentRecordStatus.PROCESSING } });
   });
 
   it('leaves a charge processing when recording it failed after the card was charged', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
     paymentDAO.findFirst.mockResolvedValue(dueRent()); // not recorded
-    paymentGatewayService.verifyPaystackTransaction.mockRejectedValue(new Error('db blip'));
+    paystackService.verifyTransaction.mockRejectedValue(new Error('db blip'));
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('processing');
     expect(lastUpdate(paymentDAO)).toEqual({ $set: { status: PaymentRecordStatus.PROCESSING } });
   });
 
   it('reopens the charge without charging when Paystack is known to be down', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.chargeSavedCard.mockRejectedValue(
+    paystackService.chargeAuthorization.mockRejectedValue(
       new ServiceUnavailableError({
         message: 'down',
         originalError: new CircuitBreakerOpenError('paystack'),
@@ -707,13 +707,15 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
   });
 
   it('leaves the charge for the reconcile when a timeout leaves the result unknown', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.chargeSavedCard.mockRejectedValue(
+    paystackService.chargeAuthorization.mockRejectedValue(
       new ServiceUnavailableError({ message: 'timeout', originalError: new Error('aborted') })
     );
 
@@ -721,15 +723,39 @@ describe('PaystackPaymentService - chargeSavedCard (automatic payments)', () => 
     expect(lastUpdate(paymentDAO)).toEqual({ $set: { status: PaymentRecordStatus.PROCESSING } });
   });
 
-  it('passes on a rejected charge request as a failed attempt', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+  it('reopens the charge without counting a failed attempt when Paystack is switched off', async () => {
+    const { service, paymentDAO, paystackService } = makeService();
     paymentDAO.update.mockResolvedValue({});
-    paymentGatewayService.chargeSavedCard.mockRejectedValue(
+    paystackService.chargeAuthorization.mockRejectedValue(
+      new ForbiddenError({ message: 'Online payments are unavailable' })
+    );
+
+    await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('unavailable');
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
+  });
+
+  it('does not charge while another attempt holds the charge', async () => {
+    const { service, paymentDAO, paystackService } = makeService();
+    // The claim matches nothing: a concurrent "pay now" or cron run claimed it first
+    paymentDAO.update.mockResolvedValueOnce(null);
+
+    await expect(service.chargeSavedCard(dueRent() as any)).resolves.toBe('no_saved_card');
+    expect(paystackService.chargeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('passes on a rejected charge request as a failed attempt', async () => {
+    const { service, paymentDAO, paystackService } = makeService();
+    paymentDAO.update.mockResolvedValue({});
+    paystackService.chargeAuthorization.mockRejectedValue(
       new BadRequestError({ message: 'rejected' })
     );
 
     await expect(service.chargeSavedCard(dueRent() as any)).rejects.toBeInstanceOf(BadRequestError);
-    expect(lastUpdate(paymentDAO)).toEqual({ $unset: { cardCheckoutSessionId: '' } });
+    expect(lastUpdate(paymentDAO)).toEqual({
+      $unset: { cardCheckoutSessionId: '', chargedAt: '' },
+    });
   });
 });
 
@@ -749,11 +775,20 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
     await expect(service.reconcileProcessingCharge(payment as any)).resolves.toBe('paid');
   });
 
+  it('asks Paystack about the charge once, not again while recording it', async () => {
+    const { service, paymentDAO, paystackService } = makeService();
+    const payment = processing(30);
+    paymentDAO.findFirst.mockResolvedValue(payment);
+    paymentDAO.update.mockResolvedValue({});
+
+    await service.reconcileProcessingCharge(payment as any);
+
+    expect(paystackService.verifyTransaction).toHaveBeenCalledTimes(1);
+  });
+
   it('reopens a failed charge as overdue and counts the attempt', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ status: 'failed' })
-    );
+    const { service, paymentDAO, paystackService } = makeService();
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ status: 'failed' }));
 
     await expect(service.reconcileProcessingCharge(processing(30) as any)).resolves.toBe(
       'reopened'
@@ -765,10 +800,8 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
   });
 
   it('waits on a recent pending charge but reopens one stuck for days', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ status: 'pending' })
-    );
+    const { service, paymentDAO, paystackService } = makeService();
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ status: 'pending' }));
 
     await expect(service.reconcileProcessingCharge(processing(30) as any)).resolves.toBe('waiting');
     expect(paymentDAO.update).not.toHaveBeenCalled();
@@ -779,8 +812,8 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
   });
 
   it("reopens a charge Paystack never received, without counting it as the tenant's attempt", async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockRejectedValue(
+    const { service, paymentDAO, paystackService } = makeService();
+    paystackService.verifyTransaction.mockRejectedValue(
       new BadRequestError({ message: 'Transaction reference not found' })
     );
 
@@ -793,8 +826,8 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
   });
 
   it('passes on an outage so the next run checks again', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
-    paymentGatewayService.verifyPaystackTransaction.mockRejectedValue(
+    const { service, paymentDAO, paystackService } = makeService();
+    paystackService.verifyTransaction.mockRejectedValue(
       new ServiceUnavailableError({ message: 'down' })
     );
 
@@ -805,13 +838,11 @@ describe('PaystackPaymentService - reconcileProcessingCharge', () => {
   });
 
   it('reports a successful charge that does not match as needing review', async () => {
-    const { service, paymentDAO, paymentGatewayService } = makeService();
+    const { service, paymentDAO, paystackService } = makeService();
     const payment = processing(30);
     paymentDAO.findFirst.mockResolvedValue(payment);
     paymentDAO.update.mockResolvedValue(null);
-    paymentGatewayService.verifyPaystackTransaction.mockResolvedValue(
-      makeTransaction({ amount: 1_000 })
-    );
+    paystackService.verifyTransaction.mockResolvedValue(makeTransaction({ amount: 1_000 }));
 
     await expect(service.reconcileProcessingCharge(payment as any)).resolves.toBe('needs_review');
   });

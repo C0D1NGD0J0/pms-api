@@ -37,7 +37,7 @@ const setupServices = () => {
 
   const mockEmailQueue = { addToEmailQueue: jest.fn() };
   const mockQueueFactory = { getQueue: jest.fn().mockReturnValue(mockEmailQueue) };
-  const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(null) };
+  const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(null) };
   const s3Service = {
     signFileUrls: jest.fn(async (items: any[]) =>
       items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
@@ -271,13 +271,13 @@ describe('ClientService Integration Tests - Write Operations', () => {
         }) as any;
 
       afterEach(() => {
-        paymentProcessorDAO.findFirst.mockResolvedValue(null);
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
       });
 
       it('rejects changing defaultCurrency', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         await expect(
           clientService.updateClientDetails(buildContext(client.cuid, user._id.toString()), {
@@ -292,7 +292,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
       it('rejects defaultCurrency even when the same value is sent back', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         await expect(
           clientService.updateClientDetails(buildContext(client.cuid, user._id.toString()), {
@@ -321,7 +321,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
           }
         );
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         await expect(
           clientService.updateClientDetails(buildContext(client.cuid, user._id.toString()), {
@@ -338,7 +338,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
         async (role) => {
           const client = await createTestClient();
           const user = await createTestUser(client.cuid, { roles: [role] });
-          paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+          paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
           const cxt = buildContext(client.cuid, user._id.toString());
           cxt.currentuser.client.role = role;
 
@@ -358,7 +358,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
       it('accepts a full-form save that omits the locked fields', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         const result = await clientService.updateClientDetails(
           buildContext(client.cuid, user._id.toString()),
@@ -380,10 +380,27 @@ describe('ClientService Integration Tests - Write Operations', () => {
         expect(updated?.settings?.defaultCurrency).toBe('USD');
       });
 
+      it("doesn't lock the fields when only a vendor's payout account carries the cuid", async () => {
+        const client = await createTestClient();
+        const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
+        // findClientProcessor skips vendor processors (see paymentProcessorDAO.findClientProcessor test)
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
+
+        const result = await clientService.updateClientDetails(
+          buildContext(client.cuid, user._id.toString()),
+          { settings: { defaultCurrency: 'EUR' } } as any
+        );
+
+        expect(result.success).toBe(true);
+        expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(client.cuid);
+        const updated = await Client.findById(client._id).lean();
+        expect(updated?.settings?.defaultCurrency).toBe('EUR');
+      });
+
       it('vendorPayoutMode is super-admin-only but not processor-locked', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.SUPER_ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         const result = await clientService.updateClientDetails(
           buildContext(client.cuid, user._id.toString()),
@@ -433,7 +450,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
       };
 
       afterEach(() => {
-        paymentProcessorDAO.findFirst.mockResolvedValue(null);
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
       });
 
       it.each(superAdminOnlyPayloads)(
@@ -507,7 +524,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
       it('an admin sending a processor-locked field gets 403 (role rule runs first)', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         await expect(
           clientService.updateClientDetails(
@@ -520,7 +537,7 @@ describe('ClientService Integration Tests - Write Operations', () => {
       it('an admin can still save admin fields once a processor exists', async () => {
         const client = await createTestClient();
         const user = await createTestUser(client.cuid, { roles: [ROLES.ADMIN] });
-        paymentProcessorDAO.findFirst.mockResolvedValue({ cuid: client.cuid });
+        paymentProcessorDAO.findClientProcessor.mockResolvedValue({ cuid: client.cuid });
 
         const result = await clientService.updateClientDetails(
           buildContext(client.cuid, user._id.toString(), ROLES.ADMIN),

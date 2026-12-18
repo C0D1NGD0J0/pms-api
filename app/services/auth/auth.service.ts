@@ -17,6 +17,7 @@ import { IActiveAccountInfo } from '@interfaces/client.interface';
 import { PaymentService } from '@services/payments/payments.service';
 import { IUserDocument, ISignupData } from '@interfaces/user.interface';
 import { TwilioService } from '@services/external/twilio/twilio.service';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { PaymentProcessorProvider } from '@interfaces/paymentProcessor.interface';
 import { UserDisconnectedPayload, EventTypes } from '@interfaces/events.interface';
@@ -25,8 +26,11 @@ import { PaymentRecordType, IPaymentFormData } from '@interfaces/payments.interf
 import { ISuccessReturnData, TokenType, MailType } from '@interfaces/utils.interface';
 import { paymentProviderForCountry, PAYSTACK_COUNTRY_CODES } from '@utils/marketRules';
 import { SubscriptionService, AuthTokenService, VendorService } from '@services/index';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, LeaseDAO, UserDAO } from '@dao/index';
+import {
+  PaymentGatewayService,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   IPaymentGatewayProvider,
   ISubscriptionStatus,
@@ -64,6 +68,7 @@ interface IConstructor {
   paymentProcessorDAO: PaymentProcessorDAO;
   featureFlagService: FeatureFlagService;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   webAuthnService: WebAuthnService;
   paymentService: PaymentService;
@@ -92,6 +97,7 @@ export class AuthService {
   private readonly leaseDAO: LeaseDAO;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly subscriptionService: SubscriptionService;
   private readonly paymentService: PaymentService;
   private readonly emitterService: EventEmitterService;
@@ -112,6 +118,7 @@ export class AuthService {
     leaseDAO,
     paymentProcessorDAO,
     paymentGatewayService,
+    paystackService,
     subscriptionService,
     paymentService,
     emitterService,
@@ -131,6 +138,7 @@ export class AuthService {
     this.leaseDAO = leaseDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.subscriptionService = subscriptionService;
     this.paymentService = paymentService;
     this.emitterService = emitterService;
@@ -1312,11 +1320,7 @@ export class AuthService {
       }
 
       // ownerType may be absent on legacy documents created before the field was added
-      const processor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: { $in: ['client', null] } as any,
-        deletedAt: null,
-      });
+      const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!processor) {
         throw new NotFoundError({
           message: t('common.errors.operationFailedContact', { action: 'process payment' }),
@@ -1416,10 +1420,6 @@ export class AuthService {
   }
 
   /**
-   * Return the tenant's saved payment method details for the PM's connected account.
-   * Reads from the profile's paymentMethods map, then fetches human-readable details from Stripe.
-   */
-  /**
    * A Paystack tenant's saved card, for display only: brand and last 4 digits. The authorization
    * code that can charge it never leaves the API.
    */
@@ -1456,6 +1456,11 @@ export class AuthService {
     };
   }
 
+  /**
+   * Return the tenant's saved payment method details for the PM's connected account.
+   * Paystack: the saved card. Stripe: reads the profile's paymentMethods map, then fetches
+   * human-readable details from Stripe.
+   */
   async getPaymentMethod(
     cuid: string,
     currentuser: ICurrentUser
@@ -1483,18 +1488,16 @@ export class AuthService {
       throw new BadRequestError({ message: t('auth.errors.tenantOnlyViewPaymentMethods') });
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: { $in: ['client', null] } as any,
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor) {
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, {
+        processor: null,
+      });
       return {
         success: true,
         data: {
           hasPaymentMethod: false,
-          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          provider: toProcessorProvider(provider),
           card: { hasCard: false },
         },
       };
@@ -1586,11 +1589,7 @@ export class AuthService {
       throw new BadRequestError({ message: t('auth.errors.tenantOnlyRemovePaymentMethods') });
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: { $in: ['client', null] } as any,
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor) {
       throw new NotFoundError({
         message: t('common.errors.operationFailedContact', { action: 'process payment' }),
@@ -1655,7 +1654,7 @@ export class AuthService {
       throw new NotFoundError({ message: t('auth.errors.noPaymentMethodOnFile') });
     }
 
-    await this.paymentGatewayService.deactivateSavedCard(card.authorizationCode).catch((error) => {
+    await this.paystackService.deactivateAuthorization(card.authorizationCode).catch((error) => {
       this.log.warn({ error, cuid }, 'Could not deactivate the card at Paystack; removed locally');
     });
     await this.profileDAO.update(

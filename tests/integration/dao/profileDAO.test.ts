@@ -490,6 +490,50 @@ describe('ProfileDAO Integration Tests', () => {
     });
   });
 
+  describe('setTenantInfoPath', () => {
+    it('creates tenantInfo when it is still null', async () => {
+      await Profile.updateOne({ _id: testProfileId }, { $set: { tenantInfo: null } });
+
+      await profileDAO.setTenantInfoPath(
+        { _id: testProfileId },
+        'paymentGatewayCustomers.platform',
+        'cus_1'
+      );
+
+      const saved: any = await Profile.findById(testProfileId).lean();
+      expect(saved.tenantInfo.paymentGatewayCustomers).toEqual({ platform: 'cus_1' });
+    });
+
+    it('keeps the other tenantInfo fields', async () => {
+      await profileDAO.setTenantInfoPath(
+        { _id: testProfileId },
+        'paymentGatewayCustomers.platform',
+        'cus_1'
+      );
+      await profileDAO.setTenantInfoPath(
+        { _id: testProfileId },
+        'cardPaymentMethods.acct_landlord',
+        'pm_card_1'
+      );
+      await profileDAO.setTenantInfoPath({ _id: testProfileId }, 'paystackCards.ACCT_landlord1', {
+        authorizationCode: 'AUTH_1',
+        email: ' Tenant@Example.com ',
+        savedAt: new Date(),
+      });
+
+      const saved: any = await Profile.findById(testProfileId)
+        .select('+tenantInfo.paystackCards')
+        .lean();
+      expect(saved.tenantInfo.paymentGatewayCustomers).toEqual({ platform: 'cus_1' });
+      expect(saved.tenantInfo.cardPaymentMethods).toEqual({ acct_landlord: 'pm_card_1' });
+      // The schema still casts the value: email is trimmed and lowercased
+      expect(saved.tenantInfo.paystackCards.ACCT_landlord1).toMatchObject({
+        authorizationCode: 'AUTH_1',
+        email: 'tenant@example.com',
+      });
+    });
+  });
+
   describe('tenantInfo.paystackCards (saved Paystack cards)', () => {
     const savedCard = {
       authorizationCode: 'AUTH_8dfhjjdt',
@@ -500,14 +544,10 @@ describe('ProfileDAO Integration Tests', () => {
     };
 
     it('saves a card but keeps it out of normal reads, since the code can charge the card', async () => {
-      // The same two writes the settlement uses: tenantInfo starts as null
-      await profileDAO.update(
-        { _id: testProfileId, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-      await profileDAO.update(
+      await profileDAO.setTenantInfoPath(
         { _id: testProfileId },
-        { $set: { 'tenantInfo.paystackCards.ACCT_landlord1': savedCard } }
+        'paystackCards.ACCT_landlord1',
+        savedCard
       );
 
       const normalRead = await profileDAO.findFirst({ _id: testProfileId });
@@ -523,13 +563,10 @@ describe('ProfileDAO Integration Tests', () => {
     });
 
     it('never includes saved cards in the current-user payload', async () => {
-      await profileDAO.update(
-        { _id: testProfileId, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-      await profileDAO.update(
+      await profileDAO.setTenantInfoPath(
         { _id: testProfileId },
-        { $set: { 'tenantInfo.paystackCards.ACCT_landlord1': savedCard } }
+        'paystackCards.ACCT_landlord1',
+        savedCard
       );
 
       const currentUser = await profileDAO.generateCurrentUserInfo(testUserId.toString());

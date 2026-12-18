@@ -28,6 +28,14 @@ export class PaymentProcessorDAO extends BaseDAO<IPaymentProcessorDocument> {
   }
 
   /**
+   * The account's own processor. Vendor processors also carry the inviting client's cuid, so a
+   * plain { cuid } lookup can return a vendor's; records from before ownerType count as the client's.
+   */
+  async findClientProcessor(cuid: string): Promise<IPaymentProcessorDocument | null> {
+    return this.findFirst({ cuid, ownerType: { $ne: 'vendor' }, deletedAt: null });
+  }
+
+  /**
    * Find a vendor's payout processor by vuid, for one provider. A vendor has one Stripe account
    * and at most one Paystack bank account, whichever clients they work for. Older records have
    * no provider and count as Stripe.

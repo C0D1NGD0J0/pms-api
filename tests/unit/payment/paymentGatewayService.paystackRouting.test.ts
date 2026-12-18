@@ -1,32 +1,32 @@
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
-import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import {
   ServiceUnavailableError,
   InternalServerError,
   BadRequestError,
 } from '@shared/customErrors';
+import {
+  PaymentGatewayService,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 
 const makeGateway = ({
   processor = null as Record<string, unknown> | null,
   defaultCurrency = 'CAD',
   paystackEnabled = false,
 } = {}) => {
-  const paymentProcessorDAO = { findFirst: jest.fn().mockResolvedValue(processor) };
+  const paymentProcessorDAO = { findClientProcessor: jest.fn().mockResolvedValue(processor) };
   const clientDAO = {
     getClientByCuid: jest.fn().mockResolvedValue({ settings: { defaultCurrency } }),
   };
   const featureFlagService = { isEnabled: jest.fn().mockReturnValue(paystackEnabled) };
-  const paystackService = {
-    listBanks: jest.fn().mockResolvedValue([{ code: '058', name: 'GTBank' }]),
-  };
   const gateway = new PaymentGatewayService({
     stripeService: {} as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     clientDAO: clientDAO as any,
     featureFlagService: featureFlagService as any,
-    paystackService: paystackService as any,
+    paystackService: {} as any,
   });
-  return { gateway, paymentProcessorDAO, paystackService };
+  return { gateway, paymentProcessorDAO, clientDAO };
 };
 
 describe('PaymentGatewayService - getProviderForClient', () => {
@@ -40,11 +40,7 @@ describe('PaymentGatewayService - getProviderForClient', () => {
       IPaymentGatewayProvider.PAYSTACK
     );
     // Vendor payout accounts share the cuid and must not decide the landlord's provider
-    expect(paymentProcessorDAO.findFirst).toHaveBeenCalledWith({
-      cuid: 'C1',
-      ownerType: { $ne: 'vendor' },
-      deletedAt: null,
-    });
+    expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith('C1');
   });
 
   it('keeps an existing Stripe account on Stripe, even for a naira account', async () => {
@@ -81,6 +77,25 @@ describe('PaymentGatewayService - getProviderForClient', () => {
     const { gateway } = makeGateway({ defaultCurrency: 'CAD', paystackEnabled: true });
 
     await expect(gateway.getProviderForClient('C1')).resolves.toBe(IPaymentGatewayProvider.STRIPE);
+  });
+  it('uses the processor and client the caller already loaded, without looking them up', async () => {
+    const { gateway, paymentProcessorDAO, clientDAO } = makeGateway({ paystackEnabled: true });
+
+    await expect(
+      gateway.getProviderForClient('C1', {
+        processor: null,
+        client: { settings: { defaultCurrency: 'NGN' } },
+      })
+    ).resolves.toBe(IPaymentGatewayProvider.PAYSTACK);
+    expect(paymentProcessorDAO.findClientProcessor).not.toHaveBeenCalled();
+    expect(clientDAO.getClientByCuid).not.toHaveBeenCalled();
+  });
+});
+
+describe('toProcessorProvider', () => {
+  it('stores Paystack as paystack and every other gateway as stripe', () => {
+    expect(toProcessorProvider(IPaymentGatewayProvider.PAYSTACK)).toBe('paystack');
+    expect(toProcessorProvider(IPaymentGatewayProvider.STRIPE)).toBe('stripe');
   });
 });
 
@@ -172,17 +187,15 @@ describe('PaymentGatewayService - Paystack calls', () => {
     ).rejects.toBeInstanceOf(ServiceUnavailableError);
   });
 
-  it('throws a typed error when Paystack is not registered', () => {
+  it('throws a typed error when Paystack is not registered', async () => {
     const gateway = new PaymentGatewayService({ stripeService: {} as any });
 
-    expect(() => gateway.verifyPaystackTransaction('psk-1')).toThrow(InternalServerError);
-  });
-
-  it('passes Paystack-only calls through to the Paystack service', async () => {
-    const { gateway, paystackService } = makeGateway();
-
-    await expect(gateway.listBanks()).resolves.toEqual([{ code: '058', name: 'GTBank' }]);
-    expect(paystackService.listBanks).toHaveBeenCalled();
+    await expect(
+      gateway.createRefund(IPaymentGatewayProvider.PAYSTACK, {
+        chargeId: '4099260516',
+        amountInCents: 50000,
+      } as any)
+    ).rejects.toBeInstanceOf(InternalServerError);
   });
 
   it('refuses a Stripe-shaped call made with the Paystack provider', async () => {
@@ -194,50 +207,5 @@ describe('PaymentGatewayService - Paystack calls', () => {
     );
 
     expect(result.success).toBe(false);
-  });
-});
-
-describe('PaymentGatewayService - findPayoutSubaccountForClient', () => {
-  const makeWithPages = (pages: { items: Record<string, unknown>[]; hasMore: boolean }[]) => {
-    const listSubaccounts = jest.fn((page: number) => Promise.resolve(pages[page - 1]));
-    const gateway = new PaymentGatewayService({
-      stripeService: {} as any,
-      paystackService: { listSubaccounts } as any,
-    });
-    return { gateway, listSubaccounts };
-  };
-
-  it("finds the client's subaccount by the cuid in its metadata, on a later page", async () => {
-    const { gateway, listSubaccounts } = makeWithPages([
-      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: true },
-      { items: [{ subaccount_code: 'ACCT_mine', metadata: '{"cuid":"CUID1"}' }], hasMore: false },
-    ]);
-
-    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
-      subaccount_code: 'ACCT_mine',
-    });
-    expect(listSubaccounts).toHaveBeenCalledTimes(2);
-  });
-
-  it('also finds older subaccounts by their description', async () => {
-    const { gateway } = makeWithPages([
-      {
-        items: [{ subaccount_code: 'ACCT_old', description: 'PropertyDesk client CUID1' }],
-        hasMore: false,
-      },
-    ]);
-
-    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toMatchObject({
-      subaccount_code: 'ACCT_old',
-    });
-  });
-
-  it('returns null once the last page has no match', async () => {
-    const { gateway, listSubaccounts } = makeWithPages([
-      { items: [{ subaccount_code: 'ACCT_other', metadata: '{"cuid":"OTHER"}' }], hasMore: false },
-    ]);
-
-    await expect(gateway.findPayoutSubaccountForClient('CUID1')).resolves.toBeNull();
-    expect(listSubaccounts).toHaveBeenCalledTimes(1);
   });
 });

@@ -115,6 +115,7 @@ describe('PaymentController Integration Tests', () => {
       }),
       subscriptionPlanConfig,
       paymentGatewayService: mockPaymentGatewayService,
+      paystackService: {} as any,
       paymentProcessorDAO,
       emitterService,
       subscriptionDAO,
@@ -129,6 +130,7 @@ describe('PaymentController Integration Tests', () => {
     });
 
     const rentPaymentService = new RentPaymentService({
+      propertyUnitDAO: { findFirst: jest.fn().mockResolvedValue(null) } as any,
       paystackPaymentService: {} as any,
       subscriptionPlanConfig,
       paymentGatewayService: mockPaymentGatewayService,

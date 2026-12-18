@@ -11,18 +11,20 @@ import { EventEmitterService } from '@services/eventEmitter';
 import { IClientDocument } from '@interfaces/client.interface';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
 import { paystackSubaccountDescription } from '@utils/paystackReference';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { PaymentProcessorDAO, ProfileDAO, ClientDAO, VendorDAO } from '@dao/index';
 import { IPromiseReturnedData, ISuccessReturnData } from '@interfaces/utils.interface';
-import {
-  PaymentGatewayService,
-  PROVIDER_UNAVAILABLE,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   ServiceUnavailableError,
   handleMongoError,
   BadRequestError,
   NotFoundError,
 } from '@shared/customErrors';
+import {
+  PaymentGatewayService,
+  PROVIDER_UNAVAILABLE,
+  toProcessorProvider,
+} from '@services/paymentGateway/paymentGateway.service';
 import {
   PaymentProcessorAccountType,
   IPaymentProcessorDocument,
@@ -65,6 +67,7 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   profileDAO: ProfileDAO;
   authCache: AuthCache;
   clientDAO: ClientDAO;
@@ -107,6 +110,7 @@ interface IStripeBalanceEntry {
 export class PayoutAccountService {
   private readonly log: Logger;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly emitterService: EventEmitterService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly profileDAO: ProfileDAO;
@@ -116,6 +120,7 @@ export class PayoutAccountService {
 
   constructor({
     paymentGatewayService,
+    paystackService,
     emitterService,
     paymentProcessorDAO,
     profileDAO,
@@ -125,6 +130,7 @@ export class PayoutAccountService {
   }: IConstructor) {
     this.log = createLogger('PayoutAccountService');
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.emitterService = emitterService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.profileDAO = profileDAO;
@@ -134,11 +140,7 @@ export class PayoutAccountService {
   }
 
   private async getProcessorOrThrow(cuid: string) {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId) {
       throw new BadRequestError({ message: t('payment.payout.errors.notConfigured') });
     }
@@ -236,16 +238,14 @@ export class PayoutAccountService {
     try {
       // Vendor processors carry the inviting client's cuid too — only the client's own counts
       // A removed (soft-deleted) account doesn't block setting up a new one
-      const existingProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const existingProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (existingProcessor?.accountId) {
         throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
       }
 
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, {
+        processor: existingProcessor,
+      });
       if (provider === IPaymentGatewayProvider.PAYSTACK) {
         throw new BadRequestError({
           message: t('payment.payout.errors.useBankAccountSetup'),
@@ -320,18 +320,14 @@ export class PayoutAccountService {
 
   /** The landlord's payout account for the payment settings page, or null when none is set up. */
   async getPayoutAccountDetails(cuid: string): IPromiseReturnedData<IPayoutAccountInfo> {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!processor?.accountId) {
       // Nothing set up yet: the provider still tells the page which setup to offer
-      const provider = await this.paymentGatewayService.getProviderForClient(cuid);
+      const provider = await this.paymentGatewayService.getProviderForClient(cuid, { processor });
       return {
         success: true,
         data: {
-          provider: provider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe',
+          provider: toProcessorProvider(provider),
           account: null,
         },
       };
@@ -366,7 +362,7 @@ export class PayoutAccountService {
   /** Active Nigerian banks for the payout form. */
   async listPayoutBanks(cuid: string): IPromiseReturnedData<{ name: string; code: string }[]> {
     await this.assertPaystackClient(cuid);
-    const banks = await this.paymentGatewayService.listBanks();
+    const banks = await this.paystackService.listBanks();
     const data = banks
       .filter((bank) => bank.active)
       .map((bank) => ({ name: bank.name, code: bank.code }));
@@ -389,7 +385,7 @@ export class PayoutAccountService {
     data: { bankCode: string; accountNumber: string }
   ) {
     try {
-      return await this.paymentGatewayService.resolveBankAccount(data.accountNumber, data.bankCode);
+      return await this.paystackService.resolveAccount(data.accountNumber, data.bankCode);
     } catch (error) {
       if (error instanceof BadRequestError) {
         this.log.warn({ cuid, bankCode: data.bankCode }, 'Bank account could not be verified');
@@ -404,13 +400,19 @@ export class PayoutAccountService {
    * rather than trusting the name the form showed.
    */
   private async verifyBankAccount(cuid: string, data: { bankCode: string; accountNumber: string }) {
-    const banks = await this.paymentGatewayService.listBanks();
+    const banks = await this.paystackService.listBanks();
     const bank = banks.find((entry) => entry.code === data.bankCode && entry.active);
     if (!bank) {
       throw new BadRequestError({ message: t('payment.payout.errors.chooseBankFromList') });
     }
     const account = await this.resolveBankAccountOrThrow(cuid, data);
-    return { bank, account };
+    const bankDetails = {
+      bankCode: bank.code,
+      bankName: bank.name,
+      accountName: account.account_name,
+      accountNumberLast4: data.accountNumber.slice(-4),
+    };
+    return { account, bankDetails };
   }
 
   /**
@@ -428,19 +430,13 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('payment.payout.errors.notAvailableForAccount') });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const { bankDetails } = await this.verifyBankAccount(cuid, data);
 
-      const subaccount = await this.paymentGatewayService.updatePayoutSubaccount(
-        processor.accountId,
-        { settlement_bank: data.bankCode, account_number: data.accountNumber }
-      );
+      const subaccount = await this.paystackService.updateSubaccount(processor.accountId, {
+        settlement_bank: data.bankCode,
+        account_number: data.accountNumber,
+      });
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       const isActive = subaccount.active !== false;
       // Paystack is updated first. If this save fails, Paystack already settles to the new bank
       // while our record shows the old one; the request fails and the idempotency claim is
@@ -505,11 +501,7 @@ export class PayoutAccountService {
       await this.assertPaystackClient(cuid);
 
       // A removed (soft-deleted) account doesn't block setting up a new one
-      const existingProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const existingProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (existingProcessor?.accountId) {
         throw new BadRequestError({ message: t('payment.payout.errors.alreadyExists') });
       }
@@ -519,17 +511,17 @@ export class PayoutAccountService {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Client' }) });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
+      const { bankDetails } = await this.verifyBankAccount(cuid, data);
 
       // An earlier attempt may have created the subaccount but failed to save it here. Reusing it
       // (pointed at the bank chosen now) keeps one subaccount per client instead of an orphan.
-      const unlinked = await this.paymentGatewayService.findPayoutSubaccountForClient(cuid);
+      const unlinked = await this.paystackService.findPayoutSubaccountForClient(cuid);
       const subaccount = unlinked
-        ? await this.paymentGatewayService.updatePayoutSubaccount(unlinked.subaccount_code, {
+        ? await this.paystackService.updateSubaccount(unlinked.subaccount_code, {
             settlement_bank: data.bankCode,
             account_number: data.accountNumber,
           })
-        : await this.paymentGatewayService.createPayoutSubaccount({
+        : await this.paystackService.createSubaccount({
             business_name:
               client.companyProfile?.tradingName ||
               client.companyProfile?.legalEntityName ||
@@ -548,12 +540,6 @@ export class PayoutAccountService {
         );
       }
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       const isActive = subaccount.active !== false;
 
       try {
@@ -1001,7 +987,7 @@ export class PayoutAccountService {
     vuid: string
   ): IPromiseReturnedData<IPayoutAccountInfo> {
     const clientProvider = await this.paymentGatewayService.getProviderForClient(cuid);
-    const provider = clientProvider === IPaymentGatewayProvider.PAYSTACK ? 'paystack' : 'stripe';
+    const provider = toProcessorProvider(clientProvider);
     const processor = await this.paymentProcessorDAO.findByVuid(vuid, provider);
     return {
       success: true,
@@ -1054,27 +1040,22 @@ export class PayoutAccountService {
         throw new BadRequestError({ message: t('payment.payout.errors.notConfigured') });
       }
 
-      const { bank, account } = await this.verifyBankAccount(cuid, data);
-      const recipient = await this.paymentGatewayService.createTransferRecipient({
+      const { account, bankDetails } = await this.verifyBankAccount(cuid, data);
+      const recipient = await this.paystackService.createTransferRecipient({
         type: 'nuban',
         name: account.account_name,
         account_number: data.accountNumber,
         bank_code: data.bankCode,
         currency: 'NGN',
       });
+      const isActive = recipient.active !== false;
 
-      const bankDetails = {
-        bankCode: bank.code,
-        bankName: bank.name,
-        accountName: account.account_name,
-        accountNumberLast4: data.accountNumber.slice(-4),
-      };
       await this.paymentProcessorDAO.upsertForVendor({
         provider: 'paystack',
         accountType: PaymentProcessorAccountType.RECIPIENT,
         accountId: recipient.recipient_code,
         chargesEnabled: false, // vendors only receive transfers
-        payoutsEnabled: recipient.active !== false,
+        payoutsEnabled: isActive,
         detailsSubmitted: true,
         onboardedAt: existing?.onboardedAt ?? new Date(),
         bankDetails,
@@ -1085,7 +1066,7 @@ export class PayoutAccountService {
       });
       await this.vendorDAO.updateClientPayoutAccount(vuid, cuid, {
         isSetup: true,
-        payoutsEnabled: recipient.active !== false,
+        payoutsEnabled: isActive,
         chargesEnabled: false,
       });
 

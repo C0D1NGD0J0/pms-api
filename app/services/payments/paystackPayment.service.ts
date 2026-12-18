@@ -4,26 +4,25 @@ import { t } from '@shared/languages';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
-import { createPaystackReference } from '@utils/paystackReference';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
+import { createPaystackReference, isPaystackReference } from '@utils/paystackReference';
 import { PaymentProcessorDAO, SubscriptionDAO, PaymentDAO, ProfileDAO } from '@dao/index';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { IPaystackWebhookEvent, IPaystackTransaction } from '@interfaces/paystack.interface';
-import {
-  ServiceUnavailableError,
-  InternalServerError,
-  BadRequestError,
-} from '@shared/customErrors';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   CircuitBreakerOpenError,
   readPaystackSavedCard,
   CHARGEABLE_STATUSES,
   createLogger,
 } from '@utils/index';
+import {
+  ServiceUnavailableError,
+  InternalServerError,
+  BadRequestError,
+  ForbiddenError,
+} from '@shared/customErrors';
 import {
   PaymentRecordStatus,
   PaymentRecordType,
@@ -57,6 +56,7 @@ interface IConstructor {
   paymentGatewayService: PaymentGatewayService;
   paymentProcessorDAO: PaymentProcessorDAO;
   emitterService: EventEmitterService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   paymentDAO: PaymentDAO;
   profileDAO: ProfileDAO;
@@ -76,6 +76,8 @@ const PAYABLE_STATUSES = [
  * straight away; only one Paystack still reports as pending waits for this.
  */
 const STALE_CARD_CHARGE_HOURS = 72;
+// How long one saved-card attempt holds the charge; Paystack answers well within this
+const CHARGE_CLAIM_MINUTES = 10;
 
 /**
  * Tenant card payments for accounts that collect through Paystack (Nigeria).
@@ -93,6 +95,7 @@ export class PaystackPaymentService {
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
   private readonly paymentWebhookService: PaymentWebhookService;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly emitterService: EventEmitterService;
   private readonly subscriptionDAO: SubscriptionDAO;
@@ -103,6 +106,7 @@ export class PaystackPaymentService {
     subscriptionPlanConfig,
     paymentWebhookService,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     emitterService,
     subscriptionDAO,
@@ -113,6 +117,7 @@ export class PaystackPaymentService {
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.paymentWebhookService = paymentWebhookService;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
@@ -139,7 +144,7 @@ export class PaystackPaymentService {
 
     const reference = createPaystackReference();
 
-    const checkout = await this.paymentGatewayService.initializeCardCheckout({
+    const checkout = await this.paystackService.initializeTransaction({
       email: input.customerEmail,
       amount: payment.baseAmount,
       currency: 'NGN',
@@ -167,9 +172,18 @@ export class PaystackPaymentService {
     return { checkoutUrl: checkout.authorization_url };
   }
 
-  /** Records a Paystack transaction against its charge. Safe to call more than once. */
-  async settleTransaction(reference: string): Promise<PaystackSettleOutcome> {
-    const transaction = await this.paymentGatewayService.verifyPaystackTransaction(reference);
+  /**
+   * Records a Paystack transaction against its charge. Safe to call more than once. A caller that
+   * has just verified the transaction, or already holds the client's processor, passes them in.
+   */
+  async settleTransaction(
+    reference: string,
+    known: {
+      verified?: IPaystackTransaction;
+      processor?: IPaymentProcessorDocument | null;
+    } = {}
+  ): Promise<PaystackSettleOutcome> {
+    const transaction = known.verified ?? (await this.paystackService.verifyTransaction(reference));
     if (transaction.status !== 'success') {
       return 'not_successful';
     }
@@ -194,11 +208,10 @@ export class PaystackPaymentService {
       return 'already_paid';
     }
 
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid: payment.cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor =
+      known.processor !== undefined
+        ? known.processor
+        : await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     const mismatch = this.findMismatch(payment, transaction, processor);
     if (mismatch) {
       return this.flagForReview(payment, transaction, mismatch);
@@ -294,6 +307,9 @@ export class PaystackPaymentService {
       );
       outcome = 'paid';
     }
+    if (outcome === 'paid' || outcome === 'already_paid') {
+      return { outcome, status: PaymentRecordStatus.PAID };
+    }
     const current = await this.paymentDAO.findFirst({ _id: payment._id });
     return { outcome, status: (current?.status ?? payment.status) as PaymentRecordStatus };
   }
@@ -304,11 +320,7 @@ export class PaystackPaymentService {
    * those. A charge whose result is unknown is left PROCESSING, so it's never charged twice.
    */
   async chargeSavedCard(payment: IPaymentDocument): Promise<PaystackAutoChargeOutcome> {
-    const processor = await this.paymentProcessorDAO.findFirst({
-      cuid: payment.cuid,
-      ownerType: 'client',
-      deletedAt: null,
-    });
+    const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     if (!processor?.accountId || payment.currency?.toUpperCase() !== 'NGN') {
       return 'no_saved_card';
     }
@@ -322,8 +334,17 @@ export class PaystackPaymentService {
 
     // A new reference per attempt; it is the open checkout until the charge settles
     const reference = createPaystackReference();
+    // Only one attempt at a time: the cron and the tenant's "pay now" can't both charge the card
     const claimed = await this.paymentDAO.update(
-      { _id: payment._id, status: { $in: CHARGEABLE_STATUSES }, deletedAt: null },
+      {
+        _id: payment._id,
+        status: { $in: CHARGEABLE_STATUSES },
+        deletedAt: null,
+        $or: [
+          { chargedAt: null },
+          { chargedAt: { $lt: dayjs().subtract(CHARGE_CLAIM_MINUTES, 'minute').toDate() } },
+        ],
+      },
       { $set: { cardCheckoutSessionId: reference, chargedAt: dayjs().toDate() } }
     );
     if (!claimed) return 'no_saved_card'; // paid or closed meanwhile
@@ -331,7 +352,7 @@ export class PaystackPaymentService {
     const applicationFee = await this.platformFeeFor(payment);
     let transaction: IPaystackTransaction;
     try {
-      transaction = await this.paymentGatewayService.chargeSavedCard({
+      transaction = await this.paystackService.chargeAuthorization({
         authorization_code: card.authorizationCode,
         email: card.email,
         amount: payment.baseAmount,
@@ -350,7 +371,7 @@ export class PaystackPaymentService {
     }
 
     if (transaction.status === 'success') {
-      return this.recordSavedCardCharge(payment, reference);
+      return this.recordSavedCardCharge(payment, reference, processor);
     }
 
     if (transaction.status === 'failed' || transaction.status === 'abandoned') {
@@ -358,7 +379,7 @@ export class PaystackPaymentService {
         { pytuid: payment.pytuid, reference, gatewayResponse: transaction.gateway_response },
         'Saved card was declined'
       );
-      await this.releaseChargeClaim(payment);
+      await this.releaseChargeClaim(payment, reference);
       return 'declined';
     }
 
@@ -368,8 +389,8 @@ export class PaystackPaymentService {
   }
 
   /**
-   * The charge request failed. An open circuit or a refused API key means the card was never
-   * charged, so the charge is reopened to try again later. Any other outage (a timeout, a server
+   * The charge request failed. An open circuit, a refused API key or Paystack being switched off
+   * means the card was never charged, so the charge is reopened to try again later. Any other outage (a timeout, a server
    * error) may still have charged the card, so it's left PROCESSING for the reconcile to check.
    * A rejected request was never charged either; its error is passed on as a failed attempt.
    */
@@ -378,8 +399,11 @@ export class PaystackPaymentService {
     reference: string,
     error: unknown
   ): Promise<PaystackAutoChargeOutcome> {
+    // Paystack switched off (ForbiddenError) never sends the request either; it isn't the tenant's
+    // failed attempt and mustn't count toward moving the charge to FAILED
     const neverSent =
       error instanceof InternalServerError ||
+      error instanceof ForbiddenError ||
       (error instanceof ServiceUnavailableError &&
         error.originalError instanceof CircuitBreakerOpenError);
 
@@ -388,7 +412,7 @@ export class PaystackPaymentService {
         { pytuid: payment.pytuid, reference },
         'Card charge not sent — Paystack unavailable'
       );
-      await this.releaseChargeClaim(payment);
+      await this.releaseChargeClaim(payment, reference);
       return 'unavailable';
     }
 
@@ -401,7 +425,7 @@ export class PaystackPaymentService {
       return 'processing';
     }
 
-    await this.releaseChargeClaim(payment);
+    await this.releaseChargeClaim(payment, reference);
     throw error;
   }
 
@@ -411,11 +435,12 @@ export class PaystackPaymentService {
    */
   private async recordSavedCardCharge(
     payment: IPaymentDocument,
-    reference: string
+    reference: string,
+    processor: IPaymentProcessorDocument
   ): Promise<PaystackAutoChargeOutcome> {
     let outcome: PaystackSettleOutcome;
     try {
-      outcome = await this.settleTransaction(reference);
+      outcome = await this.settleTransaction(reference, { processor });
     } catch (error) {
       const recorded = await this.paymentDAO.findFirst({ _id: payment._id });
       if (recorded?.gatewayPaymentId === reference) {
@@ -449,8 +474,12 @@ export class PaystackPaymentService {
     );
   }
 
-  private async releaseChargeClaim(payment: IPaymentDocument): Promise<void> {
-    await this.paymentDAO.update({ _id: payment._id }, { $unset: { cardCheckoutSessionId: '' } });
+  /** Reopens the charge for another attempt; a checkout opened since then is left alone. */
+  private async releaseChargeClaim(payment: IPaymentDocument, reference: string): Promise<void> {
+    await this.paymentDAO.update(
+      { _id: payment._id, cardCheckoutSessionId: reference },
+      { $unset: { cardCheckoutSessionId: '', chargedAt: '' } }
+    );
   }
 
   /**
@@ -465,7 +494,7 @@ export class PaystackPaymentService {
 
     let transaction: IPaystackTransaction | null;
     try {
-      transaction = await this.paymentGatewayService.verifyPaystackTransaction(reference);
+      transaction = await this.paystackService.verifyTransaction(reference);
     } catch (error) {
       // Paystack rejects a reference it has never seen: the charge request never reached it.
       // Outages are passed on, and the next run checks again.
@@ -474,7 +503,7 @@ export class PaystackPaymentService {
     }
 
     if (transaction?.status === 'success') {
-      const outcome = await this.settleTransaction(reference);
+      const outcome = await this.settleTransaction(reference, { verified: transaction });
       return outcome === 'needs_review' || outcome === 'not_found' ? 'needs_review' : 'paid';
     }
 
@@ -547,7 +576,7 @@ export class PaystackPaymentService {
       case 'charge.success': {
         const reference = typeof data?.reference === 'string' ? data.reference : '';
         // Transactions this app didn't start (e.g. made in the Paystack dashboard) are ignored
-        if (!reference.startsWith(PAYSTACK_REFERENCE_PREFIX)) return;
+        if (!isPaystackReference(reference)) return;
         const outcome = await this.settleTransaction(reference);
         this.log.info({ reference, outcome }, 'Card payment webhook handled');
         return;
@@ -779,25 +808,17 @@ export class PaystackPaymentService {
     }
 
     try {
-      // MongoDB cannot $set nested paths through a null parent (tenantInfo starts as null)
-      await this.profileDAO.update(
-        { _id: payment.tenant, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-      await this.profileDAO.update(
+      await this.profileDAO.setTenantInfoPath(
         { _id: payment.tenant },
+        `paystackCards.${subaccountCode}`,
         {
-          $set: {
-            [`tenantInfo.paystackCards.${subaccountCode}`]: {
-              authorizationCode: authorization.authorization_code,
-              email,
-              brand: authorization.card_type?.trim(),
-              last4: authorization.last4,
-              expMonth: authorization.exp_month,
-              expYear: authorization.exp_year,
-              savedAt: dayjs().toDate(),
-            },
-          },
+          authorizationCode: authorization.authorization_code,
+          email,
+          brand: authorization.card_type?.trim(),
+          last4: authorization.last4,
+          expMonth: authorization.exp_month,
+          expYear: authorization.exp_year,
+          savedAt: dayjs().toDate(),
         }
       );
     } catch (error) {

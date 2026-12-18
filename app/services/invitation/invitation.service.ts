@@ -453,10 +453,6 @@ export class InvitationService {
   }
 
   /**
-   * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
-   * client. The uid is kept in the invitation and resolved to the user on acceptance.
-   */
-  /**
    * The unit named on an owner invite: it must exist in this client and have no linked owner
    * yet, and no other owner invite may be waiting for it.
    */
@@ -509,11 +505,12 @@ export class InvitationService {
     userId: Types.ObjectId,
     session: any
   ): Promise<void> {
-    const unit = await this.findOwnerInviteUnit(cuid, invitation.metadata?.ownerInfo);
+    const ownerInfo = invitation.metadata?.ownerInfo;
     const name =
       `${invitation.personalInfo?.firstName ?? ''} ${invitation.personalInfo?.lastName ?? ''}`.trim();
+    // The unit was checked when the invite was sent; one guarded write links it
     const linked = await this.propertyUnitDAO!.update(
-      { _id: unit._id, cuid, 'unitOwner.user': null },
+      { puid: ownerInfo?.unitId, cuid, deletedAt: null, 'unitOwner.user': null },
       {
         $set: {
           'unitOwner.user': userId,
@@ -528,6 +525,8 @@ export class InvitationService {
       session
     );
     if (!linked) {
+      // Only on failure: tell a removed unit (throws NotFound) from one already owned
+      await this.findOwnerInviteUnit(cuid, ownerInfo);
       throw new ConflictError({ message: t('invitation.errors.unitAlreadyHasOwner') });
     }
   }
@@ -558,6 +557,10 @@ export class InvitationService {
     }
   }
 
+  /**
+   * employeeInfo.reportsTo names the supervisor by uid; it must be an active employee of this
+   * client. The uid is kept in the invitation and resolved to the user on acceptance.
+   */
   private async assertSupervisorIsEmployee(
     cuid: string,
     invitationData: Pick<IInvitationData, 'metadata'>
@@ -750,19 +753,10 @@ export class InvitationService {
         return;
       }
 
-      // MongoDB cannot $set nested paths through a null parent document
-      await this.profileDAO.update(
-        { user: user._id, tenantInfo: null },
-        { $set: { tenantInfo: {} } }
-      );
-
-      await this.profileDAO.update(
+      await this.profileDAO.setTenantInfoPath(
         { user: user._id },
-        {
-          $set: {
-            ['tenantInfo.paymentGatewayCustomers.platform']: result.data.customerId,
-          },
-        }
+        'paymentGatewayCustomers.platform',
+        result.data.customerId
       );
 
       this.log.info(

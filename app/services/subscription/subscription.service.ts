@@ -849,7 +849,7 @@ export class SubscriptionService {
       // How the account gets verified: Stripe Identity, or (Paystack) adding the payout bank account
       const verificationMethod = client.isVerified
         ? null
-        : (await this.paymentGatewayService.getProviderForClient(cuid)) ===
+        : (await this.paymentGatewayService.getProviderForClient(cuid, { client })) ===
             IPaymentGatewayProvider.PAYSTACK
           ? 'bank_account'
           : 'identity';
@@ -1716,10 +1716,7 @@ export class SubscriptionService {
   private async syncPayoutSchedule(cuid: string, newStatus: ISubscriptionStatus): Promise<void> {
     try {
       // The client's own processor — vendor processors also carry the inviting client's cuid
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-      });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId) return;
 
       if (

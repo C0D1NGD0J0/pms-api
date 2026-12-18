@@ -5,6 +5,7 @@ import { PaystackCache } from '@caching/paystack.cache';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { CircuitBreakerOpenError, CircuitBreaker, createLogger } from '@utils/index';
+import { paystackSubaccountDescription, readSubaccountCuid } from '@utils/paystackReference';
 import {
   ServiceUnavailableError,
   InternalServerError,
@@ -36,10 +37,13 @@ import {
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
+// 100 per page: enough to find a client's subaccount without walking an unbounded list
+const MAX_SUBACCOUNT_PAGES = 20;
+
 /**
  * Thin client for the Paystack REST API (Nigerian accounts: rent, maintenance charges,
- * payouts — never subscriptions, which stay on Stripe). Payment code reaches it only through
- * PaymentGatewayService. Amounts are kobo, the same whole-number minor units as cents.
+ * payouts — never subscriptions, which stay on Stripe). Provider routing (which account uses
+ * Paystack) lives in PaymentGatewayService. Amounts are kobo, the same whole-number minor units as cents.
  *
  * Errors: Paystack rejecting a request (4xx) → BadRequestError with Paystack's message;
  * Paystack being down, slow or unreachable (5xx, timeout, network) → ServiceUnavailableError,
@@ -138,6 +142,26 @@ export class PaystackService {
     return { items: result.data ?? [], hasMore: page < pageCount };
   }
 
+  /**
+   * A subaccount made for this client on an earlier attempt that was never saved here (the save
+   * failed after Paystack created it). Found by the `cuid` we store in its metadata, or by the
+   * description older subaccounts were given.
+   */
+  async findPayoutSubaccountForClient(cuid: string): Promise<IPaystackSubaccount | null> {
+    const legacyDescription = paystackSubaccountDescription(cuid);
+    for (let page = 1; page <= MAX_SUBACCOUNT_PAGES; page++) {
+      const { items, hasMore } = await this.listSubaccounts(page);
+      const match = items.find(
+        (item) =>
+          readSubaccountCuid(item.metadata) === cuid || item.description === legacyDescription
+      );
+      if (match) return match;
+      if (!hasMore) return null;
+    }
+    this.log.warn({ cuid }, 'Stopped searching Paystack subaccounts after the page limit');
+    return null;
+  }
+
   async fetchSubaccount(subaccountCode: string): Promise<IPaystackSubaccount> {
     return this.request<IPaystackSubaccount>(
       'GET',
@@ -213,6 +237,12 @@ export class PaystackService {
   /** The platform's available balance in kobo, per currency. */
   async fetchBalance(): Promise<IPaystackBalance[]> {
     return this.request<IPaystackBalance[]>('GET', '/balance');
+  }
+
+  /** Available NGN balance in kobo (0 when Paystack reports none). */
+  async getNairaBalance(): Promise<number> {
+    const balances = await this.fetchBalance();
+    return balances.find((entry) => entry.currency === 'NGN')?.balance ?? 0;
   }
 
   // ── Webhooks ───────────────────────────────────────────────────────────────

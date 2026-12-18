@@ -641,7 +641,6 @@ export async function handlePaymentOverdue(
   }
 }
 
-/** A card payment arrived that couldn't be recorded — managers must record or refund it. */
 /** A manager rejected the tenant's proof — the tenant is told why (in-app + email). */
 export async function handlePaymentProofRejected(
   ctx: INotificationContext,
@@ -835,6 +834,10 @@ export async function handleInvoiceOverdue(
   }
 }
 
+/**
+ * A payment waits for a manager: a card payment that couldn't be recorded (record or refund it),
+ * or a tenant's proof of payment to confirm.
+ */
 export async function handlePaymentNeedsReview(
   ctx: INotificationContext,
   payload: PaymentNeedsReviewPayload

@@ -122,6 +122,7 @@ describe('AuthController Integration Tests', () => {
       leaseDAO: {} as any,
       paymentProcessorDAO: {} as any,
       paymentGatewayService: {} as any,
+      paystackService: {} as any,
       paymentService: {} as any,
       subscriptionService: {
         createSubscription: jest

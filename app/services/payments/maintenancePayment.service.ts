@@ -11,6 +11,7 @@ import { SMSService } from '@services/smsService/sms.service';
 import { SubscriptionPlanConfig } from '@services/subscription';
 import { IPromiseReturnedData } from '@interfaces/utils.interface';
 import { IPaystackTransfer } from '@interfaces/paystack.interface';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import { IInvoiceDocument, InvoiceStatus } from '@interfaces/invoice.interface';
 import { IMaintenanceRequestDocument } from '@interfaces/maintenanceRequest.interface';
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
@@ -74,6 +75,7 @@ interface IConstructor {
   emitterService: EventEmitterService;
   // Lets the unit's owner be billed for repairs to their unit; optional for tests
   propertyUnitDAO?: PropertyUnitDAO;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   smsService: SMSService;
   invoiceDAO: InvoiceDAO;
@@ -88,6 +90,7 @@ interface IConstructor {
 export class MaintenancePaymentService {
   private readonly log: Logger;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
@@ -106,6 +109,7 @@ export class MaintenancePaymentService {
   constructor({
     maintenanceRequestDAO,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
     emitterService,
@@ -122,6 +126,7 @@ export class MaintenancePaymentService {
   }: IConstructor) {
     this.log = createLogger('MaintenancePaymentService');
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
@@ -234,7 +239,7 @@ export class MaintenancePaymentService {
       );
     }
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
       throw new BadRequestError({
         message:
@@ -481,11 +486,7 @@ export class MaintenancePaymentService {
       }
 
       // Vendor payout accounts carry their inviting client's cuid too; only the client's own counts
-      const pmProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const pmProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!pmProcessor?.accountId || !pmProcessor.chargesEnabled) {
         throw new BadRequestError({
           message: 'Payment account not configured or charges not enabled.',
@@ -807,7 +808,7 @@ export class MaintenancePaymentService {
 
     try {
       // Funds from the tenant's card settle into the balance a business day later
-      const balance = await this.paymentGatewayService.getPaystackNairaBalance();
+      const balance = await this.paystackService.getNairaBalance();
       if (balance < invoice.amountInCents) {
         throw new BadRequestError({ message: t('payment.payout.errors.fundsSettling') });
       }
@@ -817,7 +818,7 @@ export class MaintenancePaymentService {
         await this.invoiceDAO.updateById(invoiceId, { $set: { vendorPayoutReference: reference } });
       }
 
-      const transfer = await this.paymentGatewayService.initiatePaystackTransfer({
+      const transfer = await this.paystackService.initiateTransfer({
         source: 'balance',
         amount: invoice.amountInCents,
         currency: 'NGN',
@@ -870,7 +871,7 @@ export class MaintenancePaymentService {
   /** The earlier transfer with this reference, or null if Paystack never created one. */
   private async findEarlierPaystackTransfer(reference: string): Promise<IPaystackTransfer | null> {
     try {
-      return await this.paymentGatewayService.verifyPaystackTransfer(reference);
+      return await this.paystackService.verifyTransfer(reference);
     } catch (error) {
       if (error instanceof BadRequestError) return null; // not found
       throw error;
@@ -899,10 +900,10 @@ export class MaintenancePaymentService {
     if (event === 'transfer.success') {
       const transferCode = data.transfer_code ?? invoice.vendorPayoutTransferId;
       if (!transferCode) {
-        // The hourly check verifies the transfer with Paystack and completes it from there
+        // The daily vendor payout cron (12:00) verifies the transfer with Paystack and completes it
         this.log.error(
           { reference: data.reference },
-          'transfer.success has no transfer code — left for the hourly check'
+          'transfer.success has no transfer code — left for the daily payout reconcile'
         );
         return;
       }

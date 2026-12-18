@@ -351,23 +351,6 @@ export interface ILeaseFilterOptions {
   search?: string; // For lease number or tenant name search
 }
 
-export interface ILeaseProperty {
-  specifications?: {
-    totalArea?: number; // Square footage
-    bedrooms?: number;
-    bathrooms?: number;
-    parkingSpaces?: number;
-    floors?: number;
-  };
-  managedBy?: Types.ObjectId | string;
-  unitId?: Types.ObjectId | string;
-  propertyType?: LeasePropertyType;
-  address: AddressDetails | string; // Support both detailed address object and simple string
-  id: Types.ObjectId | string;
-  unitNumber?: string; // Unit/Suite number from property unit
-  name?: string; // Property name (e.g., "Sunset Towers", "Oak Street Plaza")
-}
-
 export interface ILeaseStats {
   leasesByStatus: {
     draft: number;
@@ -412,6 +395,22 @@ export interface ILeaseListItem {
   startDate: Date;
   endDate: Date;
   luid: string;
+}
+
+export interface ILeaseProperty {
+  specifications?: {
+    totalArea?: number; // Square footage
+    bedrooms?: number;
+    bathrooms?: number;
+    parkingSpaces?: number;
+    floors?: number;
+  };
+  managedBy?: Types.ObjectId | string;
+  unitId?: Types.ObjectId | string;
+  propertyType?: LeasePropertyType;
+  address: AddressDetails | string; // Support both detailed address object and simple string
+  id: Types.ObjectId | string;
+  name?: string; // Property name (e.g., "Sunset Towers", "Oak Street Plaza")
 }
 
 /**

@@ -126,6 +126,15 @@ describe('FacilityService (integration)', () => {
   const leaseDAO = new LeaseDAO({ leaseModel: Lease });
   const expenseDAO = new ExpenseDAO({ expenseModel: Expense });
   const subscriptionDAO = new SubscriptionDAO();
+  const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
+  const userDAO = new UserDAO({ userModel: User });
+  const authCache = { invalidateCurrentUser: jest.fn() };
+  const s3Service = {
+    signFileUrls: jest.fn(async (items: any[]) =>
+      items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
+    ),
+  };
+  const meterReadingAIService = { isEnabled: jest.fn(), extractReading: jest.fn() };
 
   let service: FacilityService;
   let property: IPropertyDocument;
@@ -155,7 +164,15 @@ describe('FacilityService (integration)', () => {
 
   const createFacilityProperty = async () => {
     const created = await createTestProperty(CUID, CLIENT_ID);
-    await Property.updateOne({ _id: created._id }, { $set: { facility: facilitySettings } });
+    // A real, connected manager: wallet alerts only go to people who can open the wallet
+    const manager = await createTestUser(CUID, {
+      roles: [ROLES.MANAGER],
+      email: faker.internet.email().toLowerCase(),
+    });
+    await Property.updateOne(
+      { _id: created._id },
+      { $set: { facility: facilitySettings, managedBy: manager._id } }
+    );
     return (await Property.findById(created._id))!;
   };
 
@@ -281,6 +298,11 @@ describe('FacilityService (integration)', () => {
       expenseDAO,
       sseService,
       leaseDAO,
+      clientDAO,
+      userDAO,
+      authCache,
+      s3Service,
+      meterReadingAIService,
     } as any);
   });
 
@@ -305,47 +327,6 @@ describe('FacilityService (integration)', () => {
 
     it('should be false when the client has no subscription', async () => {
       await expect(service.isAvailableForClient('NO_SUB_CUID')).resolves.toBe(false);
-    });
-
-    it('should throw ForbiddenError from every guarded method when the plan is growth', async () => {
-      const tenant = await createTenantWithLease(property);
-      await Subscription.updateOne({ cuid: CUID }, { $set: { planName: 'growth' } });
-
-      await expect(
-        chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 100 }])
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.adjustBalance(
-          CUID,
-          { luid: tenant.lease.luid },
-          { amountInCents: 100, reason: 'x' },
-          MANAGER_ID
-        )
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.getLeaseAccount(CUID, tenant.lease.luid, { role: ROLES.ADMIN, sub: MANAGER_ID })
-      ).rejects.toThrow(ForbiddenError);
-      await expect(
-        service.getPropertySummary(CUID, property.pid, STAFF_READER, {})
-      ).rejects.toThrow(ForbiddenError);
-      await expect(service.settleOnMoveOut(CUID, tenant.lease.luid, MANAGER_ID)).rejects.toThrow(
-        ForbiddenError
-      );
-      expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
-    });
-
-    it('should throw ForbiddenError when the flag is off even on a portfolio plan', async () => {
-      const tenant = await createTenantWithLease(property);
-      featureFlagService.isEnabled.mockReturnValue(false);
-
-      await expect(
-        service.recordMeterReadings(
-          CUID,
-          property.pid,
-          { itemKey: ITEM.water, readings: [{ accountId: tenant.lease.luid, currentReading: 10 }] },
-          MANAGER_ID
-        )
-      ).rejects.toThrow(ForbiddenError);
     });
   });
 
@@ -457,6 +438,27 @@ describe('FacilityService (integration)', () => {
 
       expect(await liveEntries(tenant.lease)).toHaveLength(1);
       expect(await balanceOf(tenant.lease)).toBe(40000);
+    });
+
+    it('should skip a top-up the emitter already credited, without reading the payment', async () => {
+      const tenant = await createTenantWithLease(property);
+      const payment = await createTopUpPayment(tenant);
+      service.registerEventListeners();
+      const onPaymentSucceeded = emitterService.on.mock.calls[0][1];
+      const findPayment = jest.spyOn(paymentDAO, 'findFirst');
+
+      await onPaymentSucceeded({
+        cuid: CUID,
+        pytuid: payment.pytuid,
+        paymentType: PaymentRecordType.FACILITY_TOPUP,
+        walletCredited: true,
+        invoiceId: 'inv',
+        amount: 100000,
+      });
+
+      expect(findPayment).not.toHaveBeenCalled();
+      expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
+      findPayment.mockRestore();
     });
 
     it('should ignore PAYMENT_SUCCEEDED events for other payment types', async () => {
@@ -621,6 +623,28 @@ describe('FacilityService (integration)', () => {
       expect(byLease.get(tenantB.lease._id.toString())!.amountInCents).toBe(-15000);
       expect(rows[0].createdBy!.toString()).toBe(MANAGER_ID);
       expect(rows[0].propertyId.toString()).toBe(property._id.toString());
+    });
+
+    it('should look up profiles and balances once for the whole batch, not per unit', async () => {
+      const tenants = [
+        await createTenantWithLease(property),
+        await createTenantWithLease(property),
+        await createTenantWithLease(property),
+      ];
+      const profileLookups = jest.spyOn(profileDAO, 'findFirst');
+      const profileLists = jest.spyOn(profileDAO, 'list');
+      const balanceReads = jest.spyOn(facilityLedgerDAO, 'getBalancesForAccounts');
+
+      await chargeDiesel(
+        tenants.map((tenant) => ({ accountId: tenant.lease.luid, amountInCents: 5000 }))
+      );
+
+      expect(profileLookups).not.toHaveBeenCalled();
+      // Once for the wallets' tenant profiles, once for the alerted staff's departments
+      expect(profileLists).toHaveBeenCalledTimes(2);
+      // Once before the insert (previous balances), once after (alerts)
+      expect(balanceReads).toHaveBeenCalledTimes(2);
+      [profileLookups, profileLists, balanceReads].forEach((spy) => spy.mockRestore());
     });
 
     it('should reject a lease that belongs to another property and write nothing', async () => {
@@ -925,29 +949,6 @@ describe('FacilityService (integration)', () => {
       key: `facility/meter|||${luid}|||_1700000000000.jpg`,
       url: 'https://bucket/raw',
     });
-    const meterReadingAIService = { isEnabled: jest.fn(), extractReading: jest.fn() };
-    const s3Service = {
-      signFileUrls: jest.fn(async (items: any[]) =>
-        items.map((item) => Object.assign(item, { url: `https://signed/${item.key}` }))
-      ),
-    };
-    const scanService = () =>
-      new FacilityService({
-        notificationService,
-        featureFlagService,
-        facilityLedgerDAO,
-        emitterService,
-        subscriptionDAO,
-        propertyDAO,
-        propertyUnitDAO,
-        profileDAO,
-        paymentDAO,
-        expenseDAO,
-        sseService,
-        leaseDAO,
-        meterReadingAIService,
-        s3Service,
-      } as any);
     const aiReads = (reading: number | null, confidence = 0.95) =>
       meterReadingAIService.extractReading.mockResolvedValue({
         success: true,
@@ -969,7 +970,7 @@ describe('FacilityService (integration)', () => {
       const before = await FacilityLedgerEntry.countDocuments();
       aiReads(112);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1004,7 +1005,7 @@ describe('FacilityService (integration)', () => {
         );
       }
       const scan = () =>
-        scanService().scanMeterReading(
+        service.scanMeterReading(
           CUID,
           property.pid,
           { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1025,7 +1026,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       aiReads(55, 0.4);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1042,7 +1043,7 @@ describe('FacilityService (integration)', () => {
       const tenant = await createTenantWithLease(property);
       meterReadingAIService.isEnabled.mockReturnValue(false);
 
-      const result = await scanService().scanMeterReading(
+      const result = await service.scanMeterReading(
         CUID,
         property.pid,
         { accountId: tenant.lease.luid, itemKey: ITEM.water },
@@ -1060,7 +1061,7 @@ describe('FacilityService (integration)', () => {
       const notEnrolled = await createTenantWithLease(property, { enabled: false });
       aiReads(10);
       const scan = (luid: string, itemKey: string) =>
-        scanService().scanMeterReading(
+        service.scanMeterReading(
           CUID,
           property.pid,
           { accountId: luid, itemKey },
@@ -1075,7 +1076,7 @@ describe('FacilityService (integration)', () => {
 
     it('saves the photo and the AI suggestion with the confirmed reading, and signs the link', async () => {
       const tenant = await createTenantWithLease(property);
-      const svc = scanService();
+      const svc = service;
 
       const { batchId } = await svc.recordMeterReadings(
         CUID,
@@ -1145,7 +1146,7 @@ describe('FacilityService (integration)', () => {
       const neighbour = await createTenantWithLease(property);
 
       await expect(
-        scanService().recordMeterReadings(
+        service.recordMeterReadings(
           CUID,
           property.pid,
           {
@@ -1436,7 +1437,11 @@ describe('FacilityService (integration)', () => {
         expenseDAO,
         sseService,
         leaseDAO,
-        userDAO: new UserDAO({ userModel: User }),
+        clientDAO,
+        userDAO,
+        authCache,
+        s3Service,
+        meterReadingAIService,
       } as any);
       const tenant = await createTenantWithLease(property);
 
@@ -1708,6 +1713,25 @@ describe('FacilityService (integration)', () => {
       expect(summary.unitsOwing).toBe(1);
       expect(summary.toppedUpInCents).toBe(80000);
       expect(summary.spentInCents).toBe(25000);
+    });
+
+    it("should show a lease wallet's unit number, read from the lease's unit", async () => {
+      const tenant = await createTenantWithLease(property);
+      const unit = await createTestPropertyUnit(CUID, property._id, { unitNumber: '1203' });
+      await Lease.collection.updateOne(
+        { _id: tenant.lease._id },
+        { $set: { 'property.unitId': unit._id } }
+      );
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 5000 }]);
+
+      const summary = await service.getClientSummary(CUID, STAFF_READER, {});
+
+      expect(summary.attention).toHaveLength(1);
+      expect(summary.attention[0]).toMatchObject({
+        luid: tenant.lease.luid,
+        unitNumber: '1203',
+        status: 'owing',
+      });
     });
 
     it('should forbid tenants from the account-wide view', async () => {
@@ -2115,12 +2139,8 @@ describe('FacilityService (integration)', () => {
   // ── PM's own on/off (account settings) ─────────────────────────────────────
 
   describe('updateClientSetting', () => {
-    const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
-
     beforeEach(async () => {
       await Client.collection.insertOne({ cuid: CUID, displayName: 'Facility Co', settings: {} });
-      // The service reads the switch from the client; without clientDAO it treats it as on
-      (service as any).clientDAO = clientDAO;
     });
 
     it('should treat a client that never touched the switch as on', async () => {
@@ -2131,10 +2151,8 @@ describe('FacilityService (integration)', () => {
       await createTenantWithLease(property);
 
       await expect(service.updateClientSetting(CUID, false)).resolves.toEqual({ enabled: false });
+      // The routes refuse wallet requests while it's off (facility.routes test)
       await expect(service.isAvailableForClient(CUID)).resolves.toBe(false);
-      await expect(
-        service.getPropertySummary(CUID, property.pid, STAFF_READER, {})
-      ).rejects.toThrow(ForbiddenError);
 
       await expect(service.updateClientSetting(CUID, true)).resolves.toEqual({ enabled: true });
       await expect(service.isAvailableForClient(CUID)).resolves.toBe(true);

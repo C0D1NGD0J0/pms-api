@@ -98,6 +98,7 @@ const makeService = (overrides: Record<string, any> = {}) =>
     profileDAO: (overrides.profileDAO ?? {}) as any,
     paymentProcessorDAO: (overrides.paymentProcessorDAO ?? {}) as any,
     paymentGatewayService: (overrides.paymentGatewayService ?? {}) as any,
+    paystackService: (overrides.paystackService ?? {}) as any,
     paymentService: {} as any,
     userDAO: {} as any,
     clientDAO: {} as any,
@@ -261,18 +262,18 @@ describe('AuthService.setupPaymentIntent — non-electronic payment method', () 
 
 describe('AuthService.setupPaymentIntent — electronic lease, processor not found', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
-  let paymentProcessorDAO: { findFirst: jest.Mock };
+  let paymentProcessorDAO: { findClientProcessor: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
-    paymentProcessorDAO = { findFirst: jest.fn() };
+    paymentProcessorDAO = { findClientProcessor: jest.fn() };
   });
 
   afterEach(() => jest.clearAllMocks());
 
-  it('throws NotFoundError when paymentProcessorDAO.findFirst returns null', async () => {
+  it('throws NotFoundError when paymentProcessorDAO.findClientProcessor returns null', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(null);
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
 
     const service = makeService({ leaseDAO, paymentProcessorDAO });
     const user = makeTenantUser();
@@ -284,7 +285,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, processor not fou
 
   it('throws NotFoundError with correct message when processor not found', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(null);
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
 
     const service = makeService({ leaseDAO, paymentProcessorDAO });
     const user = makeTenantUser();
@@ -298,9 +299,9 @@ describe('AuthService.setupPaymentIntent — electronic lease, processor not fou
     });
   });
 
-  it('calls paymentProcessorDAO.findFirst with correct filter', async () => {
+  it('calls paymentProcessorDAO.findClientProcessor with correct filter', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(null);
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(null);
 
     const service = makeService({ leaseDAO, paymentProcessorDAO });
     const user = makeTenantUser();
@@ -309,11 +310,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, processor not fou
       NotFoundError
     );
 
-    expect(paymentProcessorDAO.findFirst).toHaveBeenCalledWith({
-      cuid: CUID,
-      ownerType: { $in: ['client', null] },
-      deletedAt: null,
-    });
+    expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(CUID);
   });
 });
 
@@ -323,12 +320,12 @@ describe('AuthService.setupPaymentIntent — electronic lease, processor not fou
 
 describe('AuthService.setupPaymentIntent — electronic lease, profile not found', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
-  let paymentProcessorDAO: { findFirst: jest.Mock };
+  let paymentProcessorDAO: { findClientProcessor: jest.Mock };
   let profileDAO: { findFirst: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
-    paymentProcessorDAO = { findFirst: jest.fn() };
+    paymentProcessorDAO = { findClientProcessor: jest.fn() };
     profileDAO = { findFirst: jest.fn() };
   });
 
@@ -336,7 +333,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, profile not found
 
   it('throws NotFoundError when profileDAO.findFirst returns null', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(null);
 
     const service = makeService({ leaseDAO, paymentProcessorDAO, profileDAO });
@@ -354,13 +351,13 @@ describe('AuthService.setupPaymentIntent — electronic lease, profile not found
 
 describe('AuthService.setupPaymentIntent — electronic lease, existing customer', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
-  let paymentProcessorDAO: { findFirst: jest.Mock };
+  let paymentProcessorDAO: { findClientProcessor: jest.Mock };
   let profileDAO: { findFirst: jest.Mock };
   let paymentGatewayService: { createCustomer: jest.Mock; createSetupCheckoutSession: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
-    paymentProcessorDAO = { findFirst: jest.fn() };
+    paymentProcessorDAO = { findClientProcessor: jest.fn() };
     profileDAO = { findFirst: jest.fn() };
     paymentGatewayService = { createCustomer: jest.fn(), createSetupCheckoutSession: jest.fn() };
   });
@@ -369,7 +366,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, existing customer
 
   it('uses existing customerId from tenantProfile map without calling createCustomer', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: true, data: { url: CHECKOUT_URL } })
@@ -390,7 +387,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, existing customer
 
   it('calls createSetupCheckoutSession with STRIPE provider, existing customerId, returnUrl, and cancelUrl', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: true, data: { url: CHECKOUT_URL } })
@@ -423,13 +420,13 @@ describe('AuthService.setupPaymentIntent — electronic lease, existing customer
 
 describe('AuthService.setupPaymentIntent — electronic lease, new customer creation', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
-  let paymentProcessorDAO: { findFirst: jest.Mock };
+  let paymentProcessorDAO: { findClientProcessor: jest.Mock };
   let profileDAO: { findFirst: jest.Mock; updateById: jest.Mock };
   let paymentGatewayService: { createCustomer: jest.Mock; createSetupCheckoutSession: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
-    paymentProcessorDAO = { findFirst: jest.fn() };
+    paymentProcessorDAO = { findClientProcessor: jest.fn() };
     profileDAO = { findFirst: jest.fn(), updateById: jest.fn() };
     paymentGatewayService = { createCustomer: jest.fn(), createSetupCheckoutSession: jest.fn() };
   });
@@ -438,7 +435,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
 
   it('calls createCustomer with correct arguments when customer is not in map', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile());
     paymentGatewayService.createCustomer.mockReturnValue(
       Promise.resolve({ success: true, data: { customerId: NEW_CUSTOMER_ID } })
@@ -469,7 +466,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
   it('saves new customerId via profileDAO.updateById after customer creation', async () => {
     const profile = makeProfile();
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(profile);
     paymentGatewayService.createCustomer.mockReturnValue(
       Promise.resolve({ success: true, data: { customerId: NEW_CUSTOMER_ID } })
@@ -496,7 +493,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
 
   it('throws BadRequestError when createCustomer returns success: false', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile());
     paymentGatewayService.createCustomer.mockReturnValue(
       Promise.resolve({ success: false, data: null })
@@ -517,7 +514,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
 
   it('throws BadRequestError with correct message when createCustomer fails', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile());
     paymentGatewayService.createCustomer.mockReturnValue(
       Promise.resolve({ success: false, data: null })
@@ -540,7 +537,7 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
 
   it('calls createSetupCheckoutSession with new customerId after customer creation', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile());
     paymentGatewayService.createCustomer.mockReturnValue(
       Promise.resolve({ success: true, data: { customerId: NEW_CUSTOMER_ID } })
@@ -577,13 +574,13 @@ describe('AuthService.setupPaymentIntent — electronic lease, new customer crea
 
 describe('AuthService.setupPaymentIntent — checkout session', () => {
   let leaseDAO: { getActiveLeaseByTenant: jest.Mock };
-  let paymentProcessorDAO: { findFirst: jest.Mock };
+  let paymentProcessorDAO: { findClientProcessor: jest.Mock };
   let profileDAO: { findFirst: jest.Mock; updateById: jest.Mock };
   let paymentGatewayService: { createCustomer: jest.Mock; createSetupCheckoutSession: jest.Mock };
 
   beforeEach(() => {
     leaseDAO = { getActiveLeaseByTenant: jest.fn() };
-    paymentProcessorDAO = { findFirst: jest.fn() };
+    paymentProcessorDAO = { findClientProcessor: jest.fn() };
     profileDAO = { findFirst: jest.fn(), updateById: jest.fn() };
     paymentGatewayService = { createCustomer: jest.fn(), createSetupCheckoutSession: jest.fn() };
   });
@@ -592,7 +589,7 @@ describe('AuthService.setupPaymentIntent — checkout session', () => {
 
   it('throws BadRequestError when createSetupCheckoutSession returns success: false', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: false, data: null })
@@ -613,7 +610,7 @@ describe('AuthService.setupPaymentIntent — checkout session', () => {
 
   it('throws BadRequestError with correct message when createSetupCheckoutSession fails', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: false, data: null })
@@ -636,7 +633,7 @@ describe('AuthService.setupPaymentIntent — checkout session', () => {
 
   it('returns requiresSetup: true with url and paymentMethod on success', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: true, data: { url: CHECKOUT_URL } })
@@ -665,7 +662,7 @@ describe('AuthService.setupPaymentIntent — checkout session', () => {
   it('verifies url comes from sessionResult.data.url', async () => {
     const specificUrl = 'https://checkout.stripe.com/c/pay/cs_specific_xyz';
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: true, data: { url: specificUrl } })
@@ -686,7 +683,7 @@ describe('AuthService.setupPaymentIntent — checkout session', () => {
 
   it('returns correct paymentMethod in success response for mobile_payment', async () => {
     leaseDAO.getActiveLeaseByTenant.mockResolvedValue(makeLease('auto-debit'));
-    paymentProcessorDAO.findFirst.mockResolvedValue(makeProcessor());
+    paymentProcessorDAO.findClientProcessor.mockResolvedValue(makeProcessor());
     profileDAO.findFirst.mockResolvedValue(makeProfile(EXISTING_CUSTOMER_ID));
     paymentGatewayService.createSetupCheckoutSession.mockReturnValue(
       Promise.resolve({ success: true, data: { url: CHECKOUT_URL } })
@@ -720,7 +717,7 @@ describe('AuthService — Paystack accounts', () => {
     };
     const service = makeService({
       leaseDAO: { getActiveLeaseByTenant: jest.fn().mockResolvedValue(makeLease('auto-debit')) },
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
       paymentGatewayService,
     });
 
@@ -754,7 +751,7 @@ describe('AuthService — Paystack accounts', () => {
       }),
     };
     const service = makeService({
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
       profileDAO,
     });
 
@@ -775,7 +772,7 @@ describe('AuthService — Paystack accounts', () => {
 
   it('reports no card when the tenant has not paid by card yet', async () => {
     const service = makeService({
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
       profileDAO: { findFirst: jest.fn().mockResolvedValue({ tenantInfo: {} }) },
     });
 
@@ -791,13 +788,13 @@ describe('AuthService — Paystack accounts', () => {
   it("names the account's provider even before its payout account is set up", async () => {
     const getProviderForClient = jest.fn().mockResolvedValue('paystack');
     const service = makeService({
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) },
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(null) },
       paymentGatewayService: { getProviderForClient },
     });
 
     const result = await service.getPaymentMethod(CUID, makeTenantUser());
 
-    expect(getProviderForClient).toHaveBeenCalledWith(CUID);
+    expect(getProviderForClient).toHaveBeenCalledWith(CUID, { processor: null });
     expect(result.data).toEqual({
       hasPaymentMethod: false,
       provider: 'paystack',
@@ -818,22 +815,22 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
 
   const makeRemoval = (
     profile: Record<string, unknown> | null,
-    deactivateSavedCard = jest.fn().mockResolvedValue(undefined)
+    deactivateAuthorization = jest.fn().mockResolvedValue(undefined)
   ) => {
     const profileDAO = {
       findFirst: jest.fn().mockResolvedValue(profile),
       update: jest.fn().mockResolvedValue({}),
     };
     const service = makeService({
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
-      paymentGatewayService: { deactivateSavedCard },
+      paymentProcessorDAO: { findClientProcessor: jest.fn().mockResolvedValue(PAYSTACK_PROCESSOR) },
+      paystackService: { deactivateAuthorization },
       profileDAO,
     });
-    return { service, profileDAO, deactivateSavedCard };
+    return { service, profileDAO, deactivateAuthorization };
   };
 
   it('deactivates the card at Paystack and removes it from the profile', async () => {
-    const { service, profileDAO, deactivateSavedCard } = makeRemoval(savedCardProfile());
+    const { service, profileDAO, deactivateAuthorization } = makeRemoval(savedCardProfile());
 
     await expect(service.removePaymentMethod(CUID, makeTenantUser())).resolves.toEqual({
       success: true,
@@ -844,7 +841,7 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
       { user: new Types.ObjectId(TENANT_SUB) },
       { select: '+tenantInfo.paystackCards' }
     );
-    expect(deactivateSavedCard).toHaveBeenCalledWith('AUTH_8dfhjjdt');
+    expect(deactivateAuthorization).toHaveBeenCalledWith('AUTH_8dfhjjdt');
     expect(profileDAO.update).toHaveBeenCalledWith(
       { user: new Types.ObjectId(TENANT_SUB) },
       { $unset: { 'tenantInfo.paystackCards.ACCT_landlord1': '' } }
@@ -864,12 +861,12 @@ describe('AuthService.removePaymentMethod — Paystack saved card', () => {
   });
 
   it('reports no card on file when the tenant has none saved', async () => {
-    const { service, profileDAO, deactivateSavedCard } = makeRemoval({ tenantInfo: {} });
+    const { service, profileDAO, deactivateAuthorization } = makeRemoval({ tenantInfo: {} });
 
     await expect(service.removePaymentMethod(CUID, makeTenantUser())).rejects.toThrow(
       NotFoundError
     );
-    expect(deactivateSavedCard).not.toHaveBeenCalled();
+    expect(deactivateAuthorization).not.toHaveBeenCalled();
     expect(profileDAO.update).not.toHaveBeenCalled();
   });
 });

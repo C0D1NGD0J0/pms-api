@@ -29,8 +29,10 @@ const makeCron = (processors: Record<string, any>[]) => {
     list: jest.fn().mockResolvedValue({ items: processors }),
     update: jest.fn().mockResolvedValue({}),
   } as any;
+  const paystackService = {
+    fetchSubaccount: jest.fn().mockResolvedValue({ active: true }),
+  } as any;
   const paymentGatewayService = {
-    fetchPayoutSubaccount: jest.fn().mockResolvedValue({ active: true }),
     getConnectAccount: jest.fn().mockResolvedValue({
       success: true,
       data: { charges_enabled: true, payouts_enabled: true, details_submitted: true },
@@ -43,6 +45,7 @@ const makeCron = (processors: Record<string, any>[]) => {
     maintenancePaymentService: noop,
     paymentGatewayService,
     paymentProcessorDAO,
+    paystackService,
     subscriptionPlanConfig: noop,
     emitterService: { emit: jest.fn(), on: jest.fn() } as any,
     subscriptionDAO: noop,
@@ -56,7 +59,7 @@ const makeCron = (processors: Record<string, any>[]) => {
     leaseDAO: noop,
   });
 
-  return { service, paymentProcessorDAO, paymentGatewayService };
+  return { service, paymentProcessorDAO, paymentGatewayService, paystackService };
 };
 
 const runSync = async (service: PaymentCronService) => {
@@ -79,12 +82,14 @@ describe('PaymentCronService — payout account status sync', () => {
 
   it('turns charges and payouts off when Paystack deactivates the subaccount', async () => {
     const processor = makeProcessor();
-    const { service, paymentProcessorDAO, paymentGatewayService } = makeCron([processor]);
-    paymentGatewayService.fetchPayoutSubaccount.mockResolvedValue({ active: false });
+    const { service, paymentProcessorDAO, paymentGatewayService, paystackService } = makeCron([
+      processor,
+    ]);
+    paystackService.fetchSubaccount.mockResolvedValue({ active: false });
 
     await runSync(service);
 
-    expect(paymentGatewayService.fetchPayoutSubaccount).toHaveBeenCalledWith('ACCT_landlord1');
+    expect(paystackService.fetchSubaccount).toHaveBeenCalledWith('ACCT_landlord1');
     expect(paymentGatewayService.getConnectAccount).not.toHaveBeenCalled();
     expect(paymentProcessorDAO.update).toHaveBeenCalledWith(
       { _id: processor._id },
@@ -115,8 +120,8 @@ describe('PaymentCronService — payout account status sync', () => {
   it('keeps going when one Paystack lookup fails', async () => {
     const failing = makeProcessor({ accountId: 'ACCT_broken' });
     const changed = makeProcessor({ accountId: 'ACCT_landlord2', payoutsEnabled: false });
-    const { service, paymentProcessorDAO, paymentGatewayService } = makeCron([failing, changed]);
-    paymentGatewayService.fetchPayoutSubaccount
+    const { service, paymentProcessorDAO, paystackService } = makeCron([failing, changed]);
+    paystackService.fetchSubaccount
       .mockRejectedValueOnce(new Error('Paystack down'))
       .mockResolvedValueOnce({ active: true });
 
@@ -135,11 +140,11 @@ describe('PaymentCronService — payout account status sync', () => {
       accountId: 'acct_1',
       payoutsEnabled: false,
     });
-    const { service, paymentProcessorDAO, paymentGatewayService } = makeCron([stripe]);
+    const { service, paymentProcessorDAO, paystackService } = makeCron([stripe]);
 
     await runSync(service);
 
-    expect(paymentGatewayService.fetchPayoutSubaccount).not.toHaveBeenCalled();
+    expect(paystackService.fetchSubaccount).not.toHaveBeenCalled();
     expect(paymentProcessorDAO.update).toHaveBeenCalledWith(
       { _id: stripe._id },
       { $set: expect.objectContaining({ payoutsEnabled: true }) }

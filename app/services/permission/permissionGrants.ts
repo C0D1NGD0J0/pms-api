@@ -34,3 +34,16 @@ export function resolveGrantSet(
 export function getStaffGrantSet(department?: string | null): GrantSet {
   return resolveGrantSet(permissionConfig.roles.staff, department ?? undefined);
 }
+
+const staffGrantSetByDepartment = new Map<string, GrantSet>();
+
+/** Whether staff in this department hold any read grant on the resource. */
+export function staffCanRead(resource: string, department?: string | null): boolean {
+  const key = department ?? '';
+  let grantSet = staffGrantSetByDepartment.get(key);
+  if (!grantSet) {
+    grantSet = getStaffGrantSet(department);
+    staffGrantSetByDepartment.set(key, grantSet);
+  }
+  return (grantSet[resource] ?? []).some((grant) => grant.startsWith('read:'));
+}

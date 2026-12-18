@@ -13,11 +13,12 @@ import { SubscriptionPlanConfig } from '@services/subscription';
 import { IFacilityAccount } from '@interfaces/facility.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { BadRequestError, NotFoundError } from '@shared/customErrors';
-import { FacilityService } from '@services/facility/facility.service';
 import { StripeService } from '@services/external/stripe/stripe.service';
 import { getLocalDateParts, localCalendarDay } from '@utils/timezone.utils';
+import { PaystackService } from '@services/external/paystack/paystack.service';
 import type { IPaymentProcessorDocument } from '@interfaces/paymentProcessor.interface';
 import { MaintenancePaymentService } from '@services/payments/maintenancePayment.service';
+import { LEASE_UNIT_POPULATE, FacilityService } from '@services/facility/facility.service';
 import { MaintenanceFundsAvailablePayload, EventTypes } from '@interfaces/events.interface';
 import {
   PAYSTACK_REFERENCE_PREFIX,
@@ -70,6 +71,7 @@ interface IConstructor {
   emitterService: EventEmitterService;
   // Facility wallet billing; optional so existing tests can build the service without it
   facilityService?: FacilityService;
+  paystackService: PaystackService;
   subscriptionDAO: SubscriptionDAO;
   // Kept for DI compatibility — Stripe is only reached through paymentGatewayService.
   stripeService?: StripeService;
@@ -132,6 +134,7 @@ export class PaymentCronService implements ICronProvider {
   private readonly maintenancePaymentService: MaintenancePaymentService;
   private readonly paystackPaymentService: PaystackPaymentService;
   private readonly paymentGatewayService: PaymentGatewayService;
+  private readonly paystackService: PaystackService;
   private readonly paymentProcessorDAO: PaymentProcessorDAO;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
   private readonly emitterService: EventEmitterService;
@@ -150,6 +153,7 @@ export class PaymentCronService implements ICronProvider {
     maintenancePaymentService,
     paystackPaymentService,
     paymentGatewayService,
+    paystackService,
     paymentProcessorDAO,
     subscriptionPlanConfig,
     emitterService,
@@ -170,6 +174,7 @@ export class PaymentCronService implements ICronProvider {
     this.maintenancePaymentService = maintenancePaymentService;
     this.paystackPaymentService = paystackPaymentService;
     this.paymentGatewayService = paymentGatewayService;
+    this.paystackService = paystackService;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
     this.emitterService = emitterService;
@@ -727,107 +732,71 @@ export class PaymentCronService implements ICronProvider {
    */
   private async processFacilityBilling(): Promise<void> {
     if (!this.facilityService || !this.propertyDAO) return;
+    const facilityService = this.facilityService;
+    const propertyDAO = this.propertyDAO;
 
     const today = dayjs().startOf('day');
     const availableByCuid = new Map<string, boolean>();
     const propertyCache = new Map<string, IPropertyDocument | null>();
-    const BATCH_SIZE = 500;
-    let page = 1;
-    let hasMore = true;
     let billsCreated = 0;
     let chargesCreated = 0;
 
-    while (hasMore) {
-      const { items: leases } = await this.leaseDAO.list(
-        { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
-        { limit: BATCH_SIZE, skip: (page - 1) * BATCH_SIZE }
-      );
-
-      for (const lease of leases) {
-        try {
-          if (!availableByCuid.has(lease.cuid)) {
-            availableByCuid.set(
-              lease.cuid,
-              await this.facilityService.isAvailableForClient(lease.cuid)
-            );
-          }
-          if (!availableByCuid.get(lease.cuid)) continue;
-
-          const propertyId = lease.property.id.toString();
-          if (!propertyCache.has(propertyId)) {
-            propertyCache.set(
-              propertyId,
-              await this.propertyDAO.findFirst({ _id: propertyId, cuid: lease.cuid })
-            );
-          }
-          const property = propertyCache.get(propertyId);
-          if (!property?.facility?.items?.length) continue;
-
-          const account = this.facilityService.leaseToAccount(lease);
-          const periodStart = this.facilityService.getPeriodStart(
-            account,
-            property.facility.billingFrequency,
-            today.toDate()
-          );
-          if (!periodStart || !this.isWithinLeaseTerm(lease, dayjs(periodStart))) continue;
-
-          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
-            billsCreated++;
-          }
-          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
-            account,
-            property,
-            periodStart
-          );
-        } catch (error) {
-          this.log.error({ error, leaseId: lease._id }, 'Facility billing: error processing lease');
-        }
+    /** Bills one wallet for the current period and charges its fixed items (lease or owner). */
+    const billWallet = async (account: IFacilityAccount, lease?: ILeaseDocument) => {
+      if (!availableByCuid.has(account.cuid)) {
+        availableByCuid.set(account.cuid, await facilityService.isAvailableForClient(account.cuid));
       }
+      if (!availableByCuid.get(account.cuid)) return;
 
-      hasMore = leases.length === BATCH_SIZE;
-      page++;
+      const propertyId = account.propertyId.toString();
+      if (!propertyCache.has(propertyId)) {
+        propertyCache.set(
+          propertyId,
+          await propertyDAO.findFirst({ _id: propertyId, cuid: account.cuid })
+        );
+      }
+      const property = propertyCache.get(propertyId);
+      if (!property?.facility?.items?.length) return;
+
+      const periodStart = facilityService.getPeriodStart(
+        account,
+        property.facility.billingFrequency,
+        today.toDate()
+      );
+      if (!periodStart) return;
+      if (lease && !this.isWithinLeaseTerm(lease, dayjs(periodStart))) return;
+
+      if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
+        billsCreated++;
+      }
+      chargesCreated += await facilityService.chargeFixedItemsForPeriod(
+        account,
+        property,
+        periodStart
+      );
+    };
+
+    for await (const lease of iterateInPages<ILeaseDocument>(
+      this.leaseDAO,
+      { status: LeaseStatus.ACTIVE, 'fees.facility.enabled': true, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE },
+      500
+    )) {
+      try {
+        await billWallet(facilityService.leaseToAccount(lease), lease);
+      } catch (error) {
+        this.log.error({ error, leaseId: lease._id }, 'Facility billing: error processing lease');
+      }
     }
 
     // External unit owners: same bills and charges, with no lease behind them
-    page = 1;
-    hasMore = true;
+    let page = 1;
+    let hasMore = true;
     while (hasMore) {
-      const batch = await this.facilityService.listEnrolledOwnerAccounts(page, BATCH_SIZE);
+      const batch = await facilityService.listEnrolledOwnerAccounts(page, 500);
       for (const account of batch.accounts) {
         try {
-          if (!availableByCuid.has(account.cuid)) {
-            availableByCuid.set(
-              account.cuid,
-              await this.facilityService.isAvailableForClient(account.cuid)
-            );
-          }
-          if (!availableByCuid.get(account.cuid)) continue;
-
-          const propertyId = account.propertyId.toString();
-          if (!propertyCache.has(propertyId)) {
-            propertyCache.set(
-              propertyId,
-              await this.propertyDAO.findFirst({ _id: propertyId, cuid: account.cuid })
-            );
-          }
-          const property = propertyCache.get(propertyId);
-          if (!property?.facility?.items?.length) continue;
-
-          const periodStart = this.facilityService.getPeriodStart(
-            account,
-            property.facility.billingFrequency,
-            today.toDate()
-          );
-          if (!periodStart) continue;
-
-          if (await this.createFacilityTopUpBill(account, property, periodStart, today)) {
-            billsCreated++;
-          }
-          chargesCreated += await this.facilityService.chargeFixedItemsForPeriod(
-            account,
-            property,
-            periodStart
-          );
+          await billWallet(account);
         } catch (error) {
           this.log.error(
             { error, accountId: account.accountId },
@@ -853,13 +822,9 @@ export class PaymentCronService implements ICronProvider {
       month: periodStart.getMonth() + 1,
       year: periodStart.getFullYear(),
     };
-    const billTarget = this.facilityService!.billTargetForAccount(account);
     const existing = await this.paymentDAO.findFirst({
-      cuid: account.cuid,
       // An owner's bill is matched to that owner too, so a new owner after a sale is never skipped
-      ...(billTarget.lease
-        ? { lease: billTarget.lease }
-        : { lease: null, unitId: account.unitId, tenant: account.billedUserId }),
+      ...(await this.facilityService!.billFilterFor(account)),
       paymentType: PaymentRecordType.FACILITY_TOPUP,
       'period.month': period.month,
       'period.year': period.year,
@@ -917,11 +882,6 @@ export class PaymentCronService implements ICronProvider {
   }
 
   /**
-   * Daily cron (1 AM client time): flip PENDING → OVERDUE for payments whose due date is before
-   * the client's local "today". For rent past the lease's grace period, adds the late fee.
-   * PM-recorded (manual) entries are never touched.
-   */
-  /**
    * A charge whose tenant sent proof of payment in the last 72 hours is waiting for the landlord:
    * no overdue marking, late fees or overdue notices until then. After that they resume.
    */
@@ -934,6 +894,11 @@ export class PaymentCronService implements ICronProvider {
     };
   }
 
+  /**
+   * Daily cron (1 AM client time): flip PENDING → OVERDUE for payments whose due date is before
+   * the client's local "today". For rent past the lease's grace period, adds the late fee.
+   * PM-recorded (manual) entries are never touched.
+   */
   private async markOverduePayments(timezone?: string): Promise<void> {
     try {
       const cuidFilter = await this.buildCuidFilter(timezone);
@@ -1171,7 +1136,7 @@ export class PaymentCronService implements ICronProvider {
     cache: Map<string, { accountId?: string; chargesEnabled?: boolean; provider?: string } | null>
   ): Promise<{ accountId?: string; chargesEnabled?: boolean; provider?: string } | null> {
     if (!cache.has(cuid)) {
-      const processor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const processor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       cache.set(cuid, processor ?? null);
     }
     return cache.get(cuid) ?? null;
@@ -1389,7 +1354,7 @@ export class PaymentCronService implements ICronProvider {
     };
 
     const processorCache = new Map<string, { accountId?: string } | null>();
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
 
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
@@ -1420,6 +1385,7 @@ export class PaymentCronService implements ICronProvider {
       totals.charged += result.charged;
       totals.failed += result.failed;
       totals.deferred += result.deferred;
+      totals.skipped += result.skipped;
     }
 
     this.log.info(totals, '[Cron] Auto-charge overdue maintenance payments complete');
@@ -1447,7 +1413,7 @@ export class PaymentCronService implements ICronProvider {
     };
 
     const processorCache = new Map<string, { accountId?: string } | null>();
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
 
     for await (const batch of this.iteratePaymentBatches(filter)) {
       totals.total += batch.length;
@@ -1470,6 +1436,7 @@ export class PaymentCronService implements ICronProvider {
       totals.charged += result.charged;
       totals.failed += result.failed;
       totals.deferred += result.deferred;
+      totals.skipped += result.skipped;
     }
 
     this.log.info(totals, '[Cron] Auto-charge due rent payments complete');
@@ -1501,47 +1468,49 @@ export class PaymentCronService implements ICronProvider {
     )) {
       if (!timezoneCuids || timezoneCuids.includes(processor.cuid)) cuids.push(processor.cuid);
     }
-    if (cuids.length === 0) return;
+    // One client at a time, so the lease list in each query stays the size of one portfolio
+    const totals = { charged: 0, failed: 0, deferred: 0, skipped: 0, total: 0 };
+    for (const cuid of cuids) {
+      const autoDebitLeaseIds: unknown[] = [];
+      for await (const lease of iterateInPages(
+        this.leaseDAO,
+        {
+          cuid,
+          status: LeaseStatus.ACTIVE,
+          'fees.acceptedPaymentMethod': 'auto-debit',
+          deletedAt: null,
+        },
+        { projection: '_id' },
+        1000
+      )) {
+        autoDebitLeaseIds.push(lease._id);
+      }
+      if (autoDebitLeaseIds.length === 0) continue;
 
-    const autoDebitLeaseIds: unknown[] = [];
-    for await (const lease of iterateInPages(
-      this.leaseDAO,
-      {
-        cuid: { $in: cuids },
-        status: LeaseStatus.ACTIVE,
-        'fees.acceptedPaymentMethod': 'auto-debit',
+      const filter = {
+        paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
+        status: { $in: CHARGEABLE_STATUSES },
+        isManualEntry: false,
+        cuid,
+        lease: { $in: autoDebitLeaseIds },
+        // null also matches a missing field: Paystack charges get no gateway id until paid
+        gatewayPaymentId: null,
+        gatewayChargeId: { $exists: false },
+        dueDate: { $lt: startOfLocalTomorrow },
+        'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
         deletedAt: null,
-      },
-      { projection: '_id' },
-      1000
-    )) {
-      autoDebitLeaseIds.push(lease._id);
-    }
-    if (autoDebitLeaseIds.length === 0) return;
+      };
 
-    const filter = {
-      paymentType: { $in: INVOICED_AUTO_CHARGE_TYPES },
-      status: { $in: CHARGEABLE_STATUSES },
-      isManualEntry: false,
-      cuid: { $in: cuids },
-      lease: { $in: autoDebitLeaseIds },
-      // null also matches a missing field: Paystack charges get no gateway id until paid
-      gatewayPaymentId: null,
-      gatewayChargeId: { $exists: false },
-      dueDate: { $lt: startOfLocalTomorrow },
-      'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
-      deletedAt: null,
-    };
-
-    const totals = { charged: 0, failed: 0, deferred: 0, total: 0 };
-    for await (const batch of this.iteratePaymentBatches(filter)) {
-      totals.total += batch.length;
-      const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
-        this.chargePaystackCard(payment)
-      );
-      totals.charged += result.charged;
-      totals.failed += result.failed;
-      totals.deferred += result.deferred;
+      for await (const batch of this.iteratePaymentBatches(filter)) {
+        totals.total += batch.length;
+        const result = await this.processAutoChargePayments(batch, 'rent', (payment) =>
+          this.chargePaystackCard(payment)
+        );
+        totals.charged += result.charged;
+        totals.failed += result.failed;
+        totals.deferred += result.deferred;
+        totals.skipped += result.skipped;
+      }
     }
 
     this.log.info(totals, '[Cron] Auto-charge due Paystack card payments complete');
@@ -1671,10 +1640,12 @@ export class PaymentCronService implements ICronProvider {
     payments: IPaymentDocument[],
     context: string,
     chargePayment: (payment: IPaymentDocument) => Promise<AutoChargeOutcome>
-  ): Promise<{ charged: number; failed: number; deferred: number }> {
+  ): Promise<{ charged: number; failed: number; deferred: number; skipped: number }> {
     let charged = 0;
     let failed = 0;
     let deferred = 0;
+    // Not attempted (e.g. no saved card yet) — neither a charge nor a failure
+    let skipped = 0;
     const onlinePaymentsEnabled = new Map<string, boolean>();
 
     for (const payment of payments) {
@@ -1705,14 +1676,14 @@ export class PaymentCronService implements ICronProvider {
         const outcome = await chargePayment(current);
         if (outcome === 'charged') charged++;
         else if (outcome === 'deferred') deferred++;
-        else failed++;
+        else skipped++;
       } catch (err: any) {
         await this.recordAutoChargeFailure(payment, err, context);
         failed++;
       }
     }
 
-    return { charged, failed, deferred };
+    return { charged, failed, deferred, skipped };
   }
 
   private async recordAutoChargeFailure(
@@ -1820,7 +1791,7 @@ export class PaymentCronService implements ICronProvider {
       throw new Error(`Tenant profile not found for userId ${tenantUserId}`);
     }
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
       throw new Error('Payment account not configured or not ready for charges');
     }
@@ -2390,7 +2361,7 @@ export class PaymentCronService implements ICronProvider {
    * `active` flag drives both charges and payouts, as it does when the account is first saved.
    */
   private async syncPaystackSubaccountStatus(proc: IPaymentProcessorDocument): Promise<void> {
-    const subaccount = await this.paymentGatewayService.fetchPayoutSubaccount(proc.accountId);
+    const subaccount = await this.paystackService.fetchSubaccount(proc.accountId);
     const isActive = subaccount.active !== false;
     if (proc.chargesEnabled === isActive && proc.payoutsEnabled === isActive) return;
 

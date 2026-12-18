@@ -31,6 +31,7 @@ const makeMocks = () => {
     paystackPaymentService: {} as any,
     maintenancePaymentService: noop,
     paymentGatewayService: noop,
+    paystackService: {} as any,
     paymentProcessorDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
     subscriptionPlanConfig: noop,
     emitterService: { emit: jest.fn(), on: jest.fn() } as any,

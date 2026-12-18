@@ -142,22 +142,6 @@ export class ClientDAO extends BaseDAO<IClientDocument> implements IClientDAO {
     }
   }
 
-  async updateSubscription(
-    clientId: string,
-    subscriptionId: string | null
-  ): Promise<IClientDocument | null> {
-    try {
-      const update = subscriptionId
-        ? { $set: { subscription: new Types.ObjectId(subscriptionId) } }
-        : { $set: { subscription: null } };
-
-      return await this.updateById(clientId, update);
-    } catch (error) {
-      this.logger.error(error);
-      throw this.throwErrorHandler(error);
-    }
-  }
-
   async doesClientExist(cuid: string): Promise<boolean> {
     try {
       const count = await this.countDocuments({ cuid });

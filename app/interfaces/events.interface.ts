@@ -339,6 +339,20 @@ export interface PaymentRequestCreatedPayload {
   cuid: string;
 }
 
+export interface PaymentSucceededPayload {
+  // Set when the emitter already added a facility top-up to its wallet
+  walletCredited?: boolean;
+  paymentType?: string;
+  receiptUrl?: string;
+  currency?: string;
+  invoiceId: string;
+  tenantId?: string;
+  pytuid: string;
+  amount: number;
+  cuid: string;
+  paidAt: Date;
+}
+
 export interface PadPreDebitNotificationPayload {
   mandateReference?: string;
   accountLast4?: string;
@@ -537,18 +551,6 @@ export interface LeaseRenewalRequestedPayload {
   leaseId: string;
   luid: string;
   cuid: string;
-}
-
-export interface PaymentSucceededPayload {
-  paymentType?: string;
-  receiptUrl?: string;
-  currency?: string;
-  invoiceId: string;
-  tenantId?: string;
-  pytuid: string;
-  amount: number;
-  cuid: string;
-  paidAt: Date;
 }
 
 export interface MaintenanceRequestCompletedPayload {

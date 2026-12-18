@@ -585,7 +585,7 @@ export class PaymentWebhookService {
 
     const [tenantProfile, processor] = await Promise.all([
       this.profileDAO.findFirst({ _id: new Types.ObjectId(payment.tenant?.toString()) }),
-      this.paymentProcessorDAO.findFirst({ cuid }),
+      this.paymentProcessorDAO.findClientProcessor(cuid),
     ]);
 
     if (!tenantProfile || !processor?.accountId) {
@@ -1187,20 +1187,12 @@ export class PaymentWebhookService {
     if (paymentMethodId) {
       try {
         // Vendor payout accounts carry the client's cuid too; the card belongs to the client's
-        const processor = await this.paymentProcessorDAO.findFirst({
-          cuid: payment.cuid,
-          ownerType: 'client',
-          deletedAt: null,
-        });
+        const processor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
         if (processor?.accountId) {
-          // MongoDB cannot $set nested paths through a null parent (tenantInfo starts as null)
-          await this.profileDAO.update(
-            { _id: payment.tenant, tenantInfo: null },
-            { $set: { tenantInfo: {} } }
-          );
-          await this.profileDAO.update(
+          await this.profileDAO.setTenantInfoPath(
             { _id: payment.tenant },
-            { $set: { [`tenantInfo.cardPaymentMethods.${processor.accountId}`]: paymentMethodId } }
+            `cardPaymentMethods.${processor.accountId}`,
+            paymentMethodId
           );
           this.log.info(
             { pytuid, paymentMethodId },
@@ -1505,7 +1497,7 @@ export class PaymentWebhookService {
       return { success: true, data: undefined, message: `Dispute already ${resolution}` };
     }
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid: payment.cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(payment.cuid);
     if (!paymentProcessor?.accountId) {
       this.log.warn('Payment processor not found for resolved dispute', {
         cuid: payment.cuid,
@@ -1997,7 +1989,7 @@ export class PaymentWebhookService {
   }): Promise<void> {
     const { tenantId, cuid, customerId, paymentMethodId, mandateId, sourceId, sourceType } = input;
 
-    const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+    const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
     const pmAccountId = paymentProcessor?.accountId;
     if (!pmAccountId) {
       this.log.warn(

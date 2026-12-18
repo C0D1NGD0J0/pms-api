@@ -63,8 +63,11 @@ const makeService = () => {
     paystackPaymentService: {} as any,
     maintenancePaymentService: noop,
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: {} as any,
     paymentProcessorDAO: {
-      findFirst: jest.fn().mockResolvedValue({ accountId: ACCOUNT_ID, chargesEnabled: true }),
+      findClientProcessor: jest
+        .fn()
+        .mockResolvedValue({ accountId: ACCOUNT_ID, chargesEnabled: true }),
     } as any,
     subscriptionPlanConfig: noop,
     emitterService: emitterService as any,

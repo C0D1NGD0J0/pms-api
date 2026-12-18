@@ -39,7 +39,9 @@ const makeService = (payments: ReturnType<typeof makePayment>[] = []) => {
     updateById: jest.fn().mockResolvedValue({}),
   };
   const paymentProcessorDAO = {
-    findFirst: jest.fn().mockResolvedValue({ accountId: 'ACCT_landlord1', provider: 'paystack' }),
+    findClientProcessor: jest
+      .fn()
+      .mockResolvedValue({ accountId: 'ACCT_landlord1', provider: 'paystack' }),
     list: jest.fn().mockResolvedValue({
       items: [{ cuid: NG_CUID }, { cuid: OTHER_TZ_CUID }],
     }),
@@ -59,6 +61,7 @@ const makeService = (payments: ReturnType<typeof makePayment>[] = []) => {
     paystackPaymentService: paystackPaymentService as any,
     maintenancePaymentService: {} as any,
     paymentGatewayService: paymentGatewayService as any,
+    paystackService: {} as any,
     paymentProcessorDAO: paymentProcessorDAO as any,
     subscriptionPlanConfig: {} as any,
     emitterService: emitterService as any,
@@ -103,14 +106,14 @@ describe('PaymentCronService — automatic Paystack card charges', () => {
 
     await service.autoChargeDueRentPayments('Africa/Lagos');
 
-    // Only this timezone's client, and only its auto-debit leases
+    // Only this timezone's client (one client per query), and only its auto-debit leases
     expect(leaseDAO.list.mock.calls[0][0]).toMatchObject({
-      cuid: { $in: [NG_CUID] },
+      cuid: NG_CUID,
       'fees.acceptedPaymentMethod': 'auto-debit',
     });
     const query = paystackPaymentQuery(paymentDAO);
     expect(query).toMatchObject({
-      cuid: { $in: [NG_CUID] },
+      cuid: NG_CUID,
       lease: { $in: [AUTO_DEBIT_LEASE_ID] },
       gatewayPaymentId: null,
       isManualEntry: false,

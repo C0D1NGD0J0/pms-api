@@ -13,6 +13,7 @@ const makeService = (provider: IPaymentGatewayProvider) => {
   const profileDAO = {
     findFirst: jest.fn().mockResolvedValue({ tenantInfo: null }),
     update: jest.fn().mockResolvedValue({}),
+    setTenantInfoPath: jest.fn().mockResolvedValue({}),
   };
   const service = new InvitationService({
     queueFactory: { getQueue: jest.fn().mockReturnValue({}) },

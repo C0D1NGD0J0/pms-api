@@ -17,6 +17,7 @@ import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { EventTypes } from '@interfaces/events.interface';
 import { LEASING_CHECK_SELECT } from '@utils/propertyLeasing';
+import { isPaystackReference } from '@utils/paystackReference';
 import { ROLE_GROUPS, IUserRole } from '@shared/constants/roles.constants';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
@@ -27,11 +28,8 @@ import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financi
 import { getUidsByUserId, getUserIdsByUid } from '@services/property/propertyHelpers';
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
 import { PaymentRecordStatus, PaymentRecordType } from '@interfaces/payments.interface';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { MediaUploadService, UserService, SMSService, S3Service } from '@services/index';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   EventEmitterService,
   NotificationService,
@@ -125,6 +123,7 @@ import {
   buildManualSignatures,
   constructActivityFeed,
   filterDocumentsByRole,
+  switchesToAnnualRent,
   resolveLeaseCurrency,
   handleActiveUpdate,
   buildLeaseTimeline,
@@ -949,12 +948,15 @@ export class LeaseService {
       if (cleanUpdateData.fees) {
         cleanUpdateData.fees = MoneyUtils.parseMoneyInput(cleanUpdateData.fees);
         applyRentFrequencyRules(cleanUpdateData.fees!, { fees: lease.fees, status: lease.status });
-        // The lease keeps its property's address, so no property lookup is needed
-        assertAnnualRentAvailable(
-          (cleanUpdateData.fees as Partial<ILeaseFees>).paymentFrequency,
-          await getLeaseMarketAddress(this.propertyDAO, lease),
-          lease.fees?.paymentFrequency
-        );
+        const requestedFrequency = (cleanUpdateData.fees as Partial<ILeaseFees>).paymentFrequency;
+        // The property's address is looked up only when the rent is moving to yearly
+        if (switchesToAnnualRent(requestedFrequency, lease.fees?.paymentFrequency)) {
+          assertAnnualRentAvailable(
+            requestedFrequency,
+            await getLeaseMarketAddress(this.propertyDAO, lease),
+            lease.fees?.paymentFrequency
+          );
+        }
       }
       // Only when the edit touches the term, so older yearly leases stay editable otherwise
       if (cleanUpdateData.fees || cleanUpdateData.type || cleanUpdateData.duration) {
@@ -1573,10 +1575,7 @@ export class LeaseService {
       }
 
       // Unpaid Paystack charges have nothing to void at the provider
-      if (
-        charge.gatewayPaymentId &&
-        !charge.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX)
-      ) {
+      if (charge.gatewayPaymentId && !isPaystackReference(charge.gatewayPaymentId)) {
         const voidResult = this.paymentGatewayService
           ? await this.paymentGatewayService.cancelCharge(
               IPaymentGatewayProvider.STRIPE,
@@ -3228,64 +3227,41 @@ export class LeaseService {
     const noticePeriod = lease.renewalOptions?.noticePeriodDays || 30;
     const noticeDeadline = dayjs(lease.duration.endDate).subtract(noticePeriod, 'days').toDate();
     const responseDeadline = dayjs().add(14, 'days').toDate();
-    let propertyManager: IUserBasicInfo | null = null;
-
-    const propertyForCountry = await this.propertyDAO.findFirst(
+    const property = await this.propertyDAO.findFirst(
       { _id: new Types.ObjectId(lease.property.id) },
-      { projection: 'address.country' }
+      { projection: 'address.country managedBy' }
     );
-    const isUSProperty = this.isUSProperty(propertyForCountry?.address?.country);
+    const isUSProperty = this.isUSProperty(property?.address?.country);
 
-    if (lease.property.id && !lease.property.unitId) {
-      const property = await this.propertyDAO.findFirst({
-        _id: new Types.ObjectId(lease.property.id),
+    // The lease keeps only the unit's id; its number and manager come from the unit
+    const unit = lease.property.unitId
+      ? await this.propertyUnitDAO.findFirst(
+          { _id: new Types.ObjectId(lease.property.unitId) },
+          { select: 'unitNumber managedBy' }
+        )
+      : null;
+
+    if (lease.property.unitId ? !unit : !property) {
+      this.log.warn('Property not found when building email data', {
+        propertyId: lease.property.unitId ?? lease.property.id,
       });
-
-      if (!property) {
-        this.log.warn('Property not found when building email data', {
-          propertyId: lease.property.id,
-        });
-        return {
-          message: 'Unable to build email data: Property not found',
-          success: false,
-          data: null,
-        };
-      }
-
-      if (property && property.managedBy) {
-        propertyManager = await this.profileDAO.getUserBasicInfo(
-          property.managedBy.toString(),
-          lease.cuid
-        );
-      }
+      return {
+        message: `Unable to build email data: ${lease.property.unitId ? 'Property Unit' : 'Property'} not found`,
+        success: false,
+        data: null,
+      };
     }
 
-    if (lease.property.unitId && !propertyManager) {
-      const pUnit = await this.propertyUnitDAO.findFirst({
-        _id: new Types.ObjectId(lease.property.unitId),
-      });
-
-      if (!pUnit) {
-        this.log.warn('Property not found when building email data', {
-          propertyId: lease.property.unitId,
-        });
-        return {
-          message: 'Unable to build email data: Property Unit not found',
-          success: false,
-          data: null,
-        };
-      }
-      propertyManager = await this.profileDAO.getUserBasicInfo(
-        pUnit.managedBy.toString(),
-        lease.cuid
-      );
-    }
+    const managerId = unit ? unit.managedBy : property?.managedBy;
+    const propertyManager: IUserBasicInfo | null = managerId
+      ? await this.profileDAO.getUserBasicInfo(managerId.toString(), lease.cuid)
+      : null;
 
     return {
       tenantName: lease.tenantInfo?.fullname || 'Tenant',
       propertyAddress: lease.property.address,
       leaseNumber: lease.leaseNumber,
-      unitNumber: lease.property.unitNumber || '',
+      unitNumber: unit?.unitNumber || '',
       endDate: lease.duration.endDate,
       daysRemaining,
       isUSProperty,

@@ -20,23 +20,63 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     this.logger = createLogger('SubscriptionDAO');
   }
 
+  // Which subscription a cuid's client record points at (a linked account's shared one), or
+  // null when it points at none, so only the account's own subscription can match. Linking
+  // rarely changes, so it's remembered briefly instead of looked up on every miss.
+  private readonly subscriptionLinks = new Map<
+    string,
+    { subscriptionId: Types.ObjectId | null; expiresAt: number }
+  >();
+  private static readonly LINK_TTL_MS = 60_000;
+
   /**
    * A linked account (an owner's second account, in the other market) has no subscription of its
    * own: its client record points at the first account's subscription, and both share that plan
-   * and its limits. Turns a filter by account (cuid or client id) into one for the shared
-   * subscription, or null when the account isn't linked. Only called after a lookup by account
-   * matched nothing, so accounts with their own subscription never pay for it.
+   * and its limits. Runs `run` against the account's subscription: its own, or the shared one.
+   * `run` returns null when nothing matched. An account with its own subscription pays one query;
+   * a linked one, once its link is known, also one.
    */
-  private async sharedSubscriptionFilter(
-    filter: Record<string, any>
-  ): Promise<Record<string, any> | null> {
-    const { cuid, client, ...rest } = filter ?? {};
+  private async onAccountSubscription<T>(
+    filter: Record<string, any>,
+    run: (target: Record<string, any>) => Promise<T | null>
+  ): Promise<T | null> {
+    const cuid = typeof filter?.cuid === 'string' ? filter.cuid : undefined;
+    const known = cuid ? this.subscriptionLinks.get(cuid) : undefined;
+    if (known && known.expiresAt > Date.now()) {
+      // Linking only ever creates a new account, so "has its own" can't go stale
+      if (!known.subscriptionId) return run(filter);
+      const shared = await run(this.toSharedFilter(filter, known.subscriptionId));
+      if (shared) return shared;
+      // The shared subscription may have been replaced: forget it and resolve again below
+      this.subscriptionLinks.delete(cuid!);
+    }
+
+    const own = await run(filter);
+    if (own) return own;
+    const subscriptionId = await this.linkedSubscriptionId(filter);
+    return subscriptionId ? run(this.toSharedFilter(filter, subscriptionId)) : null;
+  }
+
+  /** The subscription the account's client record points at, by cuid or client id. */
+  private async linkedSubscriptionId(filter: Record<string, any>): Promise<Types.ObjectId | null> {
+    const { cuid, client } = filter ?? {};
     if (typeof cuid !== 'string' && !client) return null;
     const account = await Client.findOne(typeof cuid === 'string' ? { cuid } : { _id: client }, {
       subscription: 1,
     }).lean();
-    if (!account?.subscription) return null;
-    return { ...rest, _id: account.subscription };
+    const subscriptionId = (account?.subscription as Types.ObjectId | undefined) ?? null;
+    if (typeof cuid === 'string') {
+      this.subscriptionLinks.set(cuid, {
+        subscriptionId,
+        expiresAt: Date.now() + SubscriptionDAO.LINK_TTL_MS,
+      });
+    }
+    return subscriptionId;
+  }
+
+  private toSharedFilter(filter: Record<string, any>, subscriptionId: Types.ObjectId) {
+    const { cuid: _cuid, client: _client, ...rest } = filter ?? {};
+    return { ...rest, _id: subscriptionId };
   }
 
   async findFirst(
@@ -45,10 +85,9 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     select?: Record<string, number>,
     session?: ClientSession
   ): Promise<ISubscriptionDocument | null> {
-    const own = await super.findFirst(filter, opts, select, session);
-    if (own) return own;
-    const shared = await this.sharedSubscriptionFilter(filter);
-    return shared ? super.findFirst(shared as any, opts, select, session) : null;
+    return this.onAccountSubscription(filter as Record<string, any>, (target) =>
+      super.findFirst(target as any, opts, select, session)
+    );
   }
 
   async update(
@@ -57,10 +96,9 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     opts?: Record<string, any>,
     session?: ClientSession
   ): Promise<ISubscriptionDocument | null> {
-    const own = await super.update(filter, updateOperation, opts, session);
-    if (own) return own;
-    const shared = await this.sharedSubscriptionFilter(filter);
-    return shared ? super.update(shared as any, updateOperation, opts, session) : null;
+    return this.onAccountSubscription(filter as Record<string, any>, (target) =>
+      super.update(target as any, updateOperation, opts, session)
+    );
   }
 
   /**
@@ -76,14 +114,13 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
       | 'manualRecords.countThisPeriod',
     amount = 1
   ): Promise<{ matched: boolean; modified: boolean }> {
-    let result = await Subscription.updateOne({ cuid }, { $inc: { [field]: amount } });
-    if (!result.matchedCount) {
-      const shared = await this.sharedSubscriptionFilter({ cuid });
-      if (shared) result = await Subscription.updateOne(shared, { $inc: { [field]: amount } });
-    }
+    const result = await this.onAccountSubscription({ cuid }, async (target) => {
+      const updated = await Subscription.updateOne(target, { $inc: { [field]: amount } });
+      return updated.matchedCount ? updated : null;
+    });
     return {
-      matched: result.matchedCount > 0,
-      modified: result.modifiedCount > 0,
+      matched: (result?.matchedCount ?? 0) > 0,
+      modified: (result?.modifiedCount ?? 0) > 0,
     };
   }
 
@@ -102,19 +139,13 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     limit: number
   ): Promise<ISubscriptionDocument | null> {
     const underLimitFilter = isUnlimited(limit) ? {} : { [field]: { $lt: limit } };
-    const own = await Subscription.findOneAndUpdate(
-      { cuid, ...underLimitFilter },
-      { $inc: { [field]: 1 } },
-      { returnDocument: 'after' }
-    ).exec();
-    if (own) return own;
-    const shared = await this.sharedSubscriptionFilter({ cuid });
-    if (!shared) return null;
-    return Subscription.findOneAndUpdate(
-      { ...shared, ...underLimitFilter },
-      { $inc: { [field]: 1 } },
-      { returnDocument: 'after' }
-    ).exec();
+    return this.onAccountSubscription({ cuid, ...underLimitFilter }, (target) =>
+      Subscription.findOneAndUpdate(
+        target,
+        { $inc: { [field]: 1 } },
+        { returnDocument: 'after' }
+      ).exec()
+    );
   }
 
   /**
@@ -123,20 +154,11 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
    * Used for SMS threshold notifications (notifiedAt80, notifiedAt100).
    */
   async setFlagIfFalse(cuid: string, field: string, value: unknown = true): Promise<boolean> {
-    let result = await Subscription.updateOne(
-      { cuid, [field]: false },
-      { $set: { [field]: value } }
-    );
-    if (!result.matchedCount) {
-      const shared = await this.sharedSubscriptionFilter({ cuid });
-      if (shared) {
-        result = await Subscription.updateOne(
-          { ...shared, [field]: false },
-          { $set: { [field]: value } }
-        );
-      }
-    }
-    return result.modifiedCount > 0;
+    const result = await this.onAccountSubscription({ cuid, [field]: false }, async (target) => {
+      const updated = await Subscription.updateOne(target, { $set: { [field]: value } });
+      return updated.matchedCount ? updated : null;
+    });
+    return (result?.modifiedCount ?? 0) > 0;
   }
 
   /**
@@ -147,12 +169,11 @@ export class SubscriptionDAO extends BaseDAO<ISubscriptionDocument> implements I
     filter: Record<string, unknown>,
     setFields: Record<string, unknown>
   ): Promise<number> {
-    let result = await Subscription.updateOne(filter, { $set: setFields });
-    if (!result.matchedCount) {
-      const shared = await this.sharedSubscriptionFilter(filter);
-      if (shared) result = await Subscription.updateOne(shared, { $set: setFields });
-    }
-    return result.modifiedCount;
+    const result = await this.onAccountSubscription(filter, async (target) => {
+      const updated = await Subscription.updateOne(target, { $set: setFields });
+      return updated.matchedCount ? updated : null;
+    });
+    return result?.modifiedCount ?? 0;
   }
 
   /**

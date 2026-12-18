@@ -70,7 +70,9 @@ describe('PaymentService.refundPayment — cumulative, atomic refunds (integrati
     paymentService = new PaymentService({
       paymentDAO: new PaymentDAO({ paymentModel: Payment }),
       profileDAO: new ProfileDAO({ profileModel: Profile }),
-      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue({ accountId: 'acct_1' }) },
+      paymentProcessorDAO: {
+        findClientProcessor: jest.fn().mockResolvedValue({ accountId: 'acct_1' }),
+      },
       paymentGatewayService: mockGateway,
       emitterService: mockEmitter,
       invoiceDAO: {},

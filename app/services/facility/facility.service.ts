@@ -21,19 +21,15 @@ import { FacilityLedgerDAO } from '@dao/facilityLedgerDAO';
 import { EventEmitterService } from '@services/eventEmitter';
 import { generateShortUID, createLogger } from '@utils/index';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { getUserContact } from '@services/profile/profileHelpers';
+import { staffCanRead } from '@services/permission/permissionGrants';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
-import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { IPropertyUnitDocument } from '@interfaces/propertyUnit.interface';
 import { MeterReadingAIService } from '@services/ai/meterReadingAI.service';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { NotificationService } from '@services/notification/notification.service';
+import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
-import {
-  InternalServerError,
-  BadRequestError,
-  ForbiddenError,
-  NotFoundError,
-} from '@shared/customErrors';
 import {
   IPropertyFacilitySettings,
   FacilityBillingFrequency,
@@ -109,8 +105,7 @@ export interface IRequestingUser {
 }
 
 interface IConstructor {
-  // AI meter photo reading and signed photo links; optional for tests
-  meterReadingAIService?: MeterReadingAIService;
+  meterReadingAIService: MeterReadingAIService;
   notificationService: NotificationService;
   featureFlagService: FeatureFlagService;
   facilityLedgerDAO: FacilityLedgerDAO;
@@ -118,19 +113,15 @@ interface IConstructor {
   subscriptionDAO: SubscriptionDAO;
   propertyUnitDAO: PropertyUnitDAO;
   propertyDAO: PropertyDAO;
-  // Checks a linked expense belongs to the same client/property; optional for unit tests
-  expenseDAO?: ExpenseDAO;
+  expenseDAO: ExpenseDAO;
   profileDAO: ProfileDAO;
   paymentDAO: PaymentDAO;
   sseService: SSEService;
-  s3Service?: S3Service;
-  // Reads the PM's facility on/off setting; optional for tests (missing = on)
-  clientDAO?: ClientDAO;
-  // Refreshes cached sessions after the PM switches the facility wallet on/off; optional for tests
-  authCache?: AuthCache;
+  s3Service: S3Service;
+  clientDAO: ClientDAO;
+  authCache: AuthCache;
   leaseDAO: LeaseDAO;
-  // Resolves staff roles so alerts only reach people who can open the wallet; optional for tests
-  userDAO?: UserDAO;
+  userDAO: UserDAO;
 }
 
 // Settling the wallet only makes sense once the tenant has moved out
@@ -142,6 +133,9 @@ const MOVED_OUT_STATUSES: LeaseStatus[] = [
 
 // Days between the move-out bill and the automatic charge — the tenant's chance to pay first
 const FINAL_BILL_NOTICE_DAYS = 5;
+
+// Leases keep only the unit's id; its number comes from the unit (shown on every wallet row)
+export const LEASE_UNIT_POPULATE = { path: 'propertyUnitInfo', select: 'unitNumber' };
 
 const PERIOD_MONTHS: Record<FacilityBillingFrequency, number> = {
   [FacilityBillingFrequency.QUARTERLY]: 3,
@@ -166,12 +160,12 @@ export class FacilityService {
   private readonly facilityLedgerDAO: FacilityLedgerDAO;
   private readonly featureFlagService: FeatureFlagService;
   private readonly notificationService: NotificationService;
-  private readonly expenseDAO?: ExpenseDAO;
-  private readonly userDAO?: UserDAO;
-  private readonly clientDAO?: ClientDAO;
-  private readonly authCache?: AuthCache;
-  private readonly meterReadingAIService?: MeterReadingAIService;
-  private readonly s3Service?: S3Service;
+  private readonly expenseDAO: ExpenseDAO;
+  private readonly userDAO: UserDAO;
+  private readonly clientDAO: ClientDAO;
+  private readonly authCache: AuthCache;
+  private readonly meterReadingAIService: MeterReadingAIService;
+  private readonly s3Service: S3Service;
 
   constructor({
     meterReadingAIService,
@@ -236,7 +230,6 @@ export class FacilityService {
   }
 
   private async isSwitchedOnByClient(cuid: string): Promise<boolean> {
-    if (!this.clientDAO) return true;
     const client = await this.clientDAO.getClientByCuid(cuid);
     return client?.settings?.facilityWallet?.enabled ?? true;
   }
@@ -259,10 +252,6 @@ export class FacilityService {
       }
     }
 
-    // Optional only so unit tests can leave it out; a missing DAO is a wiring bug, not a missing client
-    if (!this.clientDAO) {
-      throw new InternalServerError({ message: 'FacilityService: clientDAO is not registered' });
-    }
     const updated = await this.clientDAO.update(
       { cuid },
       { $set: { 'settings.facilityWallet.enabled': enabled } }
@@ -278,16 +267,14 @@ export class FacilityService {
   /** Menus are built from the cached current user, so everyone in the client gets a fresh one. */
   private async refreshClientSessions(cuid: string): Promise<void> {
     try {
-      if (this.userDAO && this.authCache) {
-        const { items: users } = await this.userDAO.getUsersByClientId(
-          cuid,
-          {},
-          { limit: 5000, projection: { _id: 1 } }
-        );
-        await Promise.allSettled(
-          users.map((user) => this.authCache!.invalidateCurrentUser(user._id.toString(), cuid))
-        );
-      }
+      const { items: users } = await this.userDAO.getUsersByClientId(
+        cuid,
+        {},
+        { limit: 5000, projection: { _id: 1 } }
+      );
+      await Promise.allSettled(
+        users.map((user) => this.authCache.invalidateCurrentUser(user._id.toString(), cuid))
+      );
       await this.sseService.broadcastToClient(
         cuid,
         { resource: 'clientSettings', action: 'facility-wallet-updated' },
@@ -305,12 +292,6 @@ export class FacilityService {
     }
   }
 
-  private async assertAvailable(cuid: string): Promise<void> {
-    if (!(await this.isAvailableForClient(cuid))) {
-      throw new ForbiddenError({ message: t('facility.errors.notAvailable') });
-    }
-  }
-
   // ── Property settings ─────────────────────────────────────────────────────
 
   /**
@@ -324,7 +305,6 @@ export class FacilityService {
       items: (Omit<IFacilityItem, 'key'> & { key?: string })[];
     } & Omit<IPropertyFacilitySettings, 'items'>
   ): Promise<IPropertyFacilitySettings> {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
 
     // A key may only point at an item this property already has, and only once — otherwise
@@ -372,7 +352,7 @@ export class FacilityService {
 
   private onPaymentSucceeded = async (payload: PaymentSucceededPayload): Promise<void> => {
     // Every PAYMENT_SUCCEEDED emitter sets paymentType, so other payments never cost a lookup
-    if (payload.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    if (payload.paymentType !== PaymentRecordType.FACILITY_TOPUP || payload.walletCredited) return;
     try {
       const payment = await this.paymentDAO.findFirst({
         pytuid: payload.pytuid,
@@ -425,7 +405,10 @@ export class FacilityService {
    */
   private async getAccountForPayment(payment: IPaymentDocument): Promise<IFacilityAccount | null> {
     if (payment.lease) {
-      const lease = await this.leaseDAO.findFirst({ _id: payment.lease, cuid: payment.cuid });
+      const lease = await this.leaseDAO.findFirst(
+        { _id: payment.lease, cuid: payment.cuid },
+        { populate: LEASE_UNIT_POPULATE }
+      );
       return lease ? this.leaseToAccount(lease) : null;
     }
     if (!payment.unitId) return null;
@@ -456,11 +439,12 @@ export class FacilityService {
     property: IPropertyDocument,
     periodStart: Date
   ): Promise<number> {
-    const billedProfileId = await this.getProfileIdForUser(account.billedUserId);
     const fixedItems = this.getEffectiveItems(property, account).filter(
       (item) => item.kind === FacilityItemKind.FIXED && item.amountInCents > 0
     );
     if (fixedItems.length === 0) return 0;
+
+    const billedProfileId = await this.getProfileIdForUser(account.billedUserId);
 
     const previousBalance = await this.facilityLedgerDAO.getBalance(
       account.cuid,
@@ -512,7 +496,12 @@ export class FacilityService {
     userId: string
   ): Promise<{ batchId: string; count: number }> {
     const batch = await this.buildChargeBatch(cuid, pid, input, userId, batchId);
-    const existing = await this.getChargeBatchOrThrow(cuid, batch.property, batchId, userId);
+    const { items: existing } = await this.getChargeBatchOrThrow(
+      cuid,
+      batch.property,
+      batchId,
+      userId
+    );
     if (existing.some((entry) => entry.meterReading?.currentReading !== undefined)) {
       // Meter rounds are corrected by entering new readings, not by editing amounts
       throw new BadRequestError({ message: t('facility.errors.batchNotFound') });
@@ -528,14 +517,16 @@ export class FacilityService {
     batchId: string,
     userId: string
   ): Promise<void> {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
-    const items = await this.getChargeBatchOrThrow(cuid, property, batchId, userId);
+    const { accounts } = await this.getChargeBatchOrThrow(cuid, property, batchId, userId);
 
     await this.facilityLedgerDAO.softDeleteBatch(cuid, property._id.toString(), batchId);
 
-    for (const account of await this.getAccountsForEntries(cuid, items)) {
-      await this.publishWalletChange(account, property);
+    const viewers = await this.staffWhoCanViewWallet(cuid, property.assignedStaff ?? []).catch(
+      () => []
+    );
+    for (const account of accounts) {
+      await this.publishWalletChange(account, property, viewers);
     }
   }
 
@@ -546,7 +537,6 @@ export class FacilityService {
     userId: string,
     batchId: string
   ) {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const item = this.getItemOrThrow(property, input.itemKey);
     if (input.charges.length === 0) {
@@ -564,12 +554,13 @@ export class FacilityService {
     // Staff can't charge (or waive) their own wallet
     accounts.forEach((account) => preventTenantConflict(userId, account.billedUserId));
 
+    const profileIds = await this.getProfileIdsForAccounts(accounts);
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const charge of input.charges) {
       const account = accounts.find((a) => a.accountId === charge.accountId)!;
       entries.push({
         ...this.entryBase(account),
-        tenant: await this.getProfileIdForUser(account.billedUserId),
+        tenant: profileIds.get(account.billedUserId.toString()),
         type: FacilityEntryType.CHARGE,
         category: item.category,
         itemKey: item.key,
@@ -599,9 +590,7 @@ export class FacilityService {
 
     await this.facilityLedgerDAO.insertEntriesOnce(batch.entries);
 
-    for (const account of batch.accounts) {
-      await this.afterDebit(account, batch.property, previousBalances.get(account.accountId) ?? 0);
-    }
+    await this.afterDebitBatch(batch.accounts, batch.property, previousBalances);
 
     return { batchId: batch.batchId, count: batch.entries.length };
   }
@@ -621,10 +610,9 @@ export class FacilityService {
       throw new NotFoundError({ message: t('facility.errors.batchNotFound') });
     }
 
-    for (const account of await this.getAccountsForEntries(cuid, items)) {
-      preventTenantConflict(userId, account.billedUserId);
-    }
-    return items;
+    const accounts = await this.getAccountsForEntries(cuid, items);
+    accounts.forEach((account) => preventTenantConflict(userId, account.billedUserId));
+    return { items, accounts };
   }
 
   /** The linked expense, which must be a live expense recorded for this property. */
@@ -632,8 +620,7 @@ export class FacilityService {
     cuid: string,
     property: IPropertyDocument,
     expuid: string
-  ): Promise<{ _id: Types.ObjectId } | null> {
-    if (!this.expenseDAO) return null;
+  ): Promise<{ _id: Types.ObjectId }> {
     const expense = await this.expenseDAO.findFirst({
       expuid,
       cuid,
@@ -660,7 +647,6 @@ export class FacilityService {
     photo: { key: string; url?: string } | null,
     userId: string
   ): Promise<IMeterScanResult> {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const item = this.getItemOrThrow(property, input.itemKey);
     if (item.kind !== FacilityItemKind.METERED || !item.meter) {
@@ -678,7 +664,7 @@ export class FacilityService {
       lastReadings.get(account.accountId)?.meterReading?.currentReading ?? null;
     const base = { photo, previousReading, unitLabel: item.meter.unitLabel };
 
-    if (!this.meterReadingAIService?.isEnabled()) {
+    if (!this.meterReadingAIService.isEnabled()) {
       return { ...base, suggestion: { reading: null, confidence: 0, warnings: ['unreadable'] } };
     }
 
@@ -744,7 +730,6 @@ export class FacilityService {
     requestingUser: IRequestingUser
   ) {
     this.assertStaff(requestingUser);
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const item = this.getItemOrThrow(property, itemKey);
     if (item.kind !== FacilityItemKind.METERED || !item.meter) {
@@ -765,7 +750,7 @@ export class FacilityService {
         unitNumber: account.unitNumber,
         lastReading: last?.meterReading?.currentReading ?? null,
         lastReadingDate: last?.createdAt ?? null,
-        ratePerUnitInCents: this.getEffectiveRate(item),
+        ratePerUnitInCents: item.meter?.ratePerUnitInCents ?? 0,
       });
     }
 
@@ -782,7 +767,6 @@ export class FacilityService {
     input: IMeterReadingInput,
     userId: string
   ): Promise<{ batchId: string; count: number }> {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const item = this.getItemOrThrow(property, input.itemKey);
     if (item.kind !== FacilityItemKind.METERED || !item.meter) {
@@ -803,6 +787,8 @@ export class FacilityService {
       item.key
     );
 
+    const profileIds = await this.getProfileIdsForAccounts(accounts);
+
     const batchId = generateShortUID();
     const entries: Partial<IFacilityLedgerEntry>[] = [];
     for (const reading of input.readings) {
@@ -822,12 +808,12 @@ export class FacilityService {
       }
 
       const usage = reading.currentReading - previousReading;
-      const rate = this.getEffectiveRate(item);
+      const rate = item.meter?.ratePerUnitInCents ?? 0;
       const amountInCents = Math.round(usage * rate);
 
       entries.push({
         ...this.entryBase(account),
-        tenant: await this.getProfileIdForUser(account.billedUserId),
+        tenant: profileIds.get(account.billedUserId.toString()),
         type: FacilityEntryType.CHARGE,
         category: item.category,
         itemKey: item.key,
@@ -853,9 +839,7 @@ export class FacilityService {
 
     await this.facilityLedgerDAO.insertEntriesOnce(entries);
 
-    for (const account of accounts) {
-      await this.afterDebit(account, property, previousBalances.get(account.accountId) ?? 0);
-    }
+    await this.afterDebitBatch(accounts, property, previousBalances);
 
     return { batchId, count: entries.length };
   }
@@ -867,7 +851,6 @@ export class FacilityService {
     input: { amountInCents: number; reason: string },
     userId: string
   ): Promise<{ balanceInCents: number }> {
-    await this.assertAvailable(cuid);
     if (!input.reason?.trim()) {
       throw new BadRequestError({ message: t('facility.errors.reasonRequired') });
     }
@@ -875,7 +858,11 @@ export class FacilityService {
     const account = await this.getEnrolledAccountOrThrow(cuid, wallet);
     preventTenantConflict(userId, account.billedUserId);
     const property = await this.getPropertyById(cuid, account.propertyId);
-    const previousBalance = await this.facilityLedgerDAO.getBalance(cuid, account.accountId);
+    const isDebit = input.amountInCents < 0 && !!property;
+    // Only a debit can trip a low-balance alert, so only a debit needs the balance before
+    const previousBalance = isDebit
+      ? await this.facilityLedgerDAO.getBalance(cuid, account.accountId)
+      : 0;
 
     await this.facilityLedgerDAO.insertEntriesOnce([
       {
@@ -890,14 +877,15 @@ export class FacilityService {
       },
     ]);
 
-    if (input.amountInCents < 0 && property) {
-      await this.afterDebit(account, property, previousBalance);
-    } else {
-      await this.publishWalletChange(account, property);
-    }
-
     // Read back rather than add up, so a concurrent change is reflected in the answer
-    return { balanceInCents: await this.facilityLedgerDAO.getBalance(cuid, account.accountId) };
+    const balanceAfterDebit = isDebit
+      ? await this.afterDebit(account, property!, previousBalance)
+      : undefined;
+    if (!isDebit) await this.publishWalletChange(account, property);
+    return {
+      balanceInCents:
+        balanceAfterDebit ?? (await this.facilityLedgerDAO.getBalance(cuid, account.accountId)),
+    };
   }
 
   /** Move-out settlement for a lease wallet, once the tenant has moved out. See settleAccount. */
@@ -909,8 +897,10 @@ export class FacilityService {
     action: 'refunded' | 'billed' | 'none' | 'already_settled';
     amountInCents: number;
   }> {
-    await this.assertAvailable(cuid);
-    const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
+    const lease = await this.leaseDAO.findFirst(
+      { luid, cuid, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE }
+    );
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }
@@ -947,7 +937,6 @@ export class FacilityService {
     action: 'refunded' | 'billed' | 'none' | 'already_settled';
     amountInCents: number;
   }> {
-    await this.assertAvailable(cuid);
     const unit = await this.findOwnerUnit({ puid, cuid });
     if (!unit?.unitOwner?.user || !unit.unitOwner.facility?.accountId) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Unit' }) });
@@ -1162,7 +1151,6 @@ export class FacilityService {
     requestingUser: IRequestingUser,
     pagination: { page?: number; limit?: number } = {}
   ) {
-    await this.assertAvailable(cuid);
     const lease = await this.getLeaseForReaderOrThrow(cuid, luid, requestingUser);
     const account = this.leaseToAccount(lease);
     return {
@@ -1179,7 +1167,6 @@ export class FacilityService {
     requestingUser: IRequestingUser,
     range: { from?: Date; to?: Date }
   ) {
-    await this.assertAvailable(cuid);
     const lease = await this.getLeaseForReaderOrThrow(cuid, luid, requestingUser);
     return this.buildAccountSummary(this.leaseToAccount(lease), range);
   }
@@ -1191,7 +1178,6 @@ export class FacilityService {
     requestingUser: IRequestingUser,
     pagination: { page?: number; limit?: number } = {}
   ) {
-    await this.assertAvailable(cuid);
     const unit = await this.getOwnerUnitForReaderOrThrow(cuid, puid, requestingUser);
     return {
       puid: unit.puid,
@@ -1207,7 +1193,6 @@ export class FacilityService {
     requestingUser: IRequestingUser,
     range: { from?: Date; to?: Date }
   ) {
-    await this.assertAvailable(cuid);
     const unit = await this.getOwnerUnitForReaderOrThrow(cuid, puid, requestingUser);
     return this.buildAccountSummary(this.ownerUnitToAccount(unit), range);
   }
@@ -1282,20 +1267,10 @@ export class FacilityService {
 
   /** Name, email and phone of the property's manager, for the owner portal. */
   private async getManagerContact(managerId: Types.ObjectId | string) {
-    const profile = (await this.profileDAO.findFirst(
-      { user: managerId },
-      {
-        select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-        populate: { path: 'user', select: 'email' },
-      }
-    )) as any;
-    if (!profile) return null;
-    return {
-      fullName:
-        `${profile.personalInfo?.firstName ?? ''} ${profile.personalInfo?.lastName ?? ''}`.trim(),
-      email: profile.user?.email ?? null,
-      phoneNumber: profile.personalInfo?.phoneNumber ?? null,
-    };
+    const contact = await getUserContact(this.profileDAO, managerId);
+    if (!contact) return null;
+    const { fullName, email, phoneNumber } = contact;
+    return { fullName, email, phoneNumber };
   }
 
   /** Balance, status, items and recent entries of one wallet — shared by tenant and owner views. */
@@ -1346,7 +1321,6 @@ export class FacilityService {
     range: { from?: Date; to?: Date }
   ) {
     this.assertStaff(requestingUser);
-    await this.assertAvailable(cuid);
 
     const { items: properties } = await this.propertyDAO.list(
       { cuid, deletedAt: null, 'facility.items.0': { $exists: true } },
@@ -1429,7 +1403,6 @@ export class FacilityService {
     range: { from?: Date; to?: Date }
   ) {
     this.assertStaff(requestingUser);
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const threshold = property.facility?.lowBalanceThresholdInCents ?? 0;
 
@@ -1475,7 +1448,6 @@ export class FacilityService {
   /** Recent charge rounds staff entered on a property, newest first, to edit or remove them. */
   async listChargeBatches(cuid: string, pid: string, requestingUser: IRequestingUser) {
     this.assertStaff(requestingUser);
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const rounds = await this.facilityLedgerDAO.listChargeBatches(cuid, property._id.toString());
 
@@ -1506,7 +1478,6 @@ export class FacilityService {
     accountId: string,
     userId: string
   ): Promise<{ sent: boolean }> {
-    await this.assertAvailable(cuid);
     const property = await this.getPropertyOrThrow(cuid, pid);
     const [account] = await this.getEnrolledAccountsOrThrow(cuid, property, [accountId]);
     // Staff can't nudge their own wallet
@@ -1539,7 +1510,7 @@ export class FacilityService {
     const photos = entries
       .map((entry) => entry.meterReading?.photo)
       .filter((photo): photo is { key: string; url?: string } => !!photo?.key);
-    if (photos.length > 0 && this.s3Service) {
+    if (photos.length > 0) {
       await this.s3Service.signFileUrls(photos);
     }
     return entries;
@@ -1613,10 +1584,6 @@ export class FacilityService {
     return { toppedUpInCents, spentInCents, spentByCategory };
   }
 
-  private getEffectiveRate(item: IFacilityItem): number {
-    return item.meter?.ratePerUnitInCents ?? 0;
-  }
-
   private entryBase(account: IFacilityAccount) {
     return {
       cuid: account.cuid,
@@ -1629,30 +1596,77 @@ export class FacilityService {
   }
 
   /** After money goes out: refresh screens, then alert when the balance first crosses a line. */
+  /** One wallet's version of afterDebitBatch; returns its new balance. */
   private async afterDebit(
     account: IFacilityAccount,
     property: IPropertyDocument,
     previousBalance: number
-  ): Promise<void> {
-    await this.publishWalletChange(account, property);
+  ): Promise<number | undefined> {
+    const balances = await this.afterDebitBatch(
+      [account],
+      property,
+      new Map([[account.accountId, previousBalance]])
+    );
+    return balances?.get(account.accountId);
+  }
+
+  /**
+   * After charging wallets on one property: refresh their views and alert anyone whose wallet
+   * just went low or owing. One staff lookup and one balance read cover the whole batch.
+   */
+  private async afterDebitBatch(
+    accounts: IFacilityAccount[],
+    property: IPropertyDocument,
+    previousBalances: Map<string, number>
+  ): Promise<Map<string, number> | undefined> {
+    if (accounts.length === 0) return new Map();
+    const { cuid } = accounts[0];
+
+    const viewers = await this.staffWhoCanViewWallet(cuid, property.assignedStaff ?? []).catch(
+      () => []
+    );
+    for (const account of accounts) {
+      await this.publishWalletChange(account, property, viewers);
+    }
 
     try {
       const threshold = property.facility?.lowBalanceThresholdInCents ?? 0;
-      const newBalance = await this.facilityLedgerDAO.getBalance(account.cuid, account.accountId);
-      const becameOwing = previousBalance >= 0 && newBalance < 0;
-      const becameLow = !becameOwing && previousBalance > threshold && newBalance <= threshold;
-      if (becameOwing || becameLow) {
-        await this.sendBalanceAlert(account, property, newBalance, becameOwing ? 'owing' : 'low');
+      const newBalances = await this.facilityLedgerDAO.getBalancesForAccounts(
+        cuid,
+        accounts.map((account) => account.accountId)
+      );
+      let alertStaff: string[] | undefined;
+      for (const account of accounts) {
+        const previousBalance = previousBalances.get(account.accountId) ?? 0;
+        const newBalance = newBalances.get(account.accountId) ?? 0;
+        const becameOwing = previousBalance >= 0 && newBalance < 0;
+        const becameLow = !becameOwing && previousBalance > threshold && newBalance <= threshold;
+        if (!becameOwing && !becameLow) continue;
+
+        alertStaff ??= await this.staffWhoCanViewWallet(cuid, [
+          ...(property.assignedStaff ?? []),
+          ...(property.managedBy ? [property.managedBy] : []),
+        ]);
+        await this.sendBalanceAlert(
+          account,
+          property,
+          newBalance,
+          becameOwing ? 'owing' : 'low',
+          alertStaff
+        );
       }
+      return newBalances;
     } catch (error) {
-      this.log.error({ error, accountId: account.accountId }, 'Facility low-balance check failed');
+      this.log.error({ error, cuid, property: property.pid }, 'Facility low-balance check failed');
+      return undefined;
     }
   }
 
   /** Live refresh signal (no amounts) to the wallet holder, assigned staff and managers. */
   private async publishWalletChange(
     account: IFacilityAccount,
-    property?: IPropertyDocument | null
+    property?: IPropertyDocument | null,
+    viewers?: string[]
   ): Promise<void> {
     const event = {
       resource: 'facility' as const,
@@ -1665,7 +1679,8 @@ export class FacilityService {
       ]);
       const directRecipients = [
         account.billedUserId.toString(),
-        ...(await this.staffWhoCanViewWallet(account.cuid, property?.assignedStaff ?? [])),
+        ...(viewers ??
+          (await this.staffWhoCanViewWallet(account.cuid, property?.assignedStaff ?? []))),
       ];
       for (const userId of new Set(directRecipients)) {
         await this.sseService.sendToUser(userId, account.cuid, event, 'resource-event');
@@ -1682,7 +1697,8 @@ export class FacilityService {
     account: IFacilityAccount,
     property: IPropertyDocument,
     balanceInCents: number,
-    kind: 'low' | 'owing'
+    kind: 'low' | 'owing',
+    staff: string[]
   ): Promise<void> {
     const unit = this.unitLabel(account, property);
     const balance = FinancialCalculator.formatCurrency(Math.abs(balanceInCents), account.currency);
@@ -1699,13 +1715,7 @@ export class FacilityService {
     );
 
     const billedUserId = account.billedUserId.toString();
-    const recipients = new Set<string>([
-      billedUserId,
-      ...(await this.staffWhoCanViewWallet(account.cuid, [
-        ...(property.assignedStaff ?? []),
-        ...(property.managedBy ? [property.managedBy] : []),
-      ])),
-    ]);
+    const recipients = new Set<string>([billedUserId, ...staff]);
 
     for (const recipient of recipients) {
       await this.notificationService.createNotification(
@@ -1740,7 +1750,7 @@ export class FacilityService {
     userIds: (Types.ObjectId | string)[]
   ): Promise<string[]> {
     const uniqueIds = [...new Set(userIds.map((id) => id.toString()))];
-    if (uniqueIds.length === 0 || !this.userDAO) return uniqueIds;
+    if (uniqueIds.length === 0) return uniqueIds;
 
     const { items: users } = await this.userDAO.list(
       { _id: { $in: uniqueIds }, cuids: { $elemMatch: { cuid, isConnected: true } } },
@@ -1768,9 +1778,7 @@ export class FacilityService {
           return true;
         }
         if (!roles.includes(ROLES.STAFF)) return false;
-        const grants =
-          getStaffGrantSet(departmentByUser.get(user._id.toString()))['facility'] ?? [];
-        return grants.some((grant) => grant.startsWith('read:'));
+        return staffCanRead('facility', departmentByUser.get(user._id.toString()));
       })
       .map((user) => user._id.toString());
   }
@@ -1893,11 +1901,38 @@ export class FacilityService {
     return { cuid: account.cuid, lease: null, unitId: account.unitId, tenant: billedProfileId };
   }
 
+  /**
+   * The same filter when the caller has only the account. Bills store the billed person's
+   * profile, so an owner wallet looks it up; a lease wallet needs no lookup.
+   */
+  async billFilterFor(account: IFacilityAccount) {
+    if (account.leaseId) return { cuid: account.cuid, lease: account.leaseId };
+    return this.billFilterForAccount(account, await this.getProfileIdForUser(account.billedUserId));
+  }
+
   /** Fields that tie a new bill to this wallet. */
   billTargetForAccount(account: IFacilityAccount) {
     return account.leaseId
       ? { lease: account.leaseId }
       : { propertyId: account.propertyId, unitId: account.unitId };
+  }
+
+  /** Profile ids of the people billed, keyed by user id, in one lookup. */
+  private async getProfileIdsForAccounts(
+    accounts: IFacilityAccount[]
+  ): Promise<Map<string, Types.ObjectId>> {
+    const userIds = [...new Set(accounts.map((account) => account.billedUserId.toString()))];
+    const { items } = await this.profileDAO.list(
+      { user: { $in: userIds.map((id) => new Types.ObjectId(id)) } },
+      { projection: '_id user', limit: userIds.length }
+    );
+    const byUser = new Map(
+      items.map((profile) => [profile.user.toString(), profile._id as Types.ObjectId])
+    );
+    if (userIds.some((id) => !byUser.has(id))) {
+      throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Tenant' }) });
+    }
+    return byUser;
   }
 
   private async getProfileIdForUser(userId: Types.ObjectId | string): Promise<Types.ObjectId> {
@@ -1961,7 +1996,7 @@ export class FacilityService {
         ? { unitId: new Types.ObjectId(lease.property.unitId.toString()) }
         : {}),
       leaseId: lease._id,
-      unitNumber: lease.property.unitNumber ?? null,
+      unitNumber: lease.propertyUnitInfo?.unitNumber ?? null,
       billedUserId: new Types.ObjectId(lease.tenantId.toString()),
       overrides: lease.fees.facility?.overrides ?? [],
       currency: lease.fees.currency,
@@ -2006,9 +2041,11 @@ export class FacilityService {
   /** Every wallet on the wallet at these properties: active leases and enrolled owners. */
   private async getEnrolledAccounts(
     cuid: string,
-    propertyIds: Types.ObjectId | Types.ObjectId[]
+    propertyIds: Types.ObjectId | Types.ObjectId[],
+    onlyAccountIds?: string[]
   ): Promise<IFacilityAccount[]> {
     const ids = Array.isArray(propertyIds) ? propertyIds : [propertyIds];
+    // A lease wallet's id is its luid; an owner wallet has its own accountId
     const { items: leases } = await this.leaseDAO.list(
       {
         cuid,
@@ -2016,15 +2053,16 @@ export class FacilityService {
         status: LeaseStatus.ACTIVE,
         'fees.facility.enabled': true,
         deletedAt: null,
+        ...(onlyAccountIds ? { luid: { $in: onlyAccountIds } } : {}),
       },
-      { limit: 5000 }
+      { limit: 5000, populate: LEASE_UNIT_POPULATE }
     );
     const { items: ownerUnits } = await this.propertyUnitDAO.list(
       {
         cuid,
         propertyId: { $in: ids },
         'unitOwner.facility.enabled': true,
-        'unitOwner.facility.accountId': { $ne: null },
+        'unitOwner.facility.accountId': onlyAccountIds ? { $in: onlyAccountIds } : { $ne: null },
         'unitOwner.user': { $ne: null },
         deletedAt: null,
       },
@@ -2042,8 +2080,7 @@ export class FacilityService {
     accountIds: string[]
   ): Promise<IFacilityAccount[]> {
     const uniqueIds = [...new Set(accountIds)];
-    const enrolled = await this.getEnrolledAccounts(cuid, property._id);
-    const matched = enrolled.filter((account) => uniqueIds.includes(account.accountId));
+    const matched = await this.getEnrolledAccounts(cuid, property._id, uniqueIds);
     if (matched.length !== uniqueIds.length) {
       throw new BadRequestError({ message: t('facility.errors.walletNotInProperty') });
     }
@@ -2056,7 +2093,10 @@ export class FacilityService {
     wallet: FacilityWalletTarget
   ): Promise<IFacilityAccount> {
     if ('luid' in wallet) {
-      const lease = await this.leaseDAO.findFirst({ luid: wallet.luid, cuid, deletedAt: null });
+      const lease = await this.leaseDAO.findFirst(
+        { luid: wallet.luid, cuid, deletedAt: null },
+        { populate: LEASE_UNIT_POPULATE }
+      );
       if (!lease) {
         throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
       }
@@ -2077,28 +2117,44 @@ export class FacilityService {
   }
 
   /** The wallets a set of ledger rows belongs to (for refresh signals and conflict checks). */
+  /** The wallets these ledger rows belong to: two lookups for the whole set. */
   private async getAccountsForEntries(
     cuid: string,
     entries: IFacilityLedgerEntry[]
   ): Promise<IFacilityAccount[]> {
-    const accounts: IFacilityAccount[] = [];
-    const seen = new Set<string>();
+    const leaseIds = new Set<string>();
+    const ownerWallets = new Map<string, Types.ObjectId>();
     for (const entry of entries) {
-      if (seen.has(entry.accountId)) continue;
-      seen.add(entry.accountId);
-      if (entry.accountType === FacilityAccountType.LEASE) {
-        const lease = await this.leaseDAO.findFirst({ _id: entry.leaseId, cuid });
-        if (lease) accounts.push(this.leaseToAccount(lease));
-        continue;
+      if (entry.accountType === FacilityAccountType.LEASE && entry.leaseId) {
+        leaseIds.add(entry.leaseId.toString());
+      } else if (entry.unitId) {
+        ownerWallets.set(entry.accountId, entry.unitId as Types.ObjectId);
       }
-      const unit = await this.findOwnerUnit({
-        _id: entry.unitId,
-        cuid,
-        'unitOwner.facility.accountId': entry.accountId,
-      });
-      if (unit?.unitOwner?.user) accounts.push(this.ownerUnitToAccount(unit));
     }
-    return accounts;
+
+    const [{ items: leases }, { items: units }] = await Promise.all([
+      leaseIds.size
+        ? this.leaseDAO.list(
+            { _id: { $in: [...leaseIds].map((id) => new Types.ObjectId(id)) }, cuid },
+            { limit: leaseIds.size, populate: LEASE_UNIT_POPULATE }
+          )
+        : { items: [] as ILeaseDocument[] },
+      ownerWallets.size
+        ? this.propertyUnitDAO.list(
+            {
+              _id: { $in: [...ownerWallets.values()] },
+              cuid,
+              'unitOwner.facility.accountId': { $in: [...ownerWallets.keys()] },
+              deletedAt: null,
+            },
+            { limit: ownerWallets.size, projection: '+unitOwner' }
+          )
+        : { items: [] as IPropertyUnitDocument[] },
+    ]);
+    return [
+      ...leases.map((lease) => this.leaseToAccount(lease)),
+      ...units.filter((unit) => unit.unitOwner?.user).map((unit) => this.ownerUnitToAccount(unit)),
+    ];
   }
 
   /**
@@ -2178,7 +2234,6 @@ export class FacilityService {
     },
     userId: string
   ) {
-    await this.assertAvailable(cuid);
     const unit = await this.findOwnerUnit({ puid, cuid });
     if (!unit?.unitOwner?.user) {
       throw new NotFoundError({ message: t('facility.errors.unitHasNoOwner') });
@@ -2220,8 +2275,12 @@ export class FacilityService {
       set['unitOwner.facility.settledAt'] = null;
     }
 
-    await this.propertyUnitDAO.update({ _id: unit._id, cuid }, { $set: set });
-    const updatedUnit = await this.findOwnerUnit({ _id: unit._id, cuid });
+    // The update returns the unit as saved; unitOwner is hidden unless asked for
+    const updatedUnit = await this.propertyUnitDAO.update(
+      { _id: unit._id, cuid },
+      { $set: set },
+      { projection: '+unitOwner' }
+    );
     const facility = updatedUnit?.unitOwner?.facility;
 
     // Switching billing off doesn't close the wallet: open bills and any balance wait for
@@ -2281,7 +2340,10 @@ export class FacilityService {
     luid: string,
     requestingUser: IRequestingUser
   ): Promise<ILeaseDocument> {
-    const lease = await this.leaseDAO.findFirst({ luid, cuid, deletedAt: null });
+    const lease = await this.leaseDAO.findFirst(
+      { luid, cuid, deletedAt: null },
+      { populate: LEASE_UNIT_POPULATE }
+    );
     if (!lease) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Lease' }) });
     }

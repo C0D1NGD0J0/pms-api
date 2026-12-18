@@ -6,6 +6,10 @@ import crypto from 'crypto';
  */
 export const PAYSTACK_REFERENCE_PREFIX = 'psk-';
 
+/** True for a payment or checkout reference made for Paystack. */
+export const isPaystackReference = (reference?: string | null): boolean =>
+  !!reference?.startsWith(PAYSTACK_REFERENCE_PREFIX);
+
 const REFERENCE_RANDOM_BYTES = 10; // 20 hex characters
 
 /** Matches exactly the references createPaystackReference makes (used to validate input). */

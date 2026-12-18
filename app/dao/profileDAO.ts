@@ -103,6 +103,20 @@ export class ProfileDAO extends BaseDAO<IProfileDocument> implements IProfileDAO
   }
 
   /**
+   * Sets one nested `tenantInfo.<path>` field. tenantInfo starts as null and MongoDB cannot
+   * $set a path through a null parent, so it is made an empty object first. Two writes rather
+   * than one pipeline update, because a pipeline skips the schema's casting and validation.
+   */
+  async setTenantInfoPath(
+    filter: QueryFilter<IProfileDocument>,
+    path: string,
+    value: unknown
+  ): Promise<IProfileDocument | null> {
+    await this.update({ ...filter, tenantInfo: null }, { $set: { tenantInfo: {} } });
+    return this.update(filter, { $set: { [`tenantInfo.${path}`]: value } });
+  }
+
+  /**
    * Get notification preferences for a user by their user ID
    */
   async getNotificationPreferences(

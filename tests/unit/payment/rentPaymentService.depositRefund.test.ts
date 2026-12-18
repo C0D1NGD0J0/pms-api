@@ -65,6 +65,7 @@ describe('RentPaymentService — handleDepositRefund', () => {
     };
 
     new RentPaymentService({
+      propertyUnitDAO: { findFirst: jest.fn().mockResolvedValue(null) } as any,
       paystackPaymentService: {} as any,
       paymentDAO: mockPaymentDAO as any,
       clientDAO: mockClientDAO as any,

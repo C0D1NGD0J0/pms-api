@@ -8,8 +8,10 @@ import { S3Service } from '@services/fileUpload/awsS3';
 import { FinancialCalculator } from '@utils/financial';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
+import { isPaystackReference } from '@utils/paystackReference';
 import { MAX_CHARGE_ATTEMPTS, Weekday } from '@utils/constants';
 import { SubscriptionPlanConfig } from '@services/subscription';
+import { getUserContact } from '@services/profile/profileHelpers';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
 import { FacilityService } from '@services/facility/facility.service';
 import { IPayoutSchedule } from '@interfaces/paymentGateway.interface';
@@ -18,6 +20,7 @@ import { StripeService } from '@services/external/stripe/stripe.service';
 import { IPayoutAccountInfo } from '@interfaces/paymentProcessor.interface';
 import { TenantPaymentStatus, InvoiceStatus } from '@interfaces/invoice.interface';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
+import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { isAllowedCheckoutReturnUrl } from '@shared/validations/PaymentsValidation/checkoutReturnUrl';
 import {
   IPromiseReturnedData,
@@ -35,10 +38,6 @@ import {
   IVendorEarningItem,
   PaymentErrorCode,
 } from '@interfaces/payments.interface';
-import {
-  PAYSTACK_REFERENCE_PREFIX,
-  PaymentGatewayService,
-} from '@services/paymentGateway/paymentGateway.service';
 import {
   MaintenanceRequestDAO,
   PaymentProcessorDAO,
@@ -492,12 +491,12 @@ export class PaymentService implements ICronProvider {
             {
               path: 'lease',
               select:
-                'property.id property.unitId property.address property.name property.unitNumber leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
+                'property.id property.unitId property.address property.name leaseNumber status duration.startDate duration.endDate luid fees.acceptedPaymentMethod fees.paymentInstructions fees.currency',
               populate: [
                 {
                   path: 'property.id',
                   select:
-                    'propertyType specifications.bedrooms specifications.bathrooms status managedBy',
+                    'propertyType specifications.bedrooms specifications.bathrooms operationalStatus managedBy',
                 },
                 {
                   path: 'property.unitId',
@@ -543,19 +542,12 @@ export class PaymentService implements ICronProvider {
       const unitDoc = payment.lease?.property?.unitId;
       let propertyManager = null;
       if (propertyDoc?.managedBy) {
-        const managerProfile = (await this.profileDAO.findFirst(
-          { user: propertyDoc.managedBy },
-          {
-            select: 'personalInfo.firstName personalInfo.lastName personalInfo.phoneNumber user',
-            populate: { path: 'user', select: 'email' },
-          }
-        )) as IProfileWithUser | null;
-        if (managerProfile) {
+        const manager = await getUserContact(this.profileDAO, propertyDoc.managedBy);
+        if (manager) {
           propertyManager = {
-            fullName:
-              `${managerProfile.personalInfo?.firstName || ''} ${managerProfile.personalInfo?.lastName || ''}`.trim(),
-            email: managerProfile.user?.email || '',
-            phoneNumber: managerProfile.personalInfo?.phoneNumber || '',
+            fullName: manager.fullName,
+            email: manager.email || '',
+            phoneNumber: manager.phoneNumber || '',
           };
         }
       }
@@ -568,7 +560,7 @@ export class PaymentService implements ICronProvider {
             startDate: payment.lease.duration?.startDate,
             endDate: payment.lease.duration?.endDate,
             leaseUid: payment.lease.luid,
-            unitNumber: unitDoc?.unitNumber ?? (payment.lease.property as any)?.unitNumber,
+            unitNumber: unitDoc?.unitNumber,
             propertyName: payment.lease.property?.name,
             propertyType: propertyDoc?.propertyType,
             propertyStatus: propertyDoc?.operationalStatus,
@@ -1244,11 +1236,12 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * A verified manual facility top-up goes into the tenant's wallet. Unreviewed staff entries
-   * are skipped here and credited when a manager confirms them (reviewManualPayment).
+   * A verified manual facility top-up goes into the tenant's wallet; creditTopUp skips every
+   * other payment. Unreviewed staff entries are credited when a manager confirms them
+   * (reviewManualPayment).
    */
   private async creditFacilityWallet(payment: IPaymentDocument): Promise<void> {
-    if (!this.facilityService || payment.paymentType !== PaymentRecordType.FACILITY_TOPUP) return;
+    if (!this.facilityService) return;
     await this.facilityService.creditTopUp(payment).catch((err) => {
       this.log.error(
         { err, cuid: payment.cuid, pytuid: payment.pytuid },
@@ -1714,8 +1707,7 @@ export class PaymentService implements ICronProvider {
 
       // Paystack has no open charge to void; an unpaid checkout that is paid later is refunded
       const hasStripeCharge =
-        !!payment.gatewayPaymentId &&
-        !payment.gatewayPaymentId.startsWith(PAYSTACK_REFERENCE_PREFIX);
+        !!payment.gatewayPaymentId && !isPaystackReference(payment.gatewayPaymentId);
       if (hasStripeCharge && payment.gatewayPaymentId) {
         const voidResult = await this.paymentGatewayService.cancelCharge(
           IPaymentGatewayProvider.STRIPE,
@@ -1893,7 +1885,7 @@ export class PaymentService implements ICronProvider {
         });
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({ cuid });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId) {
         throw new BadRequestError({ message: 'Payment processor not configured for this account' });
       }
@@ -2433,6 +2425,8 @@ export class PaymentService implements ICronProvider {
       paidAt: payment.tenantProof!.paidAt,
       tenantId: payment.tenant.toString(),
       paymentType: payment.paymentType,
+      // recordManualPayment above already credited a facility top-up
+      walletCredited: true,
     });
     return {
       success: true,
@@ -2519,11 +2513,7 @@ export class PaymentService implements ICronProvider {
         throw new BadRequestError({ message: 'You do not have permission to pay this charge' });
       }
 
-      const paymentProcessor = await this.paymentProcessorDAO.findFirst({
-        cuid,
-        ownerType: 'client',
-        deletedAt: null,
-      });
+      const paymentProcessor = await this.paymentProcessorDAO.findClientProcessor(cuid);
       if (!paymentProcessor?.accountId || !paymentProcessor.chargesEnabled) {
         throw new BadRequestError({
           message: 'Payment account not configured or not ready for charges',
@@ -2745,7 +2735,7 @@ export class PaymentService implements ICronProvider {
    */
   private async expireOpenCardCheckout(payment: IPaymentDocument): Promise<void> {
     if (!payment.cardCheckoutSessionId) return;
-    if (payment.cardCheckoutSessionId.startsWith(PAYSTACK_REFERENCE_PREFIX)) return;
+    if (isPaystackReference(payment.cardCheckoutSessionId)) return;
 
     const result = await this.paymentGatewayService.expireCheckoutSession(
       IPaymentGatewayProvider.STRIPE,

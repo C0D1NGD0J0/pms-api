@@ -9,7 +9,7 @@ describe('SubscriptionWebhookService - payout schedule sync', () => {
 
   const makeService = (processor: Record<string, any> | null) => {
     const paymentProcessorDAO = {
-      findFirst: jest.fn().mockResolvedValue(processor),
+      findClientProcessor: jest.fn().mockResolvedValue(processor),
       update: jest.fn().mockResolvedValue({}),
     };
     const paymentGatewayService = {
@@ -38,7 +38,7 @@ describe('SubscriptionWebhookService - payout schedule sync', () => {
 
     await sync(ISubscriptionStatus.INACTIVE);
 
-    expect(paymentProcessorDAO.findFirst).toHaveBeenCalledWith({ cuid: CUID, ownerType: 'client' });
+    expect(paymentProcessorDAO.findClientProcessor).toHaveBeenCalledWith(CUID);
   });
 
   it('pauses payouts by switching to a manual schedule', async () => {

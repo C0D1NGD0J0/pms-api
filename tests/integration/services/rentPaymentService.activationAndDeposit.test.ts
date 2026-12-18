@@ -10,20 +10,30 @@ import { envVariables } from '@shared/config';
 import { clearTestDatabase } from '@tests/helpers';
 import { runSchemaSync } from '@database/schema-sync';
 import { FinancialCalculator } from '@utils/financial';
+import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { EventTypes } from '@interfaces/events.interface';
 import { PaymentProcessorDAO } from '@dao/paymentProcessorDAO';
 import { subscriptionPlanConfig } from '@services/subscription';
 import { PaymentService } from '@services/payments/payments.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
 import { RentPaymentService } from '@services/payments/rentPayment.service';
-import { PaymentProcessor, Payment, Profile, Client, Lease, User } from '@models/index';
 import {
   PaymentRecordStatus,
   PaymentRecordType,
   PaymentMethod,
 } from '@interfaces/payments.interface';
+import {
+  PaymentProcessor,
+  PropertyUnit,
+  Payment,
+  Profile,
+  Client,
+  Lease,
+  User,
+} from '@models/index';
 
 import {
+  createTestPropertyUnit,
   createTestProperty,
   createTestProfile,
   createTestClient,
@@ -131,6 +141,7 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
       paymentGatewayService: paymentGatewayService as any,
       paymentWebhookService: { retryPaymentWithCard: jest.fn() } as any,
       paymentProcessorDAO,
+      propertyUnitDAO: new PropertyUnitDAO({ propertyUnitModel: PropertyUnit }),
       paymentCronService: paymentCronService as any,
       emitterService: emitterService as any,
       subscriptionDAO: subscriptionDAO as any,
@@ -674,6 +685,29 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
           paymentType: PaymentRecordType.RENT,
           acceptedPaymentMethod: 'auto-debit',
         })
+      );
+    });
+
+    it("names the lease's unit in the payment request email, read from the unit record", async () => {
+      const unit = await createTestPropertyUnit(cuid, propertyId, { unitNumber: '204' });
+      const lease = await createActiveLease({ 'property.unitId': unit._id });
+
+      await createRent(lease, { notifyByEmail: true });
+
+      expect(addJobToQueue).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ data: expect.objectContaining({ unitNumber: '204' }) })
+      );
+    });
+
+    it('sends an empty unit number when the lease has no unit', async () => {
+      const lease = await createActiveLease();
+
+      await createRent(lease, { notifyByEmail: true });
+
+      expect(addJobToQueue).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ data: expect.objectContaining({ unitNumber: '' }) })
       );
     });
 

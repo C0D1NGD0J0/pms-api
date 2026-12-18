@@ -60,13 +60,14 @@ describe('PaymentService — facility wallet credit for manual top-ups', () => {
     expect(facilityService.creditTopUp).toHaveBeenCalledWith(payment);
   });
 
-  it('ignores payments that are not facility top-ups', async () => {
-    const facilityService = { creditTopUp: jest.fn() };
+  it('leaves the top-up check to creditTopUp, which skips other payments', async () => {
+    const facilityService = { creditTopUp: jest.fn().mockResolvedValue(undefined) };
     const service = makeService({ facilityService }) as any;
+    const rent = makePayment({ paymentType: PaymentRecordType.RENT });
 
-    await service.creditFacilityWallet(makePayment({ paymentType: PaymentRecordType.RENT }));
+    await service.creditFacilityWallet(rent);
 
-    expect(facilityService.creditTopUp).not.toHaveBeenCalled();
+    expect(facilityService.creditTopUp).toHaveBeenCalledWith(rent);
   });
 
   it('does not fail the payment when crediting the wallet fails', async () => {

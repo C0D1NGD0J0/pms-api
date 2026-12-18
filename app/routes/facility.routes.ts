@@ -1,9 +1,11 @@
-import express, { Router } from 'express';
+import { t } from '@shared/languages';
 import { asyncWrapper } from '@utils/helpers';
+import { ForbiddenError } from '@shared/customErrors';
 import { validateRequest } from '@shared/validations';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ROLE_GROUPS } from '@shared/constants/roles.constants';
 import { FacilityController } from '@controllers/FacilityController';
+import express, { NextFunction, Response, Request, Router } from 'express';
 import { FacilityValidations } from '@shared/validations/FacilityValidation';
 import { PermissionResource, PermissionAction } from '@interfaces/utils.interface';
 import {
@@ -32,6 +34,15 @@ router.use(
   requireFeature('facilityWallet')
 );
 
+// Wallet routes also need the PM's own on/off to be on. Read from the session (refreshed on
+// every toggle), so it costs no query. The switch itself and the owner records skip it.
+const requireWalletOn = (req: Request, _res: Response, next: NextFunction) => {
+  if (req.context?.currentuser?.client?.facilityWalletEnabled === false) {
+    return next(new ForbiddenError({ message: t('facility.errors.notAvailable') }));
+  }
+  next();
+};
+
 const resolveController = (req: express.Request) =>
   req.container.resolve<FacilityController>('facilityController');
 
@@ -51,6 +62,7 @@ const staffOnly = requireRole([...ROLE_GROUPS.EMPLOYEE_ROLES]);
 router.get(
   '/:cuid/summary',
   basicLimiter(),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
@@ -63,6 +75,7 @@ router.get(
 router.get(
   '/:cuid/properties/:pid/summary',
   basicLimiter(),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
@@ -75,6 +88,7 @@ router.get(
 router.put(
   '/:cuid/properties/:pid/settings',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.UPDATE),
   ...writeGuards,
   validateRequest({
@@ -88,6 +102,7 @@ router.put(
 router.get(
   '/:cuid/properties/:pid/charges',
   basicLimiter(),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({ params: FacilityValidations.propertyParams }),
@@ -98,6 +113,7 @@ router.get(
 router.post(
   '/:cuid/properties/:pid/reminders',
   basicLimiter({ max: 10, windowMs: 60 * 60 * 1000 }),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
   ...writeGuards,
@@ -111,6 +127,7 @@ router.post(
 router.post(
   '/:cuid/properties/:pid/charges',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
   ...writeGuards,
   validateRequest({
@@ -123,6 +140,7 @@ router.post(
 router.put(
   '/:cuid/properties/:pid/charges/:batchId',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.UPDATE),
   ...writeGuards,
   validateRequest({
@@ -135,6 +153,7 @@ router.put(
 router.delete(
   '/:cuid/properties/:pid/charges/:batchId',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.DELETE),
   ...writeGuards,
   validateRequest({ params: FacilityValidations.batchParams }),
@@ -144,6 +163,7 @@ router.delete(
 router.get(
   '/:cuid/properties/:pid/meters',
   basicLimiter(),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
@@ -156,6 +176,7 @@ router.get(
 router.post(
   '/:cuid/properties/:pid/meter-readings',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
   ...writeGuards,
   validateRequest({
@@ -169,6 +190,7 @@ router.post(
 router.post(
   '/:cuid/properties/:pid/meter-readings/scan',
   basicLimiter({ max: 10, windowMs: 60 * 1000 }),
+  requireWalletOn,
   staffOnly,
   requirePermission(PermissionResource.FACILITY, PermissionAction.CREATE),
   requireNotSuspended,
@@ -188,6 +210,7 @@ router.post(
 router.get(
   '/:cuid/leases/:luid/account',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
     params: FacilityValidations.leaseParams,
@@ -199,6 +222,7 @@ router.get(
 router.get(
   '/:cuid/leases/:luid/summary',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
     params: FacilityValidations.leaseParams,
@@ -210,6 +234,7 @@ router.get(
 router.post(
   '/:cuid/leases/:luid/adjustments',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
   ...writeGuards,
   validateRequest({
@@ -222,6 +247,7 @@ router.post(
 router.post(
   '/:cuid/leases/:luid/settle',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
   ...writeGuards,
   validateRequest({ params: FacilityValidations.leaseParams }),
@@ -255,6 +281,7 @@ router.get(
 router.get(
   '/:cuid/owners/:puid/account',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
     params: FacilityValidations.ownerUnitParams,
@@ -266,6 +293,7 @@ router.get(
 router.get(
   '/:cuid/owners/:puid/summary',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.READ),
   validateRequest({
     params: FacilityValidations.ownerUnitParams,
@@ -277,6 +305,7 @@ router.get(
 router.post(
   '/:cuid/owners/:puid/adjustments',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
   ...writeGuards,
   validateRequest({
@@ -289,6 +318,7 @@ router.post(
 router.post(
   '/:cuid/owners/:puid/settle',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
   ...writeGuards,
   validateRequest({ params: FacilityValidations.ownerUnitParams }),
@@ -308,6 +338,7 @@ router.get(
 router.patch(
   '/:cuid/units/:puid/owner-billing',
   basicLimiter(),
+  requireWalletOn,
   requirePermission(PermissionResource.FACILITY, PermissionAction.MANAGE),
   ...writeGuards,
   validateRequest({

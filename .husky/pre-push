@@ -1,6 +1,19 @@
 #!/usr/bin/env sh
 set -e
 
+# Skip checks when the push only deletes branches (push --delete); a push that also updates a
+# branch still runs them
+only_deletions=true
+while read local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
+    only_deletions=false
+  fi
+done
+if [ "$only_deletions" = true ]; then
+  echo "🗑️  Branch deletion only — skipping pre-push checks."
+  exit 0
+fi
+
 echo "Running pre-push checks..."
 
 # Security audit — blocks high/critical production advisories; reviewed exceptions live in

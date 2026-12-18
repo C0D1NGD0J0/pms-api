@@ -1,7 +1,10 @@
 import { Types } from 'mongoose';
 import type { LeaseDAO } from '@dao/index';
 import { ValidationRequestError } from '@shared/customErrors';
-import { validateUnitLeaseImmutableFields } from '@services/property/propertyUnitHelpers';
+import {
+  validateUnitLeaseImmutableFields,
+  currentLeaseForViewer,
+} from '@services/property/propertyUnitHelpers';
 
 const makeUnit = (overrides = {}) =>
   ({
@@ -149,5 +152,43 @@ describe('validateUnitLeaseImmutableFields', () => {
     ).resolves.toBeUndefined();
 
     expect(leaseDAO.hasNonDraftLeaseForUnit).not.toHaveBeenCalled();
+  });
+});
+
+describe('currentLeaseForViewer', () => {
+  const tenantA = new Types.ObjectId();
+  const lease = {
+    luid: 'LEASE-1',
+    leaseNumber: 'L-001',
+    status: 'active',
+    duration: { startDate: new Date('2026-01-01'), endDate: new Date('2027-01-01') },
+    fees: { rentAmount: 150000 },
+    tenantId: tenantA,
+  };
+  const viewer = (role: string, sub: string) => ({ sub, client: { cuid: 'c1', role } }) as any;
+
+  it("hides another tenant's identity and rent from a tenant", () => {
+    const shown = currentLeaseForViewer(lease, viewer('tenant', new Types.ObjectId().toString()));
+
+    expect(shown).toEqual({
+      luid: 'LEASE-1',
+      leaseNumber: 'L-001',
+      status: 'active',
+      duration: lease.duration,
+    });
+  });
+
+  it('shows a tenant their own lease in full, including a populated tenantId', () => {
+    const populated = { ...lease, tenantId: { _id: tenantA, email: 'a@example.com' } };
+
+    expect(currentLeaseForViewer(lease, viewer('tenant', tenantA.toString()))).toBe(lease);
+    expect(currentLeaseForViewer(populated, viewer('tenant', tenantA.toString()))).toBe(populated);
+  });
+
+  it('leaves the lease untouched for managers and when there is no lease', () => {
+    expect(currentLeaseForViewer(lease, viewer('admin', new Types.ObjectId().toString()))).toBe(
+      lease
+    );
+    expect(currentLeaseForViewer(null, viewer('tenant', tenantA.toString()))).toBeNull();
   });
 });

@@ -76,3 +76,20 @@ export const generateUnitPendingChangesPreview = (
     changes,
   };
 };
+
+/**
+ * A unit's current lease as the viewer may see it. A tenant looking at someone else's unit gets
+ * only that it is leased and for when, never the other tenant's identity or rent.
+ */
+export const currentLeaseForViewer = <T extends { tenantId?: unknown } | null>(
+  lease: T,
+  currentuser?: Pick<ICurrentUser, 'sub' | 'client'>
+): T | Record<string, unknown> => {
+  if (!lease || currentuser?.client?.role !== 'tenant') return lease;
+
+  const tenantId = (lease.tenantId as any)?._id ?? lease.tenantId;
+  if (tenantId?.toString() === currentuser.sub) return lease;
+
+  const { luid, leaseNumber, status, duration } = lease as Record<string, unknown>;
+  return { luid, leaseNumber, status, duration };
+};

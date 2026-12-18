@@ -32,7 +32,8 @@
     "migrate": "ts-node -r tsconfig-paths/register",
     "db:migrate": "ts-node -r tsconfig-paths/register scripts/migrate.ts",
     "seed:region": "ts-node -r tsconfig-paths/register scripts/seeds/seed-regional-data.ts",
-    "seed:e2e": "ts-node -r tsconfig-paths/register tests/e2e/seedE2eData.ts"
+    "seed:e2e": "ts-node -r tsconfig-paths/register tests/e2e/seedE2eData.ts",
+    "seed:demo": "ts-node -r tsconfig-paths/register scripts/seeds/seed-demo.ts"
   },
   "keywords": [
     "property-management-system",

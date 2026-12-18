@@ -807,6 +807,46 @@ describe('PaymentService - getPaymentByUid', () => {
     mockPaymentDAO.findFirst.mockResolvedValue(null);
     await expect(paymentService.getPaymentByUid(CUID, PYTUID)).rejects.toThrow(NotFoundError);
   });
+
+  describe('external roles only read their own payments', () => {
+    const asRole = (role: string, sub = new Types.ObjectId().toString()) =>
+      ({ currentuser: { sub, client: { cuid: CUID, role } } }) as any;
+
+    it("answers 404 (not 403) when a tenant asks for someone else's payment", async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(
+        makeMockPayment({ tenant: { _id: new Types.ObjectId(), personalInfo: {} } }) as any
+      );
+      mockProfileDAO.findFirst.mockResolvedValue({ _id: new Types.ObjectId() } as any);
+
+      await expect(paymentService.getPaymentByUid(CUID, PYTUID, asRole('tenant'))).rejects.toThrow(
+        NotFoundError
+      );
+    });
+
+    it('returns the payment when it belongs to the tenant', async () => {
+      const profileId = new Types.ObjectId();
+      mockPaymentDAO.findFirst.mockResolvedValue(
+        makeMockPayment({
+          tenant: { _id: profileId, puid: 'PUID001', personalInfo: {}, user: {} },
+        }) as any
+      );
+      mockProfileDAO.findFirst.mockResolvedValue({ _id: profileId } as any);
+
+      const result = await paymentService.getPaymentByUid(CUID, PYTUID, asRole('tenant'));
+
+      expect(result.success).toBe(true);
+    });
+
+    it('answers 404 when a vendor asks for a payment not linked to them', async () => {
+      mockPaymentDAO.findFirst.mockResolvedValue(
+        makeMockPayment({ vendorId: new Types.ObjectId() }) as any
+      );
+
+      await expect(paymentService.getPaymentByUid(CUID, PYTUID, asRole('vendor'))).rejects.toThrow(
+        NotFoundError
+      );
+    });
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

@@ -147,9 +147,9 @@
           "priceId": "price_growth_monthly",
           "priceInCents": 6999,
           "currencies": {
-            "usd": { "priceId": "price_1T3NfDQ578Wn96UMXf06LB06", "priceInCents": 6999 },
-            "cad": { "priceId": "price_1UFHpYQ578Wn96UMXQfgHfhy", "priceInCents": 6999 },
-            "eur": { "priceId": "price_1UFHwTQ578Wn96UMpLMqJKes", "priceInCents": 6999 }
+            "usd": { "priceId": "price_1UPPvHQ578Wn96UMfgkR6hQs", "priceInCents": 6999 },
+            "cad": { "priceId": "price_1UPQ0EQ578Wn96UMCYjWnb93", "priceInCents": 6999 },
+            "eur": { "priceId": "price_1UPQ1IQ578Wn96UMQgqhGFhx", "priceInCents": 6999 }
           }
         },
         "annual": {
@@ -157,9 +157,9 @@
           "priceInCents": 83988,
           "savingsPercent": 0,
           "currencies": {
-            "usd": { "priceId": "price_1T3NfDQ578Wn96UMif8V1fuB", "priceInCents": 83988 },
-            "cad": { "priceId": "price_1UFHslQ578Wn96UMCTWrTJ8v", "priceInCents": 83988 },
-            "eur": { "priceId": "price_1UFHxEQ578Wn96UMFGJTNBVt", "priceInCents": 83988 }
+            "usd": { "priceId": "price_1UPQ3TQ578Wn96UMKs92SL0z", "priceInCents": 83988 },
+            "cad": { "priceId": "price_1UPQ2UQ578Wn96UMqgRDtp67", "priceInCents": 83988 },
+            "eur": { "priceId": "price_1UPPy6Q578Wn96UMmobd3zhD", "priceInCents": 83988 }
           }
         }
       },

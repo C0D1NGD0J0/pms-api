@@ -70,6 +70,15 @@ export interface IMeterReadingInput {
   itemKey: string;
 }
 
+export interface IUnitChargeInput {
+  // accountId: a lease's luid or an owner wallet's id
+  charges: { accountId: string; amountInCents: number }[];
+  description: string;
+  // Links the round to the expense it passes on (a diesel purchase, a repair)
+  expuid?: string;
+  itemKey: string;
+}
+
 export interface IMeterScanResult {
   suggestion: {
     reading: number | null;
@@ -80,14 +89,6 @@ export interface IMeterScanResult {
   photo: { key: string; url?: string } | null;
   previousReading: number | null;
   unitLabel: string;
-}
-
-export interface IUnitChargeInput {
-  // accountId: a lease's luid or an owner wallet's id
-  charges: { accountId: string; amountInCents: number }[];
-  description: string;
-  expenseId?: string;
-  itemKey: string;
 }
 
 // Below this AI confidence the reading isn't pre-filled; staff type it from the photo
@@ -541,9 +542,9 @@ export class FacilityService {
     if (input.charges.length === 0) {
       throw new BadRequestError({ message: t('facility.errors.noCharges') });
     }
-    if (input.expenseId) {
-      await this.assertExpenseBelongsToProperty(cuid, property, input.expenseId);
-    }
+    const expense = input.expuid
+      ? await this.getExpenseForPropertyOrThrow(cuid, property, input.expuid)
+      : null;
 
     const accounts = await this.getEnrolledAccountsOrThrow(
       cuid,
@@ -568,7 +569,7 @@ export class FacilityService {
         description: input.description,
         batchId,
         createdBy: new Types.ObjectId(userId),
-        ...(input.expenseId ? { sourceExpenseId: new Types.ObjectId(input.expenseId) } : {}),
+        ...(expense ? { sourceExpenseId: expense._id } : {}),
       });
     }
 
@@ -614,13 +615,14 @@ export class FacilityService {
     return { items, accounts };
   }
 
-  private async assertExpenseBelongsToProperty(
+  /** The linked expense, which must be a live expense recorded for this property. */
+  private async getExpenseForPropertyOrThrow(
     cuid: string,
     property: IPropertyDocument,
-    expenseId: string
-  ): Promise<void> {
+    expuid: string
+  ): Promise<{ _id: Types.ObjectId }> {
     const expense = await this.expenseDAO.findFirst({
-      _id: expenseId,
+      expuid,
       cuid,
       propertyId: property._id,
       deletedAt: null,
@@ -628,6 +630,7 @@ export class FacilityService {
     if (!expense) {
       throw new NotFoundError({ message: t('common.errors.notFound', { resource: 'Expense' }) });
     }
+    return expense as { _id: Types.ObjectId };
   }
 
   /**
@@ -1440,6 +1443,62 @@ export class FacilityService {
       unitsOwing: units.filter((unit) => unit.status === 'owing').length,
       units,
     };
+  }
+
+  /** Recent charge rounds staff entered on a property, newest first, to edit or remove them. */
+  async listChargeBatches(cuid: string, pid: string, requestingUser: IRequestingUser) {
+    this.assertStaff(requestingUser);
+    const property = await this.getPropertyOrThrow(cuid, pid);
+    const rounds = await this.facilityLedgerDAO.listChargeBatches(cuid, property._id.toString());
+
+    // Rounds show the linked expense by its public id, like the expense screens
+    const expenseIds = [...new Set(rounds.map((round) => round.sourceExpenseId).filter(Boolean))];
+    const expuidById = new Map<string, string>();
+    if (expenseIds.length > 0 && this.expenseDAO) {
+      const { items } = await this.expenseDAO.list(
+        { _id: { $in: expenseIds }, cuid },
+        { limit: expenseIds.length }
+      );
+      for (const expense of items) expuidById.set(expense._id.toString(), expense.expuid);
+    }
+
+    return rounds.map(({ sourceExpenseId, ...round }) => ({
+      ...round,
+      expuid: sourceExpenseId ? (expuidById.get(sourceExpenseId) ?? null) : null,
+    }));
+  }
+
+  /**
+   * A staff nudge asking one tenant or owner to top up, with their current balance. It's an
+   * in-app and push notification only; nothing is billed or charged.
+   */
+  async sendTopUpReminder(
+    cuid: string,
+    pid: string,
+    accountId: string,
+    userId: string
+  ): Promise<{ sent: boolean }> {
+    const property = await this.getPropertyOrThrow(cuid, pid);
+    const [account] = await this.getEnrolledAccountsOrThrow(cuid, property, [accountId]);
+    // Staff can't nudge their own wallet
+    preventTenantConflict(userId, account.billedUserId);
+
+    const balanceInCents = await this.facilityLedgerDAO.getBalance(cuid, account.accountId);
+    await this.notificationService.createNotification(cuid, NotificationTypeEnum.PAYMENT, {
+      type: NotificationTypeEnum.PAYMENT,
+      recipientType: RecipientTypeEnum.INDIVIDUAL,
+      recipient: account.billedUserId.toString(),
+      priority: NotificationPriorityEnum.MEDIUM,
+      title: t('facility.notifications.reminderTitle'),
+      message: t('facility.notifications.reminderMessage', {
+        unit: this.unitLabel(account, property),
+        balance: FinancialCalculator.formatCurrency(balanceInCents, account.currency),
+      }),
+      metadata: { ...this.accountMetadata(account), balanceInCents, facilityReminder: true },
+      actionUrl: this.walletHolderUrl(account),
+      cuid,
+    });
+    return { sent: true };
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

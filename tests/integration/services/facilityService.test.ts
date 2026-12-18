@@ -838,7 +838,7 @@ describe('FacilityService (integration)', () => {
         {
           itemKey: ITEM.diesel,
           description: 'Diesel from expense',
-          expenseId: expense._id.toString(),
+          expuid: expense.expuid,
           charges: [{ accountId: tenant.lease.luid, amountInCents: 40000 }],
         },
         MANAGER_ID
@@ -846,6 +846,9 @@ describe('FacilityService (integration)', () => {
 
       const [entry] = await FacilityLedgerEntry.find({ batchId }).lean();
       expect(entry.sourceExpenseId!.toString()).toBe(expense._id.toString());
+      // The round list names the expense by its public id
+      const [round] = await service.listChargeBatches(CUID, property.pid, STAFF_READER);
+      expect(round).toMatchObject({ batchId, expuid: expense.expuid });
     });
 
     it('should reject an expense from another property, or one that was deleted', async () => {
@@ -853,21 +856,21 @@ describe('FacilityService (integration)', () => {
       const otherProperty = await createFacilityProperty();
       const foreignExpense = await createExpense(otherProperty._id);
       const deletedExpense = await createExpense(property._id, { deletedAt: new Date() });
-      const chargeWithExpense = (expenseId: string) =>
+      const chargeWithExpense = (expuid: string) =>
         service.chargeUnits(
           CUID,
           property.pid,
           {
             itemKey: ITEM.diesel,
             description: 'Diesel from expense',
-            expenseId,
+            expuid,
             charges: [{ accountId: tenant.lease.luid, amountInCents: 40000 }],
           },
           MANAGER_ID
         );
 
-      await expect(chargeWithExpense(foreignExpense._id.toString())).rejects.toThrow(NotFoundError);
-      await expect(chargeWithExpense(deletedExpense._id.toString())).rejects.toThrow(NotFoundError);
+      await expect(chargeWithExpense(foreignExpense.expuid)).rejects.toThrow(NotFoundError);
+      await expect(chargeWithExpense(deletedExpense.expuid)).rejects.toThrow(NotFoundError);
       expect(await FacilityLedgerEntry.countDocuments()).toBe(0);
     });
   });
@@ -1570,6 +1573,101 @@ describe('FacilityService (integration)', () => {
           sub: MANAGER_ID,
         })
       ).rejects.toThrow(NotFoundError);
+    });
+  });
+
+  describe('listChargeBatches', () => {
+    it('should list staff rounds newest first and leave out automatic and deleted charges', async () => {
+      const first = await createTenantWithLease(property);
+      const second = await createTenantWithLease(property);
+
+      const { batchId: removedBatch } = await chargeDiesel([
+        { accountId: first.lease.luid, amountInCents: 1000 },
+      ]);
+      await service.deleteChargeBatch(CUID, property.pid, removedBatch, MANAGER_ID);
+      const { batchId: dieselBatch } = await chargeDiesel([
+        { accountId: first.lease.luid, amountInCents: 4000 },
+        { accountId: second.lease.luid, amountInCents: 6000 },
+      ]);
+      const { batchId: meterBatch } = await service.recordMeterReadings(
+        CUID,
+        property.pid,
+        { itemKey: ITEM.water, readings: [{ accountId: first.lease.luid, currentReading: 10 }] },
+        MANAGER_ID
+      );
+      // Automatic fixed charges have no batch and can't be edited here
+      await service.chargeFixedItemsForPeriod(
+        service.leaseToAccount(first.lease),
+        property,
+        new Date('2026-04-15T00:00:00')
+      );
+
+      const rounds = await service.listChargeBatches(CUID, property.pid, STAFF_READER);
+
+      expect(rounds.map((round) => round.batchId)).toEqual([meterBatch, dieselBatch]);
+      expect(rounds[0].isMeterRound).toBe(true);
+      const diesel = rounds[1];
+      expect(diesel).toMatchObject({
+        isMeterRound: false,
+        itemKey: ITEM.diesel,
+        description: 'Diesel purchase',
+        totalInCents: 10000,
+        expuid: null,
+      });
+      expect(diesel.charges).toEqual(
+        expect.arrayContaining([
+          { accountId: first.lease.luid, amountInCents: 4000 },
+          { accountId: second.lease.luid, amountInCents: 6000 },
+        ])
+      );
+    });
+
+    it('should forbid tenants from listing charge rounds', async () => {
+      const tenant = await createTenantWithLease(property);
+
+      await expect(
+        service.listChargeBatches(CUID, property.pid, {
+          role: ROLES.TENANT,
+          sub: tenant.userId.toString(),
+        })
+      ).rejects.toThrow(ForbiddenError);
+    });
+  });
+
+  describe('sendTopUpReminder', () => {
+    it('should notify the wallet holder with their balance and a link to their wallet', async () => {
+      const tenant = await createTenantWithLease(property);
+      await chargeDiesel([{ accountId: tenant.lease.luid, amountInCents: 7000 }]);
+      jest.clearAllMocks();
+
+      const result = await service.sendTopUpReminder(
+        CUID,
+        property.pid,
+        tenant.lease.luid,
+        MANAGER_ID
+      );
+
+      expect(result).toEqual({ sent: true });
+      expect(notificationService.createNotification).toHaveBeenCalledTimes(1);
+      const [, , payload] = notificationService.createNotification.mock.calls[0];
+      expect(payload.recipient).toBe(tenant.userId.toString());
+      expect(payload.metadata).toMatchObject({
+        balanceInCents: -7000,
+        facilityReminder: true,
+      });
+      expect(payload.actionUrl).toContain(`/tenants/${CUID}/${tenant.userId}/facility`);
+      // Nothing is billed by a reminder
+      expect(await balanceOf(tenant.lease)).toBe(-7000);
+    });
+
+    it('should reject a wallet that is not on this property', async () => {
+      const otherProperty = await createFacilityProperty();
+      const elsewhere = await createTenantWithLease(otherProperty);
+
+      await expect(
+        service.sendTopUpReminder(CUID, property.pid, elsewhere.lease.luid, MANAGER_ID)
+      ).rejects.toThrow(BadRequestError);
+      expect(notificationService.createNotification).not.toHaveBeenCalled();
     });
   });
 

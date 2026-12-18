@@ -8,6 +8,7 @@ import { BaseDAO } from './baseDAO';
 import { IFindOptions } from './interfaces/baseDAO.interface';
 import {
   IFacilityCategoryTotal,
+  IFacilityChargeBatch,
   IFacilityLedgerDAO,
 } from './interfaces/facilityLedgerDAO.interface';
 
@@ -216,6 +217,62 @@ export class FacilityLedgerDAO
    * round) so it can be replaced. Only manager-entered rows carry a batchId — the cron's
    * fixed-item charges don't, so they can never be deleted (and re-created) this way.
    */
+  /**
+   * Recent charge rounds staff entered on a property, so they can be edited or removed.
+   * Automatic fixed charges have no batchId and are left out.
+   */
+  async listChargeBatches(
+    cuid: string,
+    propertyId: string,
+    limit = 20
+  ): Promise<IFacilityChargeBatch[]> {
+    try {
+      const rows = (await this.aggregate([
+        {
+          $match: {
+            cuid,
+            propertyId: new Types.ObjectId(propertyId),
+            type: 'charge',
+            batchId: { $type: 'string' },
+            deletedAt: null,
+          },
+        },
+        {
+          $group: {
+            _id: '$batchId',
+            itemKey: { $first: '$itemKey' },
+            description: { $first: '$description' },
+            createdAt: { $max: '$createdAt' },
+            sourceExpenseId: { $first: '$sourceExpenseId' },
+            isMeterRound: { $max: { $cond: [{ $ifNull: ['$meterReading', false] }, true, false] } },
+            // Charges are stored negative; rounds show the money charged as positive figures
+            totalInCents: { $sum: { $multiply: ['$amountInCents', -1] } },
+            charges: {
+              $push: {
+                accountId: '$accountId',
+                amountInCents: { $multiply: ['$amountInCents', -1] },
+              },
+            },
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: limit },
+      ])) as unknown as ({
+        _id: string;
+        sourceExpenseId?: Types.ObjectId | null;
+      } & Omit<IFacilityChargeBatch, 'batchId' | 'sourceExpenseId'>)[];
+
+      return rows.map(({ _id, sourceExpenseId, ...row }) => ({
+        ...row,
+        batchId: _id,
+        sourceExpenseId: sourceExpenseId ? sourceExpenseId.toString() : null,
+      }));
+    } catch (error: any) {
+      this.log.error({ error, cuid, propertyId }, 'Error listing facility charge rounds');
+      throw this.throwErrorHandler(error);
+    }
+  }
+
   async softDeleteBatch(cuid: string, propertyId: string, batchId: string): Promise<number> {
     try {
       const result = await this.updateMany(

@@ -58,10 +58,8 @@ export const FacilityValidations = {
   unitCharges: z.object({
     itemKey: shortUidString,
     description: z.string().trim().min(1).max(300),
-    expenseId: z
-      .string()
-      .regex(/^[a-f\d]{24}$/i, 'Invalid expense')
-      .optional(),
+    // The expense's public id (expuid), as the expense screens show it
+    expuid: shortUidString.optional(),
     charges: z
       .array(
         z.object({
@@ -101,6 +99,7 @@ export const FacilityValidations = {
 
   // Multipart form fields sent with the meter photo
   meterScan: z.object({ accountId: shortUidString, itemKey: shortUidString }),
+  topUpReminder: z.object({ accountId: shortUidString }),
 
   clientSetting: z.object({ enabled: z.boolean() }),
 

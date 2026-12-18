@@ -1228,7 +1228,9 @@
       "payBackTitle": "Solde des charges communes à rembourser",
       "payBackMessage": "{{unit}} est parti avec {{amount}} restant dans son portefeuille de charges communes. Veuillez rembourser ce montant au locataire, hors plateforme ou via un remboursement sur la plateforme.",
       "topUpRefundedTitle": "Recharge des charges communes remboursée",
-      "topUpRefundedMessage": "Une recharge des charges communes de {{amount}} pour {{unit}} a été remboursée, mais le portefeuille l'inclut toujours. Vérifiez le portefeuille et ajoutez un ajustement, ou récupérez le montant auprès du locataire."
+      "topUpRefundedMessage": "Une recharge des charges communes de {{amount}} pour {{unit}} a été remboursée, mais le portefeuille l'inclut toujours. Vérifiez le portefeuille et ajoutez un ajustement, ou récupérez le montant auprès du locataire.",
+      "reminderTitle": "Rappel de recharge des charges communes",
+      "reminderMessage": "Votre gestionnaire vous rappelle que le solde des charges communes pour {{unit}} est de {{balance}}. Veuillez recharger depuis Paiements."
     },
     "descriptions": {
       "topUp": "Recharge des charges communes",
@@ -1244,7 +1246,8 @@
       "settingsUpdated": "Paramètres des charges communes mis à jour.",
       "batchDeleted": "Charges supprimées.",
       "ownerBillingUpdated": "Facturation des services du propriétaire mise à jour",
-      "clientSettingUpdated": "Paramètre du portefeuille de services mis à jour"
+      "clientSettingUpdated": "Paramètre du portefeuille de services mis à jour",
+      "reminderSent": "Rappel envoyé."
     }
   }
 }

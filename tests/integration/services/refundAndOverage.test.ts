@@ -403,7 +403,10 @@ describe('SubscriptionWebhookService — manual record overage period (integrati
 
     expect(mockGateway.createInvoiceItem).toHaveBeenCalledWith(
       'stripe',
-      expect.objectContaining({ amountInCents: 150 })
+      expect.objectContaining({
+        amountInCents: 150,
+        description: expect.not.stringContaining('0 record(s)'),
+      })
     );
   });
 

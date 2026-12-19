@@ -1270,7 +1270,9 @@ export class PaymentService implements ICronProvider {
     const quota = this.subscriptionPlanConfig.getManualRecordQuota(subscription.planName);
     const periodStart = subscription.manualRecords?.periodStart;
     if (!periodStart || dayjs().isAfter(dayjs(periodStart).add(1, 'month'))) {
-      // Atomic claim on the stored periodStart so concurrent requests reset only once
+      // Atomic claim on the stored periodStart so concurrent requests reset only once.
+      // The result is deliberately not checked: if another request already reset the month,
+      // incrementUsageCounterIfUnder below still enforces the quota atomically.
       await this.subscriptionDAO.setUsageFields(
         { _id: subscription._id, 'manualRecords.periodStart': periodStart ?? null },
         { [field]: 0, 'manualRecords.periodStart': new Date() }

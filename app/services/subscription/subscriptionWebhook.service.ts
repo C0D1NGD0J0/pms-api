@@ -420,9 +420,14 @@ export class SubscriptionWebhookService {
     const totalCents = overageCount * feeCents + carriedOverCents;
     if (totalCents === 0 || !previousPeriod.billing?.customerId) return;
 
-    let description = `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ ${FinancialCalculator.formatCurrency(feeCents, currency.toUpperCase())} each`;
-    if (carriedOverCents > 0) {
-      description += ` (includes ${FinancialCalculator.formatCurrency(carriedOverCents, currency.toUpperCase())} not billed last period)`;
+    const displayCurrency = currency.toUpperCase();
+    const carriedOverText = `${FinancialCalculator.formatCurrency(carriedOverCents, displayCurrency)} not billed last period`;
+    let description =
+      overageCount > 0
+        ? `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ ${FinancialCalculator.formatCurrency(feeCents, displayCurrency)} each`
+        : `Manual payment record overage: ${carriedOverText}`;
+    if (overageCount > 0 && carriedOverCents > 0) {
+      description += ` (includes ${carriedOverText})`;
     }
 
     const result = await this.paymentGatewayService.createInvoiceItem(

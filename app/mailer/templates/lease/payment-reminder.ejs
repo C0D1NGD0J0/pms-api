@@ -22,7 +22,7 @@
       <%- include("../shared/html/_detail-table", { rows: [
         { label: "Property", value: propertyAddress },
         { label: "Amount Due", value: '<span style="font-size: 20px; font-weight: 700; color: #062f4f;">' + amountDue + '</span>' },
-        { label: "Due Date", value: '<span style="font-weight: 600;">' + dueDate + '</span>' },
+        { label: "Due Date", value: '<span style="color: #dc2626; font-weight: 600;">' + dueDate + '</span>' },
         ...(_method ? [{ label: "Payment Method", value: _method }] : [])
       ]}) %>
     </td>

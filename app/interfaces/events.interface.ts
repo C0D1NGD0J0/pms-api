@@ -60,6 +60,7 @@ export enum EventTypes {
   GUEST_PASS_ACKNOWLEDGED = 'guestPass:acknowledged',
   INSPECTION_AI_ANALYZED = 'inspection:ai:analyzed',
   PAYMENT_PROOF_REJECTED = 'payment:proof:rejected',
+  RENT_PAYMENT_REMINDER = 'rent:payment:reminder',
   DEPOSIT_REFUND_FAILED = 'deposit:refund:failed',
   PAYMENT_REFUND_FAILED = 'payment:refund:failed',
   PAD_MANDATE_CONFIRMED = 'pad:mandate:confirmed',
@@ -190,6 +191,7 @@ export type EventPayloadMap = {
   [EventTypes.PAYMENT_METHOD_SETUP_COMPLETED]: PaymentMethodSetupCompletedPayload;
   [EventTypes.PAD_MANDATE_CONFIRMED]: PadMandateConfirmedPayload;
   [EventTypes.PAD_PRE_DEBIT_NOTIFICATION]: PadPreDebitNotificationPayload;
+  [EventTypes.RENT_PAYMENT_REMINDER]: RentPaymentReminderPayload;
   [EventTypes.PAD_DEBIT_INITIATED]: PadDebitInitiatedPayload;
   [EventTypes.PAYMENT_RETRIED_WITH_CARD]: PaymentRetriedWithCardPayload;
   [EventTypes.DEPOSIT_REFUND_FAILED]: DepositRefundFailedPayload;
@@ -593,6 +595,17 @@ export interface PaymentRetriedWithCardPayload {
   currency: string;
   amount: number;
   pytuid: string;
+  cuid: string;
+}
+
+/** Heads-up to a tenant who pays rent themselves (not auto-debit) that rent is due soon. */
+export interface RentPaymentReminderPayload {
+  leaseId?: string;
+  currency: string;
+  tenantId: string;
+  amount: number; // cents, including any tenant-paid fee
+  pytuid: string;
+  dueDate: Date;
   cuid: string;
 }
 

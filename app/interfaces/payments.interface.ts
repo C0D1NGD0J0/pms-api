@@ -130,6 +130,7 @@ export interface IPaymentDocument extends Document {
   isManualEntry: boolean;
   applicationFee: number; // Platform's application fee in cents (kept by platform; distinct from processingFee which is the Stripe gateway fee)
   padNoticeSentAt?: Date; // when the PAD (ACSS) pre-debit notice for this record was sent
+  reminderSentAt?: Date; // when the rent-due-soon reminder for this record was sent
   invoiceNumber: string;
   processingFee: number;
   description?: string;

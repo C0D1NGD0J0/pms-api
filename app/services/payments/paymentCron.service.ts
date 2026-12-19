@@ -120,6 +120,8 @@ const AUTO_CHARGE_BATCH_SIZE = 200;
 const CARD_PROCESSING_STALE_HOURS = 72;
 const BANK_DEBIT_PROCESSING_STALE_HOURS = 240;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// Tenants who pay rent themselves get a reminder this many days before the due date
+const RENT_REMINDER_DAYS = 3;
 
 // Local hour (client timezone) at which each timezone-scoped job runs.
 const LOCAL_HOUR = {
@@ -127,6 +129,7 @@ const LOCAL_HOUR = {
   padPreDebitNotices: 5,
   autoChargeDueRent: 6,
   autoChargeOverdueMaintenance: 10,
+  rentReminders: 9,
 };
 
 export class PaymentCronService implements ICronProvider {
@@ -328,6 +331,12 @@ export class PaymentCronService implements ICronProvider {
         LOCAL_HOUR.autoChargeOverdueMaintenance,
         'Auto-charge tenants for overdue maintenance and late-fee charges',
         (tz) => this.autoChargeOverdueMaintenancePayments(tz)
+      ),
+      this.buildLocalHourJob(
+        'payment.rent-reminders',
+        LOCAL_HOUR.rentReminders,
+        'Remind tenants who pay rent themselves (not auto-debit) that rent is due soon',
+        (tz) => this.sendRentReminders(tz)
       ),
     ];
 
@@ -1317,6 +1326,75 @@ export class PaymentCronService implements ICronProvider {
     }
 
     this.log.info({ sent, checked, timezone: tz }, '[Cron] PAD pre-debit notices complete');
+  }
+
+  /**
+   * Daily cron (9 AM client time): emails a reminder to each tenant whose rent is due within
+   * RENT_REMINDER_DAYS and who pays it themselves. Auto-debit tenants are skipped — they are
+   * charged automatically (and Canadian bank debits already get the PAD pre-debit notice).
+   * Each charge is reminded once; reminderSentAt is claimed atomically before emitting.
+   */
+  private async sendRentReminders(timezone?: string): Promise<void> {
+    const tz = timezone ?? 'UTC';
+    const cuidFilter = await this.buildCuidFilter(timezone);
+    const today = dayjs.utc(localCalendarDay(new Date(), tz));
+
+    const filter = {
+      paymentType: PaymentRecordType.RENT,
+      status: PaymentRecordStatus.PENDING,
+      isManualEntry: { $ne: true },
+      reminderSentAt: null,
+      lease: { $ne: null },
+      dueDate: { $gte: today.toDate(), $lt: today.add(RENT_REMINDER_DAYS + 1, 'day').toDate() },
+      'dispute.status': { $nin: OPEN_DISPUTE_STATUSES },
+      deletedAt: null,
+      ...cuidFilter,
+    };
+
+    const leaseCache = new Map<string, ILeaseDocument | null>();
+    let sent = 0;
+    let checked = 0;
+
+    for await (const batch of this.iteratePaymentBatches(filter)) {
+      for (const payment of batch) {
+        checked++;
+        try {
+          const leaseId = payment.lease!.toString();
+          if (!leaseCache.has(leaseId)) {
+            leaseCache.set(
+              leaseId,
+              await this.leaseDAO.findFirst({ _id: new Types.ObjectId(leaseId), deletedAt: null })
+            );
+          }
+          const lease = leaseCache.get(leaseId);
+          if (!lease || this.isAutoDebitLease(lease)) continue;
+
+          const claimed = await this.paymentDAO.update(
+            { _id: payment._id, reminderSentAt: null, deletedAt: null },
+            { $set: { reminderSentAt: new Date() } }
+          );
+          if (!claimed) continue;
+
+          this.emitterService.emit(EventTypes.RENT_PAYMENT_REMINDER, {
+            cuid: payment.cuid,
+            pytuid: payment.pytuid,
+            tenantId: payment.tenant.toString(),
+            leaseId,
+            amount: payment.baseAmount + (payment.tenantFee ?? 0),
+            currency: payment.currency,
+            dueDate: payment.dueDate,
+          });
+          sent++;
+        } catch (err: any) {
+          this.log.error(
+            { err: err?.message, pytuid: payment.pytuid },
+            '[Cron] Failed to send rent reminder'
+          );
+        }
+      }
+    }
+
+    this.log.info({ sent, checked, timezone: tz }, '[Cron] Rent reminders complete');
   }
 
   private async isOnlinePaymentsEnabled(

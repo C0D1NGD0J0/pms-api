@@ -131,7 +131,7 @@ export const TEMPLATE_HERO_CONFIG: Record<string, HeroConfig> = {
   [MailType.LEASE_PAYMENT_REMINDER]: {
     icon: '&#x1F511;',
     title: 'Payment Reminder',
-    subtitle: 'Your rent payment is due',
+    subtitle: 'Your rent is due soon',
   },
 
   // Payment

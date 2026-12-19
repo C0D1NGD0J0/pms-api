@@ -19,6 +19,7 @@ import {
   handlePaymentRetriedWithCard,
   handlePaymentRequestCreated,
   handlePaymentProofRejected,
+  handleRentPaymentReminder,
   handleDepositRefundFailed,
   handlePaymentRefundFailed,
   handlePadMandateConfirmed,
@@ -427,6 +428,77 @@ describe('handlePadPreDebitNotification', () => {
     expect(html).toContain('ending in 6789');
     expect(text).toContain('Reference: PYT1');
     expect(text).toContain('www.payments.ca');
+  });
+});
+
+describe('handleRentPaymentReminder', () => {
+  const reminder = {
+    cuid: CUID,
+    pytuid: 'PYT1',
+    tenantId: tenantProfileId.toString(),
+    leaseId: leaseId.toString(),
+    amount: 210000,
+    currency: 'CAD',
+    dueDate: new Date(Date.UTC(2026, 7, 1)),
+  };
+
+  it('emails the tenant the amount, due date, how to pay and the late fee', async () => {
+    const ctx = buildCtx({
+      lease: {
+        property: { address: '12 Elm St, Toronto, ON' },
+        fees: {
+          acceptedPaymentMethod: 'e-transfer',
+          paymentInstructions: 'Send to rent@mapleridge.example',
+          lateFeeType: 'fixed',
+          lateFeeAmount: 5000,
+          lateFeeDays: 5,
+        },
+      },
+    });
+    await handleRentPaymentReminder(ctx, reminder);
+
+    const email = emailCall(ctx, 'rentPaymentReminder');
+    expect(email.to).toBe('tenant@example.com');
+    expect(email.emailType).toBe(MailType.LEASE_PAYMENT_REMINDER);
+    expect(email.data).toEqual(
+      expect.objectContaining({
+        tenantName: 'Jane',
+        propertyAddress: '12 Elm St, Toronto, ON',
+        amountDue: 'CA$2,100.00',
+        dueDate: 'Aug 1, 2026',
+        paymentMethod: 'E-transfer',
+        paymentInstructions: 'Send to rent@mapleridge.example',
+        lateFee: 'CA$50.00',
+        lateFeeDate: 'Aug 6, 2026',
+        propertyManagerEmail: 'billing@mapleridge.example',
+      })
+    );
+
+    const { html, text } = await renderTemplate('lease', 'payment-reminder', email.data);
+    expect(html).toContain('Send to rent@mapleridge.example');
+    expect(html).toContain('CA$50.00');
+    expect(text).toContain('Amount Due: CA$2,100.00');
+  });
+
+  it('leaves out the late fee notice when the lease has none', async () => {
+    const ctx = buildCtx({
+      lease: { property: { address: '12 Elm St' }, fees: { acceptedPaymentMethod: 'cash' } },
+    });
+    await handleRentPaymentReminder(ctx, reminder);
+
+    const email = emailCall(ctx, 'rentPaymentReminder');
+    expect(email.data.lateFee).toBe('');
+    const { html } = await renderTemplate('lease', 'payment-reminder', email.data);
+    expect(html).not.toContain('late fee');
+  });
+
+  it('sends nothing when the tenant has no email', async () => {
+    const ctx = buildCtx();
+    await handleRentPaymentReminder(ctx, {
+      ...reminder,
+      tenantId: new Types.ObjectId().toString(),
+    });
+    expect(ctx.emailQueue.addToEmailQueue).not.toHaveBeenCalled();
   });
 });
 

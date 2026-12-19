@@ -1,4 +1,6 @@
+import dayjs from 'dayjs';
 import { Types } from 'mongoose';
+import utc from 'dayjs/plugin/utc';
 import { envVariables } from '@shared/config';
 import { FinancialCalculator } from '@utils/financial';
 import { MailType } from '@interfaces/utils.interface';
@@ -17,6 +19,7 @@ import {
   PaymentRetriedWithCardPayload,
   PaymentRequestCreatedPayload,
   PaymentProofRejectedPayload,
+  RentPaymentReminderPayload,
   DepositRefundFailedPayload,
   PaymentRefundFailedPayload,
   PadMandateConfirmedPayload,
@@ -50,6 +53,8 @@ import {
   getPayeeDetails,
   MGMT_ROLES,
 } from './notification.helpers';
+
+dayjs.extend(utc);
 
 const DEFAULT_PAD_NOTICE_DAYS = 10;
 
@@ -443,6 +448,81 @@ export async function handlePadPreDebitNotification(
     ctx.log.info({ tenantId, cuid, pytuid }, 'PAD pre-debit notification email queued');
   } catch (error) {
     ctx.log.error('Error handling PAD pre-debit notification', { error, payload });
+  }
+}
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  'e-transfer': 'E-transfer',
+  'bank-transfer': 'Bank transfer',
+  check: 'Cheque',
+  cash: 'Cash',
+};
+
+/**
+ * Rent-due-soon email for a tenant who pays rent themselves (the cron skips auto-debit
+ * leases). Shows the landlord's own payment instructions and the lease's late fee, if any.
+ */
+export async function handleRentPaymentReminder(
+  ctx: INotificationContext,
+  payload: RentPaymentReminderPayload
+): Promise<void> {
+  try {
+    const { tenantId, cuid, pytuid, amount, dueDate, leaseId } = payload;
+
+    const tenant = await resolveTenantRecipient(ctx, tenantId);
+    if (!tenant?.email) {
+      ctx.log.warn({ tenantId, cuid, pytuid }, 'Rent reminder: tenant email not found');
+      return;
+    }
+
+    const lease: any =
+      leaseId && ctx.leaseDAO
+        ? await ctx.leaseDAO.findFirst({ _id: new Types.ObjectId(leaseId) })
+        : null;
+    const fees = lease?.fees ?? {};
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    const client = await ctx.clientDAO.getClientByCuid(cuid);
+    const payee = await getPayeeDetails(ctx, cuid);
+
+    const due = dayjs.utc(dueDate).startOf('day');
+    const daysUntilDue = Math.max(0, due.diff(dayjs.utc().startOf('day'), 'day'));
+    const lateFee =
+      fees.lateFeeType === 'percentage' && fees.lateFeePercentage
+        ? `${fees.lateFeePercentage}% of the rent`
+        : fees.lateFeeAmount
+          ? formatNoticeAmount(fees.lateFeeAmount, currency)
+          : '';
+    const addr = lease?.property?.address;
+
+    ctx.emailQueue.addToEmailQueue('rentPaymentReminder', {
+      to: tenant.email,
+      requestId: ctx.requestId,
+      emailType: MailType.LEASE_PAYMENT_REMINDER,
+      subject: '',
+      data: {
+        tenantName: tenant.firstName,
+        propertyAddress: (typeof addr === 'string' ? addr : addr?.fullAddress) || 'your home',
+        amountDue: formatNoticeAmount(amount, currency),
+        // Rent due dates are stored as UTC calendar days — format them in UTC
+        dueDate: due.format('MMM D, YYYY'),
+        daysUntilDue,
+        paymentMethod: PAYMENT_METHOD_LABELS[fees.acceptedPaymentMethod] || '',
+        paymentInstructions: fees.paymentInstructions || '',
+        paymentUrl:
+          client?.settings?.tenantFeatures?.onlinePayments === false
+            ? ''
+            : buildTenantPaymentsUrl(cuid, tenant, pytuid),
+        lateFee,
+        lateFeeDate: lateFee ? due.add(fees.lateFeeDays || 5, 'day').format('MMM D, YYYY') : '',
+        propertyManagerName: payee.name,
+        propertyManagerEmail: payee.email,
+        propertyManagerPhone: payee.phone,
+      },
+    });
+
+    ctx.log.info({ tenantId, cuid, pytuid }, 'Rent reminder email queued');
+  } catch (error) {
+    ctx.log.error('Error handling rent payment reminder', { error, payload });
   }
 }
 

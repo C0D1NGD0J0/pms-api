@@ -133,6 +133,13 @@ const OPEN_CHARGE_STATUSES: PaymentRecordStatus[] = [
 
 const MANUAL_ENTRY_VOID_ROLES: string[] = [ROLES.ROOT_ADMIN, ...ROLE_GROUPS.MANAGEMENT_ROLES];
 
+const propertyLabel = (property?: {
+  address?: string | { fullAddress?: string };
+  name?: string;
+}): string | undefined =>
+  (typeof property?.address === 'string' ? property.address : property?.address?.fullAddress) ||
+  property?.name;
+
 export class PaymentService implements ICronProvider {
   private readonly log: Logger;
   private readonly payoutAccountService: PayoutAccountService;
@@ -374,8 +381,6 @@ export class PaymentService implements ICronProvider {
       const isPlatformAdmin = role === 'root-admin';
 
       const cleanItems = (result.items as unknown as IPaymentPopulated[]).map((payment) => {
-        const addr = payment.lease?.property?.address;
-        const addressStr = typeof addr === 'string' ? addr : (addr?.fullAddress ?? '');
         return {
           pytuid: payment.pytuid,
           tenant: payment.tenant
@@ -387,19 +392,12 @@ export class PaymentService implements ICronProvider {
                   'Unknown Tenant',
               }
             : null,
-          property: (() => {
-            if (payment.lease?.property?.name) return payment.lease.property.name;
-            if (addressStr) return addressStr;
-            const mrProp = (payment as any).maintenanceRequest?.propertyId;
-            if (mrProp) {
-              const mrAddr =
-                typeof mrProp.address === 'string' ? mrProp.address : mrProp.address?.fullAddress;
-              return mrAddr || mrProp.name || 'Unknown Property';
-            }
-            const directProperty = (payment as any).propertyId;
-            if (directProperty?.name) return directProperty.name;
-            return 'Unknown Property';
-          })(),
+          // Address first for every kind of charge, so one property is one row in the list
+          property:
+            propertyLabel(payment.lease?.property) ||
+            propertyLabel((payment as any).maintenanceRequest?.propertyId) ||
+            propertyLabel((payment as any).propertyId) ||
+            'Unknown Property',
           amount: payment.baseAmount,
           baseAmount: payment.baseAmount,
           applicationFee: payment.applicationFee || 0,

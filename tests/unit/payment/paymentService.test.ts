@@ -1239,6 +1239,26 @@ describe('PaymentService - listPayments (tenant scope)', () => {
     );
   });
 
+  it('labels every charge on a property with its address, whatever the charge type', async () => {
+    const address = { fullAddress: '235 Queens Quay West, Toronto' };
+    mockPaymentDAO.list.mockResolvedValue({
+      items: [
+        { pytuid: 'RENT', lease: { property: { address } } },
+        { pytuid: 'BILL', propertyId: { name: 'Harbourfront Lofts', address } },
+        { pytuid: 'NAMED', propertyId: { name: 'Harbourfront Lofts' } },
+      ],
+      pagination: null,
+    } as any);
+
+    const result = await paymentService.listPayments(CUID, {}, staffContext);
+
+    expect(result.data.items.map((item: any) => item.property)).toEqual([
+      address.fullAddress,
+      address.fullAddress,
+      'Harbourfront Lofts',
+    ]);
+  });
+
   it('fails closed when the requesting tenant has no profile', async () => {
     mockProfileDAO.findFirst.mockResolvedValue(null);
     const tenantContext = {

@@ -1381,11 +1381,20 @@ export const constructActivityFeed = (lease: ILeaseDocument): any[] => {
     });
   }
 
+  if (lease.eSignature?.sentAt) {
+    activities.push({
+      type: 'sent',
+      description: 'Lease sent for signature',
+      timestamp: lease.eSignature.sentAt,
+    });
+  }
+
   if (lease.signatures && lease.signatures.length > 0) {
     lease.signatures.forEach((signature) => {
       activities.push({
         type: 'signed',
-        description: `Lease signed by ${signature.role}`,
+        // Roles are stored snake_case ('property_manager')
+        description: `Lease signed by ${signature.role.replace(/_/g, ' ')}`,
         timestamp: signature.signedAt,
         user: signature.userId,
         role: signature.role,
@@ -1399,6 +1408,15 @@ export const constructActivityFeed = (lease: ILeaseDocument): any[] => {
       type: 'signed',
       description: 'Lease signed by all parties',
       timestamp: lease.signedDate,
+    });
+  }
+
+  if (lease.activatedAt) {
+    activities.push({
+      type: 'activated',
+      description: 'Lease activated',
+      timestamp: lease.activatedAt,
+      user: lease.activatedBy,
     });
   }
 

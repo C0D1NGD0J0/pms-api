@@ -19,6 +19,7 @@ import {
   validateAnnualLeaseTerm,
   applyRentFrequencyRules,
   rejectRestrictedFields,
+  constructActivityFeed,
   getLeaseMarketAddress,
   buildManualSignatures,
   filterDocumentsByRole,
@@ -809,5 +810,32 @@ describe('filterLeaseByRole — requests and signatures', () => {
   it('keeps signatures and internal notes from tenants', () => {
     expect(filter(IUserRole.TENANT).signatures).toBeUndefined();
     expect(filter(IUserRole.TENANT).internalNotes).toBeUndefined();
+  });
+});
+
+describe('constructActivityFeed', () => {
+  const day = (n: number) => new Date(Date.UTC(2026, 4, n));
+  const lease = {
+    status: LeaseStatus.ACTIVE,
+    createdAt: day(1),
+    approvalDetails: [{ action: 'approved', timestamp: day(2) }],
+    eSignature: { sentAt: day(3) },
+    signatures: [
+      { role: 'tenant', signedAt: day(5) },
+      { role: 'property_manager', signedAt: day(6) },
+    ],
+    activatedAt: day(6),
+    duration: {},
+  } as any;
+
+  it('tells the lease history newest first, with readable signer roles', () => {
+    expect(constructActivityFeed(lease).map((a) => a.description)).toEqual([
+      'Lease signed by property manager',
+      'Lease activated',
+      'Lease signed by tenant',
+      'Lease sent for signature',
+      'Lease approved',
+      'Lease created',
+    ]);
   });
 });

@@ -105,6 +105,7 @@ import {
   handlePaymentRetriedWithCard,
   handlePaymentRequestCreated,
   handlePaymentProofRejected,
+  handleRentPaymentReminder,
   handleDepositRefundFailed,
   handlePaymentRefundFailed,
   handlePadMandateConfirmed,
@@ -1609,6 +1610,9 @@ export class NotificationService {
     );
     this.emitterService.on(EventTypes.PAD_PRE_DEBIT_NOTIFICATION, (p) =>
       handlePadPreDebitNotification(ctx, p)
+    );
+    this.emitterService.on(EventTypes.RENT_PAYMENT_REMINDER, (p) =>
+      handleRentPaymentReminder(ctx, p)
     );
     this.emitterService.on(EventTypes.PAD_DEBIT_INITIATED, (p) => handlePadDebitInitiated(ctx, p));
     this.emitterService.on(EventTypes.PAYMENT_RETRIED_WITH_CARD, (p) =>

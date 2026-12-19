@@ -279,8 +279,8 @@ describe('SubscriptionWebhookService — manual record overage period (integrati
   let webhookService: SubscriptionWebhookService;
   let subscription: any;
 
-  const closePeriod = (periodStart: Date) =>
-    (webhookService as any).closeManualRecordPeriod(subscription, periodStart);
+  const closePeriod = (periodStart: Date, currency?: string) =>
+    (webhookService as any).closeManualRecordPeriod(subscription, periodStart, currency);
 
   const storedCounter = async () =>
     ((await Subscription.collection.findOne({ cuid: CUID })) as any).manualRecords;
@@ -315,7 +315,11 @@ describe('SubscriptionWebhookService — manual record overage period (integrati
       'stripe',
       expect.objectContaining({ customerId: 'cus_1', amountInCents: 150 })
     );
-    expect(await storedCounter()).toEqual({ countThisPeriod: 0, periodStart: PERIOD_2 });
+    expect(await storedCounter()).toEqual({
+      countThisPeriod: 0,
+      periodStart: PERIOD_2,
+      unbilledOverageCents: 0,
+    });
   });
 
   it('does nothing when the update is for the same billing period (plan/seat/status change)', async () => {
@@ -341,7 +345,11 @@ describe('SubscriptionWebhookService — manual record overage period (integrati
     await closePeriod(PERIOD_2);
 
     expect(mockGateway.createInvoiceItem).not.toHaveBeenCalled();
-    expect(await storedCounter()).toEqual({ countThisPeriod: 0, periodStart: PERIOD_2 });
+    expect(await storedCounter()).toEqual({
+      countThisPeriod: 0,
+      periodStart: PERIOD_2,
+      unbilledOverageCents: 0,
+    });
   });
 
   it('never bills overage for many records when the plan quota is unlimited (-1)', async () => {
@@ -350,7 +358,56 @@ describe('SubscriptionWebhookService — manual record overage period (integrati
     await closePeriod(PERIOD_2);
 
     expect(mockGateway.createInvoiceItem).not.toHaveBeenCalled();
-    expect(await storedCounter()).toEqual({ countThisPeriod: 0, periodStart: PERIOD_2 });
+    expect(await storedCounter()).toEqual({
+      countThisPeriod: 0,
+      periodStart: PERIOD_2,
+      unbilledOverageCents: 0,
+    });
+  });
+
+  it('bills the overage in the subscription currency', async () => {
+    await closePeriod(PERIOD_2, 'cad');
+
+    expect(mockGateway.createInvoiceItem).toHaveBeenCalledWith(
+      'stripe',
+      expect.objectContaining({ currency: 'cad', amountInCents: 150 })
+    );
+  });
+
+  it('keeps the overage when Stripe fails and bills it with the next period', async () => {
+    mockGateway.createInvoiceItem.mockResolvedValueOnce({ success: false, message: 'down' });
+
+    await closePeriod(PERIOD_2);
+    expect((await storedCounter()).unbilledOverageCents).toBe(150);
+
+    await Subscription.collection.updateOne(
+      { cuid: CUID },
+      { $set: { 'manualRecords.countThisPeriod': 3 } }
+    );
+    await closePeriod(new Date('2026-11-01T00:00:00Z'));
+
+    expect(mockGateway.createInvoiceItem).toHaveBeenLastCalledWith(
+      'stripe',
+      expect.objectContaining({ amountInCents: 200 })
+    );
+    expect((await storedCounter()).unbilledOverageCents).toBe(0);
+  });
+
+  it('bills carried-over overage even when the new period stayed within quota', async () => {
+    await Subscription.collection.updateOne(
+      { cuid: CUID },
+      { $set: { 'manualRecords.countThisPeriod': 1, 'manualRecords.unbilledOverageCents': 150 } }
+    );
+
+    await closePeriod(PERIOD_2);
+
+    expect(mockGateway.createInvoiceItem).toHaveBeenCalledWith(
+      'stripe',
+      expect.objectContaining({
+        amountInCents: 150,
+        description: expect.not.stringContaining('0 record(s)'),
+      })
+    );
   });
 
   it('counts concurrent manual records atomically with $inc', async () => {

@@ -130,6 +130,7 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
     manualRecords: {
       countThisPeriod: { type: Number, default: 0 },
       periodStart: { type: Date, default: Date.now },
+      unbilledOverageCents: { type: Number, default: 0 },
     },
     reportGenerationUsage: {
       countThisPeriod: { type: Number, default: 0 },

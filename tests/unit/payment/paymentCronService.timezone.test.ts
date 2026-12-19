@@ -3,6 +3,8 @@ jest.mock('@shared/middlewares', () => ({
 }));
 jest.mock('@di/index', () => ({ container: {} }));
 
+import { Types } from 'mongoose';
+import { EventTypes } from '@interfaces/events.interface';
 import { PaymentRecordType } from '@interfaces/payments.interface';
 import { PaymentCronService, localCalendarDay } from '@services/payments/paymentCron.service';
 
@@ -26,6 +28,8 @@ const makeMocks = () => {
   } as any;
 
   const noop = {} as any;
+  const emitterService = { emit: jest.fn(), on: jest.fn() } as any;
+  const leaseDAO = { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any;
 
   const service = new PaymentCronService({
     paystackPaymentService: {} as any,
@@ -34,7 +38,7 @@ const makeMocks = () => {
     paystackService: {} as any,
     paymentProcessorDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
     subscriptionPlanConfig: noop,
-    emitterService: { emit: jest.fn(), on: jest.fn() } as any,
+    emitterService,
     subscriptionDAO: noop,
     smsService: { sendToUser: jest.fn() } as any,
     invoiceDAO: noop,
@@ -42,10 +46,10 @@ const makeMocks = () => {
     profileDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
     paymentDAO,
     clientDAO,
-    leaseDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve(null)) } as any,
+    leaseDAO,
   });
 
-  return { service, paymentDAO, clientDAO };
+  return { service, paymentDAO, clientDAO, leaseDAO, emitterService };
 };
 
 const findJob = async (service: PaymentCronService, name: string) => {
@@ -54,6 +58,98 @@ const findJob = async (service: PaymentCronService, name: string) => {
   if (!job) throw new Error(`job ${name} not registered`);
   return job;
 };
+
+describe('PaymentCronService — rent reminders', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('reminds tenants who pay rent themselves, once, and skips auto-debit leases', async () => {
+    // 14:00 UTC in January = 9 AM in Toronto
+    jest.useFakeTimers({ now: new Date('2026-01-15T14:00:00Z') });
+    const { service, clientDAO, paymentDAO, leaseDAO, emitterService } = makeMocks();
+    clientDAO.getDistinctTimezones.mockReturnValue(Promise.resolve(['America/Toronto']));
+    clientDAO.getCuidsByTimezone.mockReturnValue(Promise.resolve([CUID_TORONTO]));
+
+    const cashLease = new Types.ObjectId();
+    const autoDebitLease = new Types.ObjectId();
+    const tenant = new Types.ObjectId();
+    const rent = (pytuid: string, lease: Types.ObjectId) => ({
+      _id: new Types.ObjectId(),
+      pytuid,
+      cuid: CUID_TORONTO,
+      lease,
+      tenant,
+      baseAmount: 150000,
+      currency: 'CAD',
+      dueDate: new Date('2026-01-18T00:00:00Z'),
+    });
+    paymentDAO.list.mockReturnValueOnce(
+      Promise.resolve({ items: [rent('PY_CASH', cashLease), rent('PY_AUTO', autoDebitLease)] })
+    );
+    leaseDAO.findFirst.mockImplementation(async ({ _id }: { _id: Types.ObjectId }) => ({
+      fees: { acceptedPaymentMethod: _id.equals(autoDebitLease) ? 'auto-debit' : 'cash' },
+    }));
+
+    await (await findJob(service, 'payment.rent-reminders.hourly')).handler();
+
+    const filter = paymentDAO.list.mock.calls[0][0];
+    expect(filter).toEqual(
+      expect.objectContaining({
+        cuid: { $in: [CUID_TORONTO] },
+        paymentType: PaymentRecordType.RENT,
+        reminderSentAt: null,
+        dueDate: {
+          $gte: new Date('2026-01-15T00:00:00Z'),
+          $lt: new Date('2026-01-19T00:00:00Z'),
+        },
+      })
+    );
+    expect(paymentDAO.update).toHaveBeenCalledTimes(1);
+    expect(paymentDAO.update.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ reminderSentAt: null })
+    );
+    expect(emitterService.emit).toHaveBeenCalledTimes(1);
+    expect(emitterService.emit).toHaveBeenCalledWith(
+      EventTypes.RENT_PAYMENT_REMINDER,
+      expect.objectContaining({
+        pytuid: 'PY_CASH',
+        tenantId: tenant.toString(),
+        leaseId: cashLease.toString(),
+        amount: 150000,
+      })
+    );
+  });
+
+  it('does not remind again when another run already claimed the charge', async () => {
+    jest.useFakeTimers({ now: new Date('2026-01-15T14:00:00Z') });
+    const { service, clientDAO, paymentDAO, leaseDAO, emitterService } = makeMocks();
+    clientDAO.getDistinctTimezones.mockReturnValue(Promise.resolve(['America/Toronto']));
+    clientDAO.getCuidsByTimezone.mockReturnValue(Promise.resolve([CUID_TORONTO]));
+    paymentDAO.list.mockReturnValueOnce(
+      Promise.resolve({
+        items: [
+          {
+            _id: new Types.ObjectId(),
+            pytuid: 'PY1',
+            cuid: CUID_TORONTO,
+            lease: new Types.ObjectId(),
+            tenant: new Types.ObjectId(),
+            baseAmount: 100,
+            currency: 'CAD',
+            dueDate: new Date('2026-01-17T00:00:00Z'),
+          },
+        ],
+      })
+    );
+    leaseDAO.findFirst.mockResolvedValue({ fees: { acceptedPaymentMethod: 'e-transfer' } });
+    paymentDAO.update.mockResolvedValue(null);
+
+    await (await findJob(service, 'payment.rent-reminders.hourly')).handler();
+
+    expect(emitterService.emit).not.toHaveBeenCalled();
+  });
+});
 
 describe('PaymentCronService — client-timezone jobs', () => {
   afterEach(() => {
@@ -72,6 +168,7 @@ describe('PaymentCronService — client-timezone jobs', () => {
         'payment.auto-charge-overdue-maintenance.hourly',
         'payment.mark-overdue.hourly',
         'payment.pad-pre-debit-notices.hourly',
+        'payment.rent-reminders.hourly',
       ]);
       hourlyJobs.forEach((job) => {
         expect(job.schedule).toBe('0 * * * *');

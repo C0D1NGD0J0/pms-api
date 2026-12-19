@@ -1158,57 +1158,59 @@ export class PaymentService implements ICronProvider {
             target.unitObjectId
           );
 
+      // A charge that was already a manual entry has been counted once — don't count it again
+      const countsTowardQuota = !chargeToSettle?.isManualEntry;
+      if (countsTowardQuota) await this.claimManualRecord(cuid);
+
       let payment: IPaymentDocument;
       let manualEntryOutcome: ManualEntryOutcome;
 
-      if (chargeToSettle) {
-        payment = await this.settleChargeWithManualPayment(
-          chargeToSettle,
-          data,
-          userId,
-          paymentSource
-        );
-        manualEntryOutcome = 'settled';
-      } else {
-        const currency =
-          target.lease?.fees?.currency || (client as any).settings?.defaultCurrency || 'USD';
+      try {
+        if (chargeToSettle) {
+          payment = await this.settleChargeWithManualPayment(
+            chargeToSettle,
+            data,
+            userId,
+            paymentSource
+          );
+          manualEntryOutcome = 'settled';
+        } else {
+          const currency =
+            target.lease?.fees?.currency || (client as any).settings?.defaultCurrency || 'USD';
 
-        payment = await this.paymentDAO.insert({
-          cuid,
-          paymentType: data.paymentType,
-          paymentMethod: data.paymentMethod,
-          lease: target.lease ? target.lease._id : undefined,
-          propertyId: target.propertyObjectId,
-          unitId: target.unitObjectId,
-          tenant: tenantProfile._id,
-          baseAmount: data.baseAmount,
-          processingFee: data.processingFee || 0,
-          currency,
-          status: PaymentRecordStatus.PAID,
-          dueDate: data.paidAt,
-          paidAt: data.paidAt,
-          period: data.period,
-          description: data.description,
-          recordedBy: new Types.ObjectId(userId),
-          isManualEntry: true,
-          ...(target.maintenanceRequestUid
-            ? { maintenanceRequestUid: target.maintenanceRequestUid }
-            : {}),
-          // Staff-initiated entries require PM/admin confirmation before considered verified
-          managerReviewRequired: paymentSource === 'staff_initiated',
-          ...(paymentSource ? { paymentSource } : {}),
-          ...(data.receipt
-            ? { receipt: { ...data.receipt, uploadedBy: new Types.ObjectId(userId) } }
-            : {}),
-        });
-        manualEntryOutcome = 'created';
-      }
-
-      // A charge that was already a manual entry has been counted once — don't count it again
-      if (!chargeToSettle?.isManualEntry) {
-        this.incrementManualRecordCount(cuid).catch((err) => {
-          this.log.error({ err, cuid }, 'Background manual record usage tracking failed');
-        });
+          payment = await this.paymentDAO.insert({
+            cuid,
+            paymentType: data.paymentType,
+            paymentMethod: data.paymentMethod,
+            lease: target.lease ? target.lease._id : undefined,
+            propertyId: target.propertyObjectId,
+            unitId: target.unitObjectId,
+            tenant: tenantProfile._id,
+            baseAmount: data.baseAmount,
+            processingFee: data.processingFee || 0,
+            currency,
+            status: PaymentRecordStatus.PAID,
+            dueDate: data.paidAt,
+            paidAt: data.paidAt,
+            period: data.period,
+            description: data.description,
+            recordedBy: new Types.ObjectId(userId),
+            isManualEntry: true,
+            ...(target.maintenanceRequestUid
+              ? { maintenanceRequestUid: target.maintenanceRequestUid }
+              : {}),
+            // Staff-initiated entries require PM/admin confirmation before considered verified
+            managerReviewRequired: paymentSource === 'staff_initiated',
+            ...(paymentSource ? { paymentSource } : {}),
+            ...(data.receipt
+              ? { receipt: { ...data.receipt, uploadedBy: new Types.ObjectId(userId) } }
+              : {}),
+          });
+          manualEntryOutcome = 'created';
+        }
+      } catch (error) {
+        if (countsTowardQuota) await this.releaseManualRecord(cuid);
+        throw error;
       }
 
       await this.completeManualMaintenancePayment(payment).catch((err) => {
@@ -1251,11 +1253,45 @@ export class PaymentService implements ICronProvider {
   }
 
   /**
-   * Counts a manual record toward the plan's quota for the current billing period.
-   * The counter is reset only by the subscription webhook when Stripe starts a new period.
+   * Counts a manual record toward the plan's quota before it is written.
+   * Paid plans may go over the quota — the overage is billed when Stripe closes the period
+   * (subscriptionWebhook.closeManualRecordPeriod). Accounts with no billing customer (Essential)
+   * can't be billed, so they are blocked at the quota instead, and their counter rolls over
+   * monthly here because no Stripe period webhook ever resets it.
    */
-  async incrementManualRecordCount(cuid: string): Promise<void> {
-    await this.subscriptionDAO.incrementUsageCounter(cuid, 'manualRecords.countThisPeriod');
+  async claimManualRecord(cuid: string): Promise<void> {
+    const field = 'manualRecords.countThisPeriod';
+    const subscription = await this.subscriptionDAO.findFirst({ cuid });
+    if (!subscription || subscription.billing?.customerId) {
+      await this.subscriptionDAO.incrementUsageCounter(cuid, field);
+      return;
+    }
+
+    const quota = this.subscriptionPlanConfig.getManualRecordQuota(subscription.planName);
+    const periodStart = subscription.manualRecords?.periodStart;
+    if (!periodStart || dayjs().isAfter(dayjs(periodStart).add(1, 'month'))) {
+      // Atomic claim on the stored periodStart so concurrent requests reset only once.
+      // The result is deliberately not checked: if another request already reset the month,
+      // incrementUsageCounterIfUnder below still enforces the quota atomically.
+      await this.subscriptionDAO.setUsageFields(
+        { _id: subscription._id, 'manualRecords.periodStart': periodStart ?? null },
+        { [field]: 0, 'manualRecords.periodStart': new Date() }
+      );
+    }
+
+    const updated = await this.subscriptionDAO.incrementUsageCounterIfUnder(cuid, field, quota);
+    if (!updated) {
+      throw new ForbiddenError({
+        message: t('payment.errors.manualRecordLimitReached', { limit: quota }),
+      });
+    }
+  }
+
+  /** Gives back a claimed manual record when the payment could not be written. */
+  private async releaseManualRecord(cuid: string): Promise<void> {
+    await this.subscriptionDAO
+      .incrementUsageCounter(cuid, 'manualRecords.countThisPeriod', -1)
+      .catch((err) => this.log.error({ err, cuid }, 'Could not release manual record claim'));
   }
 
   // Defence in depth — the route schema enforces the same rules

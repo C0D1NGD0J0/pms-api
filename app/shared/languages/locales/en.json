@@ -674,7 +674,8 @@
       "noReviewNeeded": "This payment isn't waiting for a review.",
       "onlyProofCanBeRejected": "Only a tenant's proof of payment can be rejected.",
       "notFound": "Payment not found",
-      "receiptNotPaid": "A receipt is only available once the payment is paid"
+      "receiptNotPaid": "A receipt is only available once the payment is paid",
+      "manualRecordLimitReached": "Your plan includes {{limit}} manual payment records per month. Upgrade to record more, or have tenants pay online."
     },
     "success": {
       "instantPayoutRequested": "Instant payout requested. Funds usually arrive within 30 minutes.",

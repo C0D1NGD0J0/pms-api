@@ -165,6 +165,7 @@ const PaymentSchema = new Schema<IPaymentDocument>(
     chargedAt: Date,
     cardCheckoutSessionId: String, // latest card checkout session — expired before a new one is opened
     padNoticeSentAt: Date,
+    reminderSentAt: Date,
     paidAt: Date,
     period: {
       month: {

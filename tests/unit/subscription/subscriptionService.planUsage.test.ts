@@ -404,3 +404,79 @@ describe('SubscriptionService - Plan Usage with unlimited (-1) limits', () => {
     );
   });
 });
+
+describe('SubscriptionService - Plan Usage manual records', () => {
+  const buildService = (subscription: Record<string, unknown>) => {
+    const service = new SubscriptionService({
+      subscriptionDAO: { findFirst: jest.fn().mockResolvedValue(subscription), update: jest.fn() },
+      clientDAO: {
+        findFirst: jest.fn().mockResolvedValue({
+          _id: new Types.ObjectId(),
+          cuid: 'TEST123',
+          isVerified: true,
+          createdAt: new Date(),
+        }),
+        getClientByCuid: jest.fn(),
+      },
+      authCache: {},
+      subscriptionCache: {
+        getEntitlements: jest.fn().mockResolvedValue({ success: false, data: null }),
+        cacheEntitlements: jest.fn().mockResolvedValue({ success: true }),
+        invalidate: jest.fn().mockResolvedValue({ success: true }),
+      },
+      paymentGatewayService: { getProviderForClient: jest.fn().mockResolvedValue('stripe') },
+      sseService: {},
+      userDAO: { list: jest.fn().mockResolvedValue([]) },
+      emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
+      propertyDAO: { countDocuments: jest.fn().mockResolvedValue(1) },
+      propertyUnitDAO: { countDocuments: jest.fn().mockResolvedValue(1) },
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) },
+      emailQueue: {},
+      subscriptionWebhookService: {},
+    } as any);
+    return service;
+  };
+
+  const baseSubscription = {
+    _id: new Types.ObjectId(),
+    cuid: 'TEST123',
+    resourceTracker: { propertyCount: 1, unitCount: 1, seatCount: 1 },
+    seats: { additional: 0, additionalCost: 0 },
+    billingInterval: 'monthly',
+    status: 'active',
+    startDate: new Date(),
+  };
+
+  const usageFor = async (subscription: Record<string, unknown>) =>
+    (
+      await buildService(subscription).getSubscriptionPlanUsage({
+        request: { params: { cuid: 'TEST123' } },
+      } as any)
+    ).data!.manualRecords;
+
+  it('adds overage carried over from a failed invoice to the projected overage', async () => {
+    const usage = await usageFor({
+      ...baseSubscription,
+      planName: 'growth',
+      billing: { customerId: 'cus_1' },
+      manualRecords: { countThisPeriod: 17, periodStart: new Date(), unbilledOverageCents: 190 },
+    });
+
+    expect(usage.overageCount).toBe(2);
+    expect(usage.projectedOverageCents).toBe(2 * usage.overageFeeCents + 190);
+  });
+
+  it('shows an Essential month that has run out as empty', async () => {
+    const twoMonthsAgo = new Date();
+    twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
+
+    const usage = await usageFor({
+      ...baseSubscription,
+      planName: 'essential',
+      manualRecords: { countThisPeriod: 3, periodStart: twoMonthsAgo },
+    });
+
+    expect(usage.countThisPeriod).toBe(0);
+    expect(usage.remaining).toBe(3);
+  });
+});

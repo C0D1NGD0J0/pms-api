@@ -902,17 +902,25 @@ export class SubscriptionService {
           accountCreatedAt: client.createdAt,
         },
         manualRecords: (() => {
-          const count = subscription.manualRecords?.countThisPeriod ?? 0;
+          // Unbilled (Essential) accounts roll over monthly on their next record
+          // (paymentService.claimManualRecord), so an expired month already counts as empty
+          const periodStart = subscription.manualRecords?.periodStart;
+          const monthExpired =
+            !subscription.billing?.customerId &&
+            !!periodStart &&
+            dayjs().isAfter(dayjs(periodStart).add(1, 'month'));
+          const count = monthExpired ? 0 : (subscription.manualRecords?.countThisPeriod ?? 0);
           const quota = subscriptionPlanConfig.getManualRecordQuota(subscription.planName);
           const feeCents = subscriptionPlanConfig.getManualRecordOverageFeeCents();
           const overageCount = overageFor(count, quota);
+          const carriedOverCents = subscription.manualRecords?.unbilledOverageCents ?? 0;
           return {
             countThisPeriod: count,
             quota,
             remaining: remainingFor(count, quota),
             overageFeeCents: feeCents,
             overageCount,
-            projectedOverageCents: overageCount * feeCents,
+            projectedOverageCents: overageCount * feeCents + carriedOverCents,
           };
         })(),
         smsUsage: (() => {
@@ -1630,6 +1638,7 @@ export class SubscriptionService {
     status: string;
     currentPeriodStart?: number;
     currentPeriodEnd?: number;
+    currency?: string;
     items?: any[];
   }): IPromiseReturnedData<ISubscriptionDocument> {
     return this.subscriptionWebhookService.handleSubscriptionUpdated(data);

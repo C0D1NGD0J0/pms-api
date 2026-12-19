@@ -384,10 +384,14 @@ export class SubscriptionWebhookService {
    * customer.subscription.updated also fires for plan, seat and status changes, and those must
    * not reset the counter. The reset is an atomic claim on the stored periodStart, so a
    * retried or concurrent webhook can't bill or reset the same period twice.
+   * Overage that couldn't be invoiced is kept in unbilledOverageCents and billed with the next
+   * period, so a Stripe failure never loses it. It's billed in the subscription's own currency,
+   * because Stripe rejects an invoice item whose currency differs from the customer's.
    */
   private async closeManualRecordPeriod(
     subscription: ISubscriptionDocument,
-    newPeriodStart: Date
+    newPeriodStart: Date,
+    currency = 'usd'
   ): Promise<void> {
     const previousPeriod = await this.subscriptionDAO.update(
       {
@@ -401,6 +405,7 @@ export class SubscriptionWebhookService {
         $set: {
           'manualRecords.countThisPeriod': 0,
           'manualRecords.periodStart': newPeriodStart,
+          'manualRecords.unbilledOverageCents': 0,
         },
       },
       { returnDocument: 'before' }
@@ -410,24 +415,38 @@ export class SubscriptionWebhookService {
     const quota = subscriptionPlanConfig.getManualRecordQuota(previousPeriod.planName);
     const previousCount = previousPeriod.manualRecords?.countThisPeriod ?? 0;
     const overageCount = overageFor(previousCount, quota);
-    if (overageCount === 0 || !previousPeriod.billing?.customerId) return;
-
     const feeCents = subscriptionPlanConfig.getManualRecordOverageFeeCents();
-    const totalCents = overageCount * feeCents;
+    const carriedOverCents = previousPeriod.manualRecords?.unbilledOverageCents ?? 0;
+    const totalCents = overageCount * feeCents + carriedOverCents;
+    if (totalCents === 0 || !previousPeriod.billing?.customerId) return;
+
+    const displayCurrency = currency.toUpperCase();
+    const carriedOverText = `${FinancialCalculator.formatCurrency(carriedOverCents, displayCurrency)} not billed last period`;
+    let description =
+      overageCount > 0
+        ? `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ ${FinancialCalculator.formatCurrency(feeCents, displayCurrency)} each`
+        : `Manual payment record overage: ${carriedOverText}`;
+    if (overageCount > 0 && carriedOverCents > 0) {
+      description += ` (includes ${carriedOverText})`;
+    }
 
     const result = await this.paymentGatewayService.createInvoiceItem(
       IPaymentGatewayProvider.STRIPE,
       {
         customerId: previousPeriod.billing.customerId,
         amountInCents: totalCents,
-        currency: 'usd',
-        description: `Manual payment record overage: ${overageCount} record(s) over ${quota} free @ ${FinancialCalculator.formatCurrency(feeCents, 'USD')} each`,
+        currency: currency.toLowerCase(),
+        description,
       }
     );
     if (!result.success) {
       this.log.error(
         { cuid: previousPeriod.cuid, overageCount, totalCents, message: result.message },
-        'Failed to create manual record overage invoice item'
+        'Failed to create manual record overage invoice item; carrying it to the next period'
+      );
+      await this.subscriptionDAO.update(
+        { _id: previousPeriod._id },
+        { $inc: { 'manualRecords.unbilledOverageCents': totalCents } }
       );
       return;
     }
@@ -443,6 +462,7 @@ export class SubscriptionWebhookService {
     status: string;
     currentPeriodStart?: number;
     currentPeriodEnd?: number;
+    currency?: string;
     items?: any[];
   }): IPromiseReturnedData<ISubscriptionDocument> {
     try {
@@ -452,6 +472,7 @@ export class SubscriptionWebhookService {
         status,
         currentPeriodStart,
         currentPeriodEnd,
+        currency,
         items,
       } = data;
 
@@ -499,7 +520,11 @@ export class SubscriptionWebhookService {
       if (currentPeriodStart) {
         updateData.startDate = new Date(currentPeriodStart * 1000);
 
-        await this.closeManualRecordPeriod(subscription, new Date(currentPeriodStart * 1000));
+        await this.closeManualRecordPeriod(
+          subscription,
+          new Date(currentPeriodStart * 1000),
+          currency
+        );
       }
 
       // Only advance endDate — never allow a stale webhook retry to roll it back

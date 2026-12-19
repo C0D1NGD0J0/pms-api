@@ -1,0 +1,27 @@
+<%
+  var _days = Number(daysUntilDue);
+  var _when = _days === 0 ? 'today' : _days === 1 ? 'tomorrow' : 'in ' + _days + ' days';
+  var _method = typeof paymentMethod !== 'undefined' ? paymentMethod : '';
+  var _instructions = typeof paymentInstructions !== 'undefined' ? paymentInstructions : '';
+  var _lateFee = typeof lateFee !== 'undefined' ? lateFee : '';
+  var _managerName = typeof propertyManagerName !== 'undefined' && propertyManagerName ? propertyManagerName : 'your property manager';
+%>Rent Reminder
+
+Hi <%= tenantName %>,
+
+Just a friendly reminder that your rent for <%= propertyAddress %> is due <%= _when %>.
+
+- Amount Due: <%= amountDue %>
+- Due Date: <%= dueDate %><% if (_method) { %>
+- Payment Method: <%= _method %><% } %>
+<% if (_instructions) { %>
+How to pay:
+<%= _instructions %>
+<% } %>
+<% if (paymentUrl) { %>
+View & pay: <%= paymentUrl %>
+<% } %>
+<% if (_lateFee) { %>
+A late fee of <%= _lateFee %> applies if rent is not received by <%= lateFeeDate %>.
+<% } %>
+Already paid? You can ignore this reminder. Questions about your rent? Contact <%= _managerName %><% if (propertyManagerEmail) { %> at <%= propertyManagerEmail %><% } %><% if (propertyManagerPhone) { %><%= propertyManagerEmail ? ' or ' : ' at ' %><%= propertyManagerPhone %><% } %>.

@@ -261,6 +261,7 @@ export class WebhookController {
               currentPeriodEnd:
                 subscription.current_period_end ??
                 subscription.items?.data?.[0]?.current_period_end,
+              currency: subscription.currency,
               items: subscription.items?.data,
             });
             break;

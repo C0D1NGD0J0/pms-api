@@ -185,16 +185,17 @@ export interface ISubscription {
     notifiedAt80: boolean;
     notifiedAt100: boolean;
   };
+  manualRecords?: {
+    countThisPeriod: number;
+    periodStart: Date;
+    unbilledOverageCents?: number;
+  };
   resourceTracker: {
     propertyCount: number;
     unitCount: number;
     seatCount: number;
   };
   reportGenerationUsage?: {
-    countThisPeriod: number;
-    periodStart: Date;
-  };
-  manualRecords?: {
     countThisPeriod: number;
     periodStart: Date;
   };

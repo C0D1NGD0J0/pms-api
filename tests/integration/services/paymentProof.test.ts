@@ -9,6 +9,7 @@ import { InvoiceDAO } from '@dao/invoiceDAO';
 import { clearTestDatabase } from '@tests/helpers';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { EventTypes } from '@interfaces/events.interface';
+import { SubscriptionPlanConfig } from '@services/subscription';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { PaymentService } from '@services/payments/payments.service';
 import { PaymentCronService } from '@services/payments/paymentCron.service';
@@ -128,7 +129,8 @@ describe('PaymentService — tenant proof of an offline payment (integration)', 
 
     await Subscription.collection.insertOne({
       cuid: CUID,
-      planName: 'starter',
+      planName: 'growth',
+      billing: { customerId: 'cus_test' },
       manualRecords: { countThisPeriod: 0, periodStart: new Date('2026-11-01') },
     });
 
@@ -155,7 +157,7 @@ describe('PaymentService — tenant proof of an offline payment (integration)', 
       stripeService: {},
       pdfGeneratorService: {},
       invoiceTemplateRenderer: {},
-      subscriptionPlanConfig: {},
+      subscriptionPlanConfig: SubscriptionPlanConfig.getInstance(),
       payoutAccountService: {},
       paymentWebhookService: {},
       paymentCronService: {},

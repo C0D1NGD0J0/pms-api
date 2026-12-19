@@ -671,7 +671,8 @@
       "noReviewNeeded": "Ce paiement n'attend pas d'examen.",
       "onlyProofCanBeRejected": "Seule une preuve de paiement d'un locataire peut être refusée.",
       "notFound": "Paiement introuvable",
-      "receiptNotPaid": "Un reçu est disponible uniquement une fois le paiement effectué"
+      "receiptNotPaid": "Un reçu est disponible uniquement une fois le paiement effectué",
+      "manualRecordLimitReached": "Votre forfait comprend {{limit}} enregistrements de paiement manuels par mois. Passez à un forfait supérieur pour en enregistrer davantage, ou invitez vos locataires à payer en ligne."
     },
     "success": {
       "instantPayoutRequested": "Versement instantané demandé. Les fonds arrivent généralement en moins de 30 minutes.",

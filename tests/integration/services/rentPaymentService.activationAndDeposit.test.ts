@@ -121,7 +121,11 @@ describe('RentPaymentService — activation, rent creation and deposits (integra
     };
     emitterService = { emit: jest.fn(), on: jest.fn(), off: jest.fn() };
     subscriptionDAO = {
-      findFirst: jest.fn().mockResolvedValue({ status: 'active', planName: 'growth' }),
+      findFirst: jest.fn().mockResolvedValue({
+        status: 'active',
+        planName: 'growth',
+        billing: { customerId: 'cus_test' },
+      }),
       incrementUsageCounter: jest.fn().mockResolvedValue(undefined),
     };
 

@@ -10,6 +10,7 @@ import { clearTestDatabase } from '@tests/helpers';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { EventTypes } from '@interfaces/events.interface';
+import { SubscriptionPlanConfig } from '@services/subscription';
 import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
 import { PaymentService } from '@services/payments/payments.service';
 import {
@@ -149,7 +150,8 @@ describe('PaymentService.recordManualPayment — settling open charges (integrat
 
     await Subscription.collection.insertOne({
       cuid: CUID,
-      planName: 'starter',
+      planName: 'growth',
+      billing: { customerId: 'cus_test' },
       manualRecords: { countThisPeriod: 0, periodStart: new Date('2026-09-01') },
     });
 
@@ -174,7 +176,7 @@ describe('PaymentService.recordManualPayment — settling open charges (integrat
       stripeService: {},
       pdfGeneratorService: {},
       invoiceTemplateRenderer: {},
-      subscriptionPlanConfig: {},
+      subscriptionPlanConfig: SubscriptionPlanConfig.getInstance(),
       payoutAccountService: {},
       paymentWebhookService: {},
       paymentCronService: {},
@@ -478,6 +480,41 @@ describe('PaymentService.recordManualPayment — settling open charges (integrat
 
     expect(result.data.manualEntryOutcome).toBe('settled');
     expect(await manualRecordCount()).toBe(0);
+  });
+
+  describe('Essential plan quota', () => {
+    const essentialWith = (countThisPeriod: number, periodStart: Date) =>
+      Subscription.collection.updateOne(
+        { cuid: CUID },
+        {
+          $set: {
+            planName: 'essential',
+            'billing.customerId': null,
+            manualRecords: { countThisPeriod, periodStart },
+          },
+        }
+      );
+
+    it('blocks the 4th manual record in a month and writes nothing', async () => {
+      await essentialWith(3, new Date());
+
+      await expect(record(manualEntry())).rejects.toThrow(
+        /manualRecordLimitReached|3 manual payment records per month/
+      );
+      expect(await Payment.countDocuments({ cuid: CUID })).toBe(0);
+      expect(await manualRecordCount()).toBe(3);
+    });
+
+    it('starts a fresh month once the period is over a month old', async () => {
+      const twoMonthsAgo = new Date();
+      twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
+      await essentialWith(3, twoMonthsAgo);
+
+      const result = await record(manualEntry());
+
+      expect(result.success).toBe(true);
+      expect(await manualRecordCount()).toBe(1);
+    });
   });
 });
 

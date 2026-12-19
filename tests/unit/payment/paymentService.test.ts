@@ -104,7 +104,10 @@ const makeServiceWithMocks = (
     {}) as jest.Mocked<PaymentGatewayService>;
   const paystackService = (overrides.paystackService ?? {}) as any;
   const emitterService = (overrides.emitterService ?? { emit: jest.fn(), on: jest.fn() }) as any;
-  const subscriptionDAO = (overrides.subscriptionDAO ?? {}) as jest.Mocked<SubscriptionDAO>;
+  const subscriptionDAO = (overrides.subscriptionDAO ?? {
+    findFirst: jest.fn().mockResolvedValue(null),
+    incrementUsageCounter: jest.fn().mockResolvedValue({ matched: true, modified: true }),
+  }) as jest.Mocked<SubscriptionDAO>;
   const userDAO = (overrides.userDAO ?? {}) as jest.Mocked<UserDAO>;
   const stripeService = (overrides.stripeService ?? {
     createPaymentCheckoutSession: jest.fn(),
@@ -116,6 +119,7 @@ const makeServiceWithMocks = (
     calculatePaymentGatewayFee: jest.fn().mockReturnValue(80),
     calculateAchApplicationFee: jest.fn().mockReturnValue(100),
     getTransactionFeePercent: jest.fn().mockReturnValue(2.5),
+    getManualRecordQuota: jest.fn().mockReturnValue(3),
     calculateRentFees: SubscriptionPlanConfig.prototype.calculateRentFees,
   } as unknown as jest.Mocked<SubscriptionPlanConfig>;
   const queueFactory = { getQueue: jest.fn() } as any;
@@ -1362,6 +1366,7 @@ describe('PaymentService - recordManualPayment', () => {
       leaseDAO: mockLeaseDAO,
       userDAO: mockUserDAO,
       subscriptionDAO: {
+        findFirst: jest.fn().mockResolvedValue(null),
         incrementUsageCounter: jest.fn().mockResolvedValue({ matched: true, modified: true }),
       } as any,
     });
@@ -6336,133 +6341,129 @@ describe('PaymentService — recordManualPayment — manual record counter', () 
     description: 'Cash rent payment',
   });
 
-  it('increments manualRecords.countThisPeriod after recording a manual payment', async () => {
-    const now = new Date();
-    const currentPeriodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const makeService = (mockSubscriptionDAO: any, insert = jest.fn()) => {
+    insert.mockResolvedValue(makePayment({ isManualEntry: true }));
+    return {
+      insert,
+      service: makeServiceWithMocks({
+        paymentDAO: { insert } as any,
+        clientDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve({ cuid: CUID })) } as any,
+        profileDAO: {
+          findFirst: jest
+            .fn()
+            .mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
+        } as any,
+        userDAO: makeTenantUserDAO(),
+        subscriptionDAO: mockSubscriptionDAO,
+      }),
+    };
+  };
 
-    const mockSubscriptionDAO = {
-      findFirst: jest.fn().mockReturnValue(
-        Promise.resolve({
-          cuid: CUID,
-          startDate: currentPeriodStart,
-          manualRecords: { countThisPeriod: 5, periodStart: currentPeriodStart },
-        })
-      ),
-      update: jest.fn().mockReturnValue(Promise.resolve(true)),
-      incrementUsageCounter: jest
-        .fn()
-        .mockReturnValue(Promise.resolve({ matched: true, modified: true })),
-    } as any;
-
-    const mockPaymentDAO = {
-      insert: jest.fn().mockReturnValue(Promise.resolve(makePayment({ isManualEntry: true }))),
-    } as any;
-
-    const paymentService = makeServiceWithMocks({
-      paymentDAO: mockPaymentDAO,
-      clientDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve({ cuid: CUID })) } as any,
-      profileDAO: {
-        findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
-      } as any,
-      userDAO: makeTenantUserDAO(),
-      subscriptionDAO: mockSubscriptionDAO,
-    });
-
-    await paymentService.recordManualPayment(
+  const record = (service: PaymentService) =>
+    service.recordManualPayment(
       CUID,
       REQUESTING_USER,
       'different-sub-id',
       makeManualPaymentData() as any
     );
 
-    // Give fire-and-forget time to execute
-    await new Promise((r) => setTimeout(r, 50));
+  it('counts the record on a paid plan without blocking — overage is billed by Stripe', async () => {
+    const mockSubscriptionDAO = {
+      findFirst: jest.fn().mockResolvedValue({
+        cuid: CUID,
+        planName: 'growth',
+        billing: { customerId: 'cus_123' },
+        manualRecords: { countThisPeriod: 20, periodStart: new Date() },
+      }),
+      incrementUsageCounter: jest.fn().mockResolvedValue({ matched: true, modified: true }),
+      incrementUsageCounterIfUnder: jest.fn(),
+      setUsageFields: jest.fn(),
+    } as any;
+    const { service, insert } = makeService(mockSubscriptionDAO);
 
+    await record(service);
+
+    expect(insert).toHaveBeenCalled();
     expect(mockSubscriptionDAO.incrementUsageCounter).toHaveBeenCalledWith(
       CUID,
       'manualRecords.countThisPeriod'
     );
+    expect(mockSubscriptionDAO.incrementUsageCounterIfUnder).not.toHaveBeenCalled();
+    expect(mockSubscriptionDAO.setUsageFields).not.toHaveBeenCalled();
   });
 
-  it('never resets the counter itself — only the subscription webhook closes a billing period', async () => {
+  it('blocks an unbilled (Essential) account once the monthly quota is used', async () => {
+    const mockSubscriptionDAO = {
+      findFirst: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        cuid: CUID,
+        planName: 'essential',
+        billing: { customerId: null },
+        manualRecords: { countThisPeriod: 3, periodStart: new Date() },
+      }),
+      incrementUsageCounterIfUnder: jest.fn().mockResolvedValue(null),
+      setUsageFields: jest.fn(),
+    } as any;
+    const { service, insert } = makeService(mockSubscriptionDAO);
+
+    await expect(record(service)).rejects.toThrow(/manualRecordLimitReached/);
+    expect(insert).not.toHaveBeenCalled();
+    expect(mockSubscriptionDAO.setUsageFields).not.toHaveBeenCalled();
+  });
+
+  it('starts a new month for an unbilled account whose period is over a month old', async () => {
     const twoMonthsAgo = new Date();
     twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
-
+    const subId = new Types.ObjectId();
     const mockSubscriptionDAO = {
-      findFirst: jest.fn().mockReturnValue(
-        Promise.resolve({
-          cuid: CUID,
-          startDate: twoMonthsAgo,
-          manualRecords: { countThisPeriod: 20, periodStart: twoMonthsAgo },
-        })
-      ),
-      update: jest.fn().mockReturnValue(Promise.resolve(true)),
-      incrementUsageCounter: jest
-        .fn()
-        .mockReturnValue(Promise.resolve({ matched: true, modified: true })),
+      findFirst: jest.fn().mockResolvedValue({
+        _id: subId,
+        cuid: CUID,
+        planName: 'essential',
+        billing: { customerId: null },
+        manualRecords: { countThisPeriod: 3, periodStart: twoMonthsAgo },
+      }),
+      setUsageFields: jest.fn().mockResolvedValue(1),
+      incrementUsageCounterIfUnder: jest.fn().mockResolvedValue({}),
     } as any;
+    const { service, insert } = makeService(mockSubscriptionDAO);
 
-    const mockPaymentDAO = {
-      insert: jest.fn().mockReturnValue(Promise.resolve(makePayment({ isManualEntry: true }))),
-    } as any;
+    await record(service);
 
-    const paymentService = makeServiceWithMocks({
-      paymentDAO: mockPaymentDAO,
-      clientDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve({ cuid: CUID })) } as any,
-      profileDAO: {
-        findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
-      } as any,
-      userDAO: makeTenantUserDAO(),
-      subscriptionDAO: mockSubscriptionDAO,
-    });
-
-    await paymentService.recordManualPayment(
-      CUID,
-      REQUESTING_USER,
-      'different-sub-id',
-      makeManualPaymentData() as any
+    expect(mockSubscriptionDAO.setUsageFields).toHaveBeenCalledWith(
+      { _id: subId, 'manualRecords.periodStart': twoMonthsAgo },
+      expect.objectContaining({ 'manualRecords.countThisPeriod': 0 })
     );
-
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(mockSubscriptionDAO.update).not.toHaveBeenCalled();
-    expect(mockSubscriptionDAO.incrementUsageCounter).toHaveBeenCalledWith(
+    expect(mockSubscriptionDAO.incrementUsageCounterIfUnder).toHaveBeenCalledWith(
       CUID,
-      'manualRecords.countThisPeriod'
+      'manualRecords.countThisPeriod',
+      3
     );
+    expect(insert).toHaveBeenCalled();
   });
 
-  it('does not throw when subscription is missing (fire-and-forget)', async () => {
+  it('gives the claimed record back when the payment cannot be written', async () => {
     const mockSubscriptionDAO = {
-      findFirst: jest.fn().mockReturnValue(Promise.resolve(null)),
-      update: jest.fn(),
+      findFirst: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        cuid: CUID,
+        planName: 'essential',
+        billing: { customerId: null },
+        manualRecords: { countThisPeriod: 0, periodStart: new Date() },
+      }),
+      incrementUsageCounterIfUnder: jest.fn().mockResolvedValue({}),
+      incrementUsageCounter: jest.fn().mockResolvedValue({ matched: true, modified: true }),
     } as any;
+    const insert = jest.fn();
+    const { service } = makeService(mockSubscriptionDAO, insert);
+    insert.mockRejectedValue(new Error('db down'));
 
-    const mockPaymentDAO = {
-      insert: jest.fn().mockReturnValue(Promise.resolve(makePayment({ isManualEntry: true }))),
-    } as any;
-
-    const paymentService = makeServiceWithMocks({
-      paymentDAO: mockPaymentDAO,
-      clientDAO: { findFirst: jest.fn().mockReturnValue(Promise.resolve({ cuid: CUID })) } as any,
-      profileDAO: {
-        findFirst: jest.fn().mockReturnValue(Promise.resolve({ _id: PROFILE_ID, user: TENANT_ID })),
-      } as any,
-      userDAO: makeTenantUserDAO(),
-      subscriptionDAO: mockSubscriptionDAO,
-    });
-
-    // Should not throw
-    await paymentService.recordManualPayment(
+    await expect(record(service)).rejects.toThrow('db down');
+    expect(mockSubscriptionDAO.incrementUsageCounter).toHaveBeenCalledWith(
       CUID,
-      REQUESTING_USER,
-      'different-sub-id',
-      makeManualPaymentData() as any
+      'manualRecords.countThisPeriod',
+      -1
     );
-
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(mockSubscriptionDAO.update).not.toHaveBeenCalled();
   });
 });
 

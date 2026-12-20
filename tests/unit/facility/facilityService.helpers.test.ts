@@ -301,3 +301,18 @@ describe('FacilityService.getTopUpAmountPerPeriod', () => {
     ).toBe(0);
   });
 });
+
+describe('summariseTotals', () => {
+  it('holds every entry, refunds and adjustments included', () => {
+    const totals = (service as any).summariseTotals([
+      { type: 'topup', category: null, amountInCents: 60000 },
+      { type: 'charge', category: 'cleaning', amountInCents: -30000 },
+      { type: 'adjustment', category: null, amountInCents: -2500 },
+      { type: 'refund', category: null, amountInCents: -16800 },
+    ]);
+
+    expect(totals.toppedUpInCents).toBe(60000);
+    expect(totals.spentInCents).toBe(30000);
+    expect(totals.heldInCents).toBe(10700);
+  });
+});

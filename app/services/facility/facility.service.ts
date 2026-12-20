@@ -1568,8 +1568,11 @@ export class FacilityService {
     const spentByCategory: Record<string, number> = {};
     let toppedUpInCents = 0;
     let spentInCents = 0;
+    // Every entry moves the balance (refunds and adjustments too), so held is their sum
+    let heldInCents = 0;
 
     for (const row of totals) {
+      heldInCents += row.amountInCents;
       if (row.type === FacilityEntryType.TOPUP) {
         toppedUpInCents += row.amountInCents;
       } else if (row.type === FacilityEntryType.CHARGE) {
@@ -1581,7 +1584,7 @@ export class FacilityService {
       }
     }
 
-    return { toppedUpInCents, spentInCents, spentByCategory };
+    return { toppedUpInCents, spentInCents, heldInCents, spentByCategory };
   }
 
   private entryBase(account: IFacilityAccount) {

@@ -743,6 +743,8 @@ LeaseSchema.index({ cuid: 1, approvalStatus: 1 });
  */
 LeaseSchema.virtual('daysUntilExpiry').get(function (this: ILeaseDocument) {
   if (!this.duration?.endDate) return null;
+  // A terminated lease ended early: its original end date no longer counts down
+  if (this.status === LeaseStatus.TERMINATED) return null;
   return dayjs(this.duration.endDate).startOf('day').diff(dayjs().startOf('day'), 'day');
 });
 

@@ -1305,7 +1305,11 @@ export const getUserPermissions = (lease: ILeaseDocument, user: any): any => {
 export const buildLeaseTimeline = (lease: ILeaseDocument): any => {
   const now = new Date();
   const startDate = new Date(lease.duration.startDate);
-  const endDate = new Date(lease.duration.endDate);
+  const isTerminated = lease.status === LeaseStatus.TERMINATED;
+  // A terminated lease ends on its termination date, not its original end date
+  const endDate = new Date(
+    (isTerminated && lease.duration.terminationDate) || lease.duration.endDate
+  );
 
   const daysRemaining = calcDaysRemaining(endDate, now);
   const daysElapsed = calcDaysElapsed(startDate, now);
@@ -1315,11 +1319,13 @@ export const buildLeaseTimeline = (lease: ILeaseDocument): any => {
     signed: lease.signedDate,
     startDate: lease.duration.startDate,
     endDate: lease.duration.endDate,
+    terminationDate: lease.duration.terminationDate,
     moveInDate: lease.duration.moveInDate,
     daysRemaining,
     daysElapsed,
     isActive: lease.status === LeaseStatus.ACTIVE,
-    isExpiringSoon: daysRemaining > 0 && daysRemaining <= 60,
+    isTerminated,
+    isExpiringSoon: !isTerminated && daysRemaining > 0 && daysRemaining <= 60,
     progress: calcLeaseProgress(daysElapsed, daysRemaining),
   };
 };

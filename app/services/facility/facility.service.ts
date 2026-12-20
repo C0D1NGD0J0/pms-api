@@ -1292,7 +1292,11 @@ export class FacilityService {
       settledAt: account.settledAt ?? null,
       currency: account.currency,
       balanceInCents,
-      status: this.balanceStatus(balanceInCents, threshold),
+      // Refunded at move-out: nothing is low or owing on a closed wallet
+      status:
+        account.settledAt && balanceInCents === 0
+          ? ('settled' as const)
+          : this.balanceStatus(balanceInCents, threshold),
       lowBalanceThresholdInCents: threshold,
       billingFrequency: property?.facility?.billingFrequency ?? null,
       topUpPerPeriodInCents: property ? this.getTopUpAmountPerPeriod(property, account) : 0,
@@ -1419,7 +1423,12 @@ export class FacilityService {
     );
     const billedNames = await this.getBilledNames(accounts);
 
-    const statusOrder: Record<FacilityBalanceStatus, number> = { owing: 0, low: 1, healthy: 2 };
+    const statusOrder: Record<FacilityBalanceStatus, number> = {
+      owing: 0,
+      low: 1,
+      healthy: 2,
+      settled: 3,
+    };
     const units = accounts
       .map((account) => {
         const balanceInCents = balances.get(account.accountId) ?? 0;

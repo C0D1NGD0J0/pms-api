@@ -6,6 +6,7 @@ import { ILeaseESignatureStatusEnum, LeaseStatus } from '@interfaces/lease.inter
 import { LIFECYCLE_MANAGED_LEASE_FIELDS, IMMUTABLE_LEASE_FIELDS } from '@utils/constants';
 import {
   assignUploadedLeaseDocumentTypes,
+  buildLeaseTimeline,
   hasSignatureInvalidatingChanges,
   calculateNextAnnualPaymentDate,
   generatePendingChangesPreview,
@@ -837,5 +838,25 @@ describe('constructActivityFeed', () => {
       'Lease approved',
       'Lease created',
     ]);
+  });
+});
+
+describe('buildLeaseTimeline for a terminated lease', () => {
+  it('ends on the termination date and never reads as expiring soon', () => {
+    const inThirtyDays = new Date(Date.now() + 30 * 864e5);
+    const tenDaysAgo = new Date(Date.now() - 10 * 864e5);
+    const timeline = buildLeaseTimeline({
+      status: LeaseStatus.TERMINATED,
+      duration: {
+        startDate: new Date(Date.now() - 300 * 864e5),
+        endDate: inThirtyDays,
+        terminationDate: tenDaysAgo,
+      },
+    } as any);
+
+    expect(timeline.isTerminated).toBe(true);
+    expect(timeline.isExpiringSoon).toBe(false);
+    expect(timeline.terminationDate).toBe(tenDaysAgo);
+    expect(timeline.daysRemaining).toBeLessThanOrEqual(0);
   });
 });

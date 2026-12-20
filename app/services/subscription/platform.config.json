@@ -292,7 +292,7 @@
         "AI invoice & inspection analysis",
         "Advanced reporting & analytics",
         "Expense tracking & P&L",
-        "Facility wallet & service charges"
+        "Facility Management & facility wallet"
       ],
       "disabledFeatures": ["Custom Lease Templates", "Priority Support", "Custom Branding"]
     },

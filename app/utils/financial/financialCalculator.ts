@@ -291,7 +291,7 @@ export class FinancialCalculator {
 
   /**
    * Rent and its late fees: what "rent paid" and "rent owed" figures add up. Repair
-   * charges, deposits and service charge top-ups have their own views.
+   * charges, deposits and facility top-ups have their own views.
    */
   static isRentCharge(payment: { paymentType?: string | null }): boolean {
     return payment.paymentType === 'rent' || payment.paymentType === 'late_fee';

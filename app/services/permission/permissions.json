@@ -260,7 +260,7 @@
     "facility": {
       "actions": ["create", "read", "update", "delete", "list", "manage"],
       "scopes": ["any", "mine"],
-      "description": "Facility wallet (service charges, meter readings, top-ups)"
+      "description": "Facility Management (facility wallet, meter readings, top-ups)"
     }
   },
   "scopes": {

@@ -38,6 +38,7 @@ import {
 import { INotificationContext } from './notification.types';
 import { translateNotificationText, getFormattedNotification } from './notificationMessages';
 import {
+  buildTenantPaymentsPath,
   resolveTenantRecipient,
   buildTenantPaymentsUrl,
   resolveNoticeCurrency,
@@ -526,6 +527,66 @@ export async function handleRentPaymentReminder(
   }
 }
 
+export async function handlePaymentSucceeded(
+  ctx: INotificationContext,
+  payload: PaymentSucceededPayload
+): Promise<void> {
+  try {
+    const { cuid, amount, pytuid } = payload;
+    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
+    const fmt = formatNoticeAmount(amount || 0, currency);
+    await notifyAnnouncement(
+      ctx,
+      cuid,
+      NotificationTypeEnum.PAYMENT,
+      'payment.succeeded',
+      { amount: fmt },
+      MGMT_ROLES,
+      { pytuid },
+      NotificationPriorityEnum.MEDIUM,
+      FINANCE_DEPARTMENTS
+    );
+
+    if (!payload.tenantId) return;
+    const tenant = await resolveTenantRecipient(ctx, payload.tenantId);
+    if (!tenant) return;
+
+    // The payer hears about it in the app (and by push), not only by email
+    await notifyTenantInApp(
+      ctx,
+      cuid,
+      tenant,
+      getFormattedNotification('payment.succeededTenant', { amount: fmt }),
+      { pytuid },
+      NotificationPriorityEnum.MEDIUM
+    );
+
+    try {
+      if (!tenant.email) return;
+
+      ctx.emailQueue.addToEmailQueue('paymentReceipt', {
+        to: tenant.email,
+        requestId: ctx.requestId,
+        emailType: MailType.PAYMENT_RECEIPT,
+        subject: '',
+        data: {
+          tenantName: tenant.firstName,
+          amount: fmt,
+          paidAt: formatNoticeDate(payload.paidAt || new Date()),
+          // Paystack and manual payments have no provider receipt; the payment page has the PDF
+          receiptUrl: payload.receiptUrl || buildTenantPaymentsUrl(cuid, tenant, pytuid),
+          paymentType: getPaymentTypeLabel(payload.paymentType),
+          reference: pytuid,
+        },
+      });
+    } catch (err) {
+      ctx.log.error({ err }, 'Failed to queue payment receipt email');
+    }
+  } catch (error) {
+    ctx.log.error('Error sending payment succeeded notification', { error, payload });
+  }
+}
+
 /**
  * In-app notice for a new charge. Only auto-debit leases are told their account will be
  * charged; cash / cheque / e-transfer tenants are asked to pay by the due date.
@@ -573,6 +634,7 @@ export async function handlePaymentRequestCreated(
       title,
       message,
       metadata: { pytuid },
+      actionUrl: tenant ? buildTenantPaymentsPath(cuid, tenant, pytuid) : undefined,
     });
   } catch (error) {
     ctx.log.error('Error sending payment request notification', { error, payload });
@@ -624,53 +686,6 @@ export async function handleDepositRefundFailed(
     }
   } catch (error) {
     ctx.log.error('Error sending deposit refund failed notification', { error, payload });
-  }
-}
-
-export async function handlePaymentSucceeded(
-  ctx: INotificationContext,
-  payload: PaymentSucceededPayload
-): Promise<void> {
-  try {
-    const { cuid, amount, pytuid } = payload;
-    const currency = await resolveNoticeCurrency(ctx, { currency: payload.currency, pytuid, cuid });
-    const fmt = formatNoticeAmount(amount || 0, currency);
-    await notifyAnnouncement(
-      ctx,
-      cuid,
-      NotificationTypeEnum.PAYMENT,
-      'payment.succeeded',
-      { amount: fmt },
-      MGMT_ROLES,
-      { pytuid },
-      NotificationPriorityEnum.MEDIUM,
-      FINANCE_DEPARTMENTS
-    );
-
-    if (!payload.tenantId) return;
-    try {
-      const tenant = await resolveTenantRecipient(ctx, payload.tenantId);
-      if (!tenant?.email) return;
-
-      ctx.emailQueue.addToEmailQueue('paymentReceipt', {
-        to: tenant.email,
-        requestId: ctx.requestId,
-        emailType: MailType.PAYMENT_RECEIPT,
-        subject: '',
-        data: {
-          tenantName: tenant.firstName,
-          amount: fmt,
-          paidAt: formatNoticeDate(payload.paidAt || new Date()),
-          receiptUrl: payload.receiptUrl || '',
-          paymentType: getPaymentTypeLabel(payload.paymentType),
-          reference: pytuid,
-        },
-      });
-    } catch (err) {
-      ctx.log.error({ err }, 'Failed to queue payment receipt email');
-    }
-  } catch (error) {
-    ctx.log.error('Error sending payment succeeded notification', { error, payload });
   }
 }
 
@@ -818,6 +833,7 @@ export async function handlePaymentCancelled(
       title,
       message,
       metadata: { pytuid },
+      actionUrl: tenant ? buildTenantPaymentsPath(cuid, tenant, pytuid) : undefined,
     });
   } catch (error) {
     ctx.log.error('Error sending payment cancelled notification', { error, payload });
@@ -1083,5 +1099,6 @@ async function notifyTenantInApp(
     title: notice.title,
     message: notice.message,
     metadata,
+    actionUrl: buildTenantPaymentsPath(cuid, tenant, metadata?.pytuid),
   });
 }

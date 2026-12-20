@@ -8,7 +8,6 @@ import { ClientDAO } from '@dao/clientDAO';
 import { ExpenseDAO } from '@dao/expenseDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { ProfileDAO } from '@dao/profileDAO';
-import { envVariables } from '@shared/config';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { AuthCache } from '@caching/auth.cache';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
@@ -1504,7 +1503,7 @@ export class FacilityService {
         balance: FinancialCalculator.formatCurrency(balanceInCents, account.currency),
       }),
       metadata: { ...this.accountMetadata(account), balanceInCents, facilityReminder: true },
-      actionUrl: this.walletHolderUrl(account),
+      actionUrl: await this.walletHolderUrl(account),
       cuid,
     });
     return { sent: true };
@@ -1728,6 +1727,8 @@ export class FacilityService {
 
     const billedUserId = account.billedUserId.toString();
     const recipients = new Set<string>([billedUserId, ...staff]);
+    const holderUrl = await this.walletHolderUrl(account);
+    const staffUrl = this.staffWalletUrl(account, property);
 
     for (const recipient of recipients) {
       await this.notificationService.createNotification(
@@ -1742,10 +1743,7 @@ export class FacilityService {
           title,
           message,
           metadata: { ...this.accountMetadata(account), balanceInCents, facilityAlert: kind },
-          actionUrl:
-            recipient === billedUserId
-              ? this.walletHolderUrl(account)
-              : this.staffWalletUrl(account, property),
+          actionUrl: recipient === billedUserId ? holderUrl : staffUrl,
           cuid: account.cuid,
         }
       );
@@ -1867,25 +1865,33 @@ export class FacilityService {
             property: property.name ?? '',
           }),
           metadata: this.accountMetadata(account),
-          actionUrl: this.walletHolderUrl(account),
+          actionUrl: await this.walletHolderUrl(account),
           cuid: account.cuid,
         }
       );
     }
   }
 
-  /** Portal page where the tenant or owner sees their wallet. */
-  private walletHolderUrl(account: IFacilityAccount): string {
-    return `${envVariables.FRONTEND.URL}/tenants/${account.cuid}/${account.billedUserId}/facility`;
+  /**
+   * Portal page where the tenant or owner sees their wallet. Portal routes are keyed by the
+   * user's public uid, and links stay relative so the app (and its push taps) open them in place.
+   */
+  private async walletHolderUrl(account: IFacilityAccount): Promise<string | undefined> {
+    const holder = await this.userDAO.getUserById(account.billedUserId.toString(), {
+      projection: { uid: 1 },
+    });
+    return holder?.uid ? `/tenants/${account.cuid}/${holder.uid}/facility` : undefined;
   }
 
   /** Staff page for a wallet: the lease's facility tab, or the owned unit's page. */
   private staffWalletUrl(account: IFacilityAccount, property?: IPropertyDocument | null): string {
     if (account.accountType === FacilityAccountType.LEASE) {
-      return `${envVariables.FRONTEND.URL}/leases/${account.cuid}/${account.accountId}?tab=facility`;
+      return `/leases/${account.cuid}/${account.accountId}?tab=facility`;
     }
-    const unitParam = account.puid ? `&puid=${account.puid}` : '';
-    return `${envVariables.FRONTEND.URL}/properties/${account.cuid}/${property?.pid ?? ''}?tab=facility${unitParam}`;
+    const propertyUrl = `/properties/${account.cuid}/${property?.pid ?? ''}`;
+    return account.puid
+      ? `${propertyUrl}/units/${account.puid}?tab=facility`
+      : `${propertyUrl}?tab=facility`;
   }
 
   /** Notification metadata naming the wallet (luid for lease wallets, as before). */

@@ -1060,6 +1060,10 @@
         "title": "Paiement reçu",
         "message": "Un paiement de {{amount}} a été traité avec succès"
       },
+      "succeededTenant": {
+        "title": "Paiement reçu",
+        "message": "Votre paiement de {{amount}} a bien été reçu. Merci !"
+      },
       "failed": {
         "title": "Paiement échoué",
         "message": "Un paiement de {{amount}} n'a pas pu être traité"

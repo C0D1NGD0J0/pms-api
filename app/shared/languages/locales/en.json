@@ -1066,6 +1066,10 @@
         "title": "Payment Received",
         "message": "A payment of {{amount}} has been successfully processed"
       },
+      "succeededTenant": {
+        "title": "Payment Received",
+        "message": "Your payment of {{amount}} was received. Thank you!"
+      },
       "failed": {
         "title": "Payment Failed",
         "message": "A payment of {{amount}} could not be processed"

@@ -6,7 +6,6 @@ import { ILeaseESignatureStatusEnum, LeaseStatus } from '@interfaces/lease.inter
 import { LIFECYCLE_MANAGED_LEASE_FIELDS, IMMUTABLE_LEASE_FIELDS } from '@utils/constants';
 import {
   assignUploadedLeaseDocumentTypes,
-  buildLeaseTimeline,
   hasSignatureInvalidatingChanges,
   calculateNextAnnualPaymentDate,
   generatePendingChangesPreview,
@@ -27,6 +26,7 @@ import {
   validateAllowedFields,
   resolveLeaseCurrency,
   hasHighImpactChanges,
+  buildLeaseTimeline,
   sanitizeUpdateData,
   findActiveLeasePDF,
   hasLeaseBeenSigned,

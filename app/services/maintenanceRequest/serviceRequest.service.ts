@@ -731,7 +731,7 @@ export class MaintenanceRequestService {
       },
       {
         populate: [
-          { path: 'propertyId', select: 'address pid name' },
+          { path: 'propertyId', select: 'address pid name fees.currency' },
           { path: 'propertyUnitId', select: 'unitNumber puid' },
           {
             path: 'vendorId',
@@ -813,6 +813,8 @@ export class MaintenanceRequestService {
     }
     // Collapse vendorId back to a plain string after populate (interface declares string)
     plain.vendorId = vendor?._id?.toString() ?? null;
+    // Work orders, budgets and costs carry no currency of their own; they're in the property's
+    plain.currency = (plain.propertyId as any)?.fees?.currency ?? null;
 
     const mapInvoiceDoc = (inv: any) => ({
       invuid: inv.invuid,

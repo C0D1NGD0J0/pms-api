@@ -1381,6 +1381,41 @@ export class UserDAO extends BaseDAO<IUserDocument> implements IUserDAO {
         }));
       }
 
+      // The profile keeps only lease references; the tenant page needs each lease's details
+      const leaseRefs = tenant.tenantInfo?.activeLeases ?? [];
+      if (leaseRefs.length) {
+        const activeLeases = await Lease.find({
+          _id: { $in: leaseRefs.map((ref: any) => ref.leaseId).filter(Boolean) },
+          cuid,
+          deletedAt: null,
+        })
+          .select('luid leaseNumber status property duration fees')
+          .lean();
+        const byId = new Map(activeLeases.map((lease: any) => [lease._id.toString(), lease]));
+        tenant.tenantInfo.activeLeases = leaseRefs.map((ref: any) => {
+          const lease: any = byId.get(ref.leaseId?.toString());
+          return lease
+            ? {
+                ...ref,
+                luid: lease.luid,
+                leaseNumber: lease.leaseNumber,
+                status: lease.status,
+                propertyAddress: lease.property?.address ?? '',
+                rentAmount: lease.fees?.rentAmount ?? 0,
+                currency: lease.fees?.currency,
+                startDate: lease.duration?.startDate,
+                endDate: lease.duration?.endDate,
+              }
+            : ref;
+        });
+        // "Tenant since" is their first lease here, not when the login was created
+        const starts = activeLeases
+          .map((lease: any) => lease.duration?.startDate)
+          .filter(Boolean)
+          .map((date: any) => new Date(date).getTime());
+        if (starts.length) tenant.joinedDate = new Date(Math.min(...starts));
+      }
+
       return tenant as import('@interfaces/user.interface').IClientTenantDetails;
     } catch (error) {
       this.logger.error(

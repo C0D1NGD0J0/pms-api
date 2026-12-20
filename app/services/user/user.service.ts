@@ -2007,6 +2007,8 @@ export class UserService implements ICronProvider {
           currentRentStatus: rawTenantDetails.tenantMetrics?.currentRentStatus || 'no_lease',
           daysCurrentLease: rawTenantDetails.tenantMetrics?.daysCurrentLease || 0,
           totalRentPaid: paymentData.metrics.totalRentPaid,
+          // The figures above are in the tenant's lease currency
+          currency: rawTenantDetails.tenantInfo?.activeLeases?.[0]?.currency,
           onTimePaymentRate: paymentData.metrics.onTimePaymentRate,
           averagePaymentDelay: paymentData.metrics.averagePaymentDelay,
         };

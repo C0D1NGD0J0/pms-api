@@ -280,13 +280,7 @@ export const generatePendingChangesPreview = (
 
   const pendingChanges = property.pendingChanges as any;
   // displayName and pendingMedia describe the submission, not property fields
-  const {
-    updatedBy,
-    updatedAt,
-    displayName: _displayName,
-    pendingMedia,
-    ...changes
-  } = pendingChanges;
+  const { updatedBy, updatedAt, displayName, pendingMedia, ...changes } = pendingChanges;
 
   const formattedChanges = { ...changes };
   if (formattedChanges.fees) {
@@ -306,6 +300,8 @@ export const generatePendingChangesPreview = (
     updatedFields,
     updatedAt,
     updatedBy,
+    // Who asked for the change, for "Requested by"
+    displayName: displayName ?? null,
     summary: summaryParts.length ? summaryParts.join('; ') : generateChangesSummary([]),
     changes: formattedChanges,
     ...(pendingMediaPreview && { pendingMedia: pendingMediaPreview }),

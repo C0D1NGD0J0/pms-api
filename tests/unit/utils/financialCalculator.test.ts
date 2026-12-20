@@ -220,3 +220,24 @@ describe('FinancialCalculator.leaseMonthlyFees', () => {
     ).toBe(162500);
   });
 });
+
+describe('FinancialCalculator rent totals', () => {
+  const paidRent = {
+    paymentType: 'rent',
+    baseAmount: 210000,
+    tenantFee: 1200,
+    paymentMethod: 'online',
+  };
+
+  it('counts what the tenant paid for rent, less any refund', () => {
+    expect(FinancialCalculator.netPaid(paidRent)).toBe(211200);
+    expect(FinancialCalculator.netPaid({ ...paidRent, refund: { amount: 25000 } })).toBe(186200);
+  });
+
+  it('treats only rent and late fees as rent', () => {
+    expect(FinancialCalculator.isRentCharge(paidRent)).toBe(true);
+    expect(FinancialCalculator.isRentCharge({ paymentType: 'late_fee' })).toBe(true);
+    expect(FinancialCalculator.isRentCharge({ paymentType: 'maintenance' })).toBe(false);
+    expect(FinancialCalculator.isRentCharge({ paymentType: 'facility_topup' })).toBe(false);
+  });
+});

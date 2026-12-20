@@ -1152,14 +1152,18 @@ export const calculateFinancialSummary = (
     acceptedPaymentMethod: lease.fees.acceptedPaymentMethod,
     processingFeePayer: lease.fees.processingFeePayer ?? 'landlord',
     totalExpected: payments.reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+    // Rent only (top-ups and repair charges have their own views), as the tenant pays it:
+    // fees included, refunds taken off. Matches the tenant dashboard's "Total Rent Paid".
     totalPaid: payments
-      .filter((p) => p.status === PaymentRecordStatus.PAID)
-      .reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+      .filter((p) => p.status === PaymentRecordStatus.PAID && FinancialCalculator.isRentCharge(p))
+      .reduce((sum, p) => sum + FinancialCalculator.netPaid(p as any), 0),
     totalOwed: payments
       .filter(
-        (p) => p.status === PaymentRecordStatus.PENDING || p.status === PaymentRecordStatus.OVERDUE
+        (p) =>
+          (p.status === PaymentRecordStatus.PENDING || p.status === PaymentRecordStatus.OVERDUE) &&
+          FinancialCalculator.isRentCharge(p)
       )
-      .reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+      .reduce((sum, p) => sum + FinancialCalculator.paymentTotal(p), 0),
     lastPaymentDate:
       payments
         .filter((p) => p.status === PaymentRecordStatus.PAID && p.paidAt)

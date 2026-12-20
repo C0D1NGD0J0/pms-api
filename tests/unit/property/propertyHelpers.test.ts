@@ -2,8 +2,8 @@ import { Types } from 'mongoose';
 import type { LeaseDAO, UserDAO } from '@dao/index';
 import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
 import {
-  generatePendingChangesPreview,
   validatePropertyLeaseImmutableFields,
+  generatePendingChangesPreview,
   buildOwnershipHistoryEntry,
   resolveConnectedUserIds,
   getUidsByUserId,

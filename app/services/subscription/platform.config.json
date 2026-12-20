@@ -294,7 +294,7 @@
         "Expense tracking & P&L",
         "Facility wallet & service charges"
       ],
-      "disabledFeatures": ["Custom Lease Templates", "Priority Support", "White-Label Branding"]
+      "disabledFeatures": ["Custom Lease Templates", "Priority Support", "Custom Branding"]
     },
     "enterprise": {
       "planName": "enterprise",
@@ -370,7 +370,7 @@
         "Everything in Portfolio",
         "Unlimited properties",
         "Custom lease templates",
-        "White-label branding",
+        "Custom branding (your logo & colors)",
         "Priority support",
         "Dedicated account manager"
       ],

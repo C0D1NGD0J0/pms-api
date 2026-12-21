@@ -88,6 +88,7 @@ export interface IActiveLeaseItem {
   confirmed: boolean;
   currency?: string;
   startDate?: Date;
+  status?: string;
   endDate?: Date;
   luid?: string;
   cuid: string;

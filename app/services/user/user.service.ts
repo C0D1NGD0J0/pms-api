@@ -2007,7 +2007,9 @@ export class UserService implements ICronProvider {
           currentRentStatus: rawTenantDetails.tenantMetrics?.currentRentStatus || 'no_lease',
           daysCurrentLease: rawTenantDetails.tenantMetrics?.daysCurrentLease || 0,
           totalRentPaid: paymentData.metrics.totalRentPaid,
-          // The figures above are in the tenant's lease currency
+          // The figures above are in the tenant's lease currency, taken from their first active
+          // lease. Leases can differ (an NGN property may bill offline rent in USD); a tenant
+          // with leases in two currencies would see the totals summed under the first one.
           currency: rawTenantDetails.tenantInfo?.activeLeases?.[0]?.currency,
           onTimePaymentRate: paymentData.metrics.onTimePaymentRate,
           averagePaymentDelay: paymentData.metrics.averagePaymentDelay,

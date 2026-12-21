@@ -344,6 +344,18 @@ describe('handlePaymentSucceeded', () => {
     }
   });
 
+  it('still emails the receipt when the in-app notice fails', async () => {
+    const ctx = buildCtx();
+    ctx.createNotification.mockImplementation(async (_cuid: string, _type: string, data: any) => {
+      if (data.recipientType === RecipientTypeEnum.INDIVIDUAL) throw new Error('push down');
+      return { success: true, data: { nuid: 'n1' } };
+    });
+
+    await handlePaymentSucceeded(ctx, paystackSuccess);
+
+    expect(emailCall(ctx, 'paymentReceipt').to).toBe('tenant@example.com');
+  });
+
   it('keeps the provider receipt when there is one', async () => {
     const ctx = buildCtx();
     await handlePaymentSucceeded(ctx, {

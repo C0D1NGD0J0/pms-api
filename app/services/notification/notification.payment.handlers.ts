@@ -551,15 +551,20 @@ export async function handlePaymentSucceeded(
     const tenant = await resolveTenantRecipient(ctx, payload.tenantId);
     if (!tenant) return;
 
-    // The payer hears about it in the app (and by push), not only by email
-    await notifyTenantInApp(
-      ctx,
-      cuid,
-      tenant,
-      getFormattedNotification('payment.succeededTenant', { amount: fmt }),
-      { pytuid },
-      NotificationPriorityEnum.MEDIUM
-    );
+    // The payer hears about it in the app (and by push), not only by email. A failed notice
+    // must not cost them the receipt email, so it's caught on its own.
+    try {
+      await notifyTenantInApp(
+        ctx,
+        cuid,
+        tenant,
+        getFormattedNotification('payment.succeededTenant', { amount: fmt }),
+        { pytuid },
+        NotificationPriorityEnum.MEDIUM
+      );
+    } catch (err) {
+      ctx.log.error({ err, pytuid }, 'Failed to send payment received notice to tenant');
+    }
 
     try {
       if (!tenant.email) return;
@@ -1099,6 +1104,7 @@ async function notifyTenantInApp(
     title: notice.title,
     message: notice.message,
     metadata,
+    // Opens the payment it's about, or the tenant's payments list when it names none
     actionUrl: buildTenantPaymentsPath(cuid, tenant, metadata?.pytuid),
   });
 }

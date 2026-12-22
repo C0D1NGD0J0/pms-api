@@ -200,7 +200,7 @@ const PAYMENT_TYPE_LABELS: Record<string, string> = {
   security_deposit: 'Security deposit',
   deposit_refund: 'Deposit refund',
   maintenance: 'Maintenance',
-  facility_topup: 'Service charge top-up',
+  facility_topup: 'Facility top-up',
   late_fee: 'Late fee',
   rent: 'Rent',
 };
@@ -367,7 +367,20 @@ export function buildTenantPaymentsUrl(
   pytuid?: string
 ): string {
   const frontendUrl = envVariables.FRONTEND?.URL;
-  if (!frontendUrl || !tenant.uid) return '';
-  const base = `${frontendUrl}/tenants/${cuid}/${tenant.uid}/payments`;
+  const path = buildTenantPaymentsPath(cuid, tenant, pytuid);
+  return frontendUrl && path ? `${frontendUrl}${path}` : '';
+}
+
+/**
+ * In-app path to the tenant's payments page (or one payment), for notification `actionUrl`s.
+ * Relative, so the app and push taps open it in place; undefined when the tenant has no uid.
+ */
+export function buildTenantPaymentsPath(
+  cuid: string,
+  tenant: Pick<ITenantRecipient, 'uid'>,
+  pytuid?: string
+): string | undefined {
+  if (!tenant.uid) return undefined;
+  const base = `/tenants/${cuid}/${tenant.uid}/payments`;
   return pytuid ? `${base}/${pytuid}` : base;
 }

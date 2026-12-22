@@ -145,6 +145,10 @@ export const NotificationMessages = {
       message:
         'Your {{paymentLabel}} payment of {{amount}} was due on {{dueDate}} and is now overdue. Please make your payment as soon as possible.',
     },
+    succeededTenant: {
+      title: 'Payment Received',
+      message: 'Your payment of {{amount}} was received. Thank you!',
+    },
     refundedTenant: {
       title: 'Refund Issued',
       message: 'A {{refundKind}} refund of {{amount}} has been issued for payment {{pytuid}}.',
@@ -463,6 +467,7 @@ export type NotificationMessageKey =
   | 'payment.requested'
   | 'payment.requestedManual'
   | 'payment.failedTenantWithReason'
+  | 'payment.succeededTenant'
   | 'payment.refundedTenant'
   | 'payment.retriedWithCard'
   | 'payment.retriedWithCardTenant'

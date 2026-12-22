@@ -3,6 +3,7 @@ import type { LeaseDAO, UserDAO } from '@dao/index';
 import { ValidationRequestError, BadRequestError } from '@shared/customErrors';
 import {
   validatePropertyLeaseImmutableFields,
+  generatePendingChangesPreview,
   buildOwnershipHistoryEntry,
   resolveConnectedUserIds,
   getUidsByUserId,
@@ -268,5 +269,24 @@ describe('buildOwnershipHistoryEntry', () => {
     const property = makeProperty({ createdAt, ownershipHistory: [] });
 
     expect(buildOwnershipHistoryEntry(property, { name: 'Bola Ade' }, recordedBy, 'x')).toBeNull();
+  });
+});
+
+describe('generatePendingChangesPreview', () => {
+  it('says who asked for the change', () => {
+    const preview = generatePendingChangesPreview(
+      {
+        pendingChanges: {
+          name: 'Liberty Village Towns',
+          updatedBy: new Types.ObjectId(),
+          updatedAt: new Date(),
+          displayName: 'Grace Liu',
+        },
+      } as any,
+      { client: { role: 'super-admin' }, sub: 'someone-else' } as any
+    );
+
+    expect(preview.displayName).toBe('Grace Liu');
+    expect(preview.updatedFields).toEqual(['name']);
   });
 });

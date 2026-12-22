@@ -1152,14 +1152,18 @@ export const calculateFinancialSummary = (
     acceptedPaymentMethod: lease.fees.acceptedPaymentMethod,
     processingFeePayer: lease.fees.processingFeePayer ?? 'landlord',
     totalExpected: payments.reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+    // Rent only (top-ups and repair charges have their own views), as the tenant pays it:
+    // fees included, refunds taken off. Matches the tenant dashboard's "Total Rent Paid".
     totalPaid: payments
-      .filter((p) => p.status === PaymentRecordStatus.PAID)
-      .reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+      .filter((p) => p.status === PaymentRecordStatus.PAID && FinancialCalculator.isRentCharge(p))
+      .reduce((sum, p) => sum + FinancialCalculator.netPaid(p as any), 0),
     totalOwed: payments
       .filter(
-        (p) => p.status === PaymentRecordStatus.PENDING || p.status === PaymentRecordStatus.OVERDUE
+        (p) =>
+          (p.status === PaymentRecordStatus.PENDING || p.status === PaymentRecordStatus.OVERDUE) &&
+          FinancialCalculator.isRentCharge(p)
       )
-      .reduce((sum, p) => sum + (p.baseAmount || 0), 0),
+      .reduce((sum, p) => sum + FinancialCalculator.paymentTotal(p), 0),
     lastPaymentDate:
       payments
         .filter((p) => p.status === PaymentRecordStatus.PAID && p.paidAt)
@@ -1301,7 +1305,11 @@ export const getUserPermissions = (lease: ILeaseDocument, user: any): any => {
 export const buildLeaseTimeline = (lease: ILeaseDocument): any => {
   const now = new Date();
   const startDate = new Date(lease.duration.startDate);
-  const endDate = new Date(lease.duration.endDate);
+  const isTerminated = lease.status === LeaseStatus.TERMINATED;
+  // A terminated lease ends on its termination date, not its original end date
+  const endDate = new Date(
+    (isTerminated && lease.duration.terminationDate) || lease.duration.endDate
+  );
 
   const daysRemaining = calcDaysRemaining(endDate, now);
   const daysElapsed = calcDaysElapsed(startDate, now);
@@ -1311,11 +1319,13 @@ export const buildLeaseTimeline = (lease: ILeaseDocument): any => {
     signed: lease.signedDate,
     startDate: lease.duration.startDate,
     endDate: lease.duration.endDate,
+    terminationDate: lease.duration.terminationDate,
     moveInDate: lease.duration.moveInDate,
     daysRemaining,
     daysElapsed,
     isActive: lease.status === LeaseStatus.ACTIVE,
-    isExpiringSoon: daysRemaining > 0 && daysRemaining <= 60,
+    isTerminated,
+    isExpiringSoon: !isTerminated && daysRemaining > 0 && daysRemaining <= 60,
     progress: calcLeaseProgress(daysElapsed, daysRemaining),
   };
 };

@@ -143,6 +143,7 @@ describe('FacilityService (integration)', () => {
     profileId: Types.ObjectId;
     userId: Types.ObjectId;
     lease: ILeaseDocument;
+    uid: string;
   }
 
   const createSubscription = (planName: 'growth' | 'portfolio' | 'enterprise') =>
@@ -209,7 +210,7 @@ describe('FacilityService (integration)', () => {
       }
     );
     const lease = (await Lease.findById(draft._id))!;
-    return { userId: user._id, profileId: profile._id as Types.ObjectId, lease };
+    return { userId: user._id, uid: user.uid, profileId: profile._id as Types.ObjectId, lease };
   };
 
   const createTopUpPayment = (tenant: TenantFixture, overrides: Record<string, any> = {}) =>
@@ -1389,6 +1390,11 @@ describe('FacilityService (integration)', () => {
         balanceInCents: -10000,
         facilityAlert: 'owing',
       });
+      expect(payload.actionUrl).toBe(`/tenants/${CUID}/${tenant.uid}/facility`);
+      const staffAlert = notificationService.createNotification.mock.calls.find(
+        (call: any[]) => call[2].recipient !== tenant.userId.toString()
+      );
+      expect(staffAlert?.[2].actionUrl).toBe(`/leases/${CUID}/${tenant.lease.luid}?tab=facility`);
     });
 
     it('should only alert and refresh staff who can open the wallet', async () => {
@@ -1655,7 +1661,8 @@ describe('FacilityService (integration)', () => {
         balanceInCents: -7000,
         facilityReminder: true,
       });
-      expect(payload.actionUrl).toContain(`/tenants/${CUID}/${tenant.userId}/facility`);
+      // Portal routes are keyed by the public uid, and the link stays in-app (relative)
+      expect(payload.actionUrl).toBe(`/tenants/${CUID}/${tenant.uid}/facility`);
       // Nothing is billed by a reminder
       expect(await balanceOf(tenant.lease)).toBe(-7000);
     });
@@ -2493,13 +2500,23 @@ describe('FacilityService (integration)', () => {
       expect(summary.units.filter((unit) => unit.accountType === 'owner')).toHaveLength(0);
     });
 
-    it('should name the unit in the staff link for an owner wallet', async () => {
+    it('should link staff to the owned unit page for an owner wallet', async () => {
       const owner = await createOwnerWithUnit();
       const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
 
       const url = (service as any).staffWalletUrl(service.ownerUnitToAccount(unit!), property);
 
-      expect(url).toContain(`?tab=facility&puid=${owner.puid}`);
+      expect(url).toBe(`/properties/${CUID}/${property.pid}/units/${owner.puid}?tab=facility`);
+    });
+
+    it('should link the owner to their own portal wallet by uid', async () => {
+      const owner = await createOwnerWithUnit();
+      const unit = await PropertyUnit.findById(owner.unitId).select('+unitOwner');
+      const ownerUser = await User.findById(owner.userId).lean();
+
+      const url = await (service as any).walletHolderUrl(service.ownerUnitToAccount(unit!));
+
+      expect(url).toBe(`/tenants/${CUID}/${ownerUser!.uid}/facility`);
     });
 
     it('should refuse to build a wallet for a unit with no enrolled owner', async () => {

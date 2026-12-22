@@ -302,6 +302,90 @@ describe('handlePaymentSucceeded', () => {
       })
     );
   });
+
+  const paystackSuccess = {
+    cuid: CUID,
+    pytuid: 'PYT1',
+    invoiceId: 'psk-ref',
+    amount: 5000000,
+    currency: 'NGN',
+    paidAt: new Date(2026, 7, 1),
+    paymentType: 'rent',
+    tenantId: tenantProfileId.toString(),
+  };
+
+  it('tells the tenant in the app, linking their payment page', async () => {
+    const ctx = buildCtx();
+    await handlePaymentSucceeded(ctx, paystackSuccess);
+
+    const [notice] = individualNotices(ctx);
+    expect(notice).toEqual(
+      expect.objectContaining({
+        recipient: tenantUserId.toString(),
+        metadata: { pytuid: 'PYT1' },
+        actionUrl: `/tenants/${CUID}/TENANT-UID/payments/PYT1`,
+      })
+    );
+    expect(notice.message).toContain('50,000.00');
+  });
+
+  it('links the receipt email to the payment page when the provider gave no receipt', async () => {
+    const original = envVariables.FRONTEND.URL;
+    (envVariables.FRONTEND as any).URL = 'https://app.example.com';
+    try {
+      const ctx = buildCtx();
+      await handlePaymentSucceeded(ctx, paystackSuccess);
+
+      expect(emailCall(ctx, 'paymentReceipt').data.receiptUrl).toBe(
+        `https://app.example.com/tenants/${CUID}/TENANT-UID/payments/PYT1`
+      );
+    } finally {
+      (envVariables.FRONTEND as any).URL = original;
+    }
+  });
+
+  it('still emails the receipt when the in-app notice fails', async () => {
+    const ctx = buildCtx();
+    ctx.createNotification.mockImplementation(async (_cuid: string, _type: string, data: any) => {
+      if (data.recipientType === RecipientTypeEnum.INDIVIDUAL) throw new Error('push down');
+      return { success: true, data: { nuid: 'n1' } };
+    });
+
+    await handlePaymentSucceeded(ctx, paystackSuccess);
+
+    expect(emailCall(ctx, 'paymentReceipt').to).toBe('tenant@example.com');
+  });
+
+  it('keeps the provider receipt when there is one', async () => {
+    const ctx = buildCtx();
+    await handlePaymentSucceeded(ctx, {
+      ...paystackSuccess,
+      receiptUrl: 'https://pay.stripe.com/receipts/abc',
+    });
+
+    expect(emailCall(ctx, 'paymentReceipt').data.receiptUrl).toBe(
+      'https://pay.stripe.com/receipts/abc'
+    );
+  });
+});
+
+describe('tenant payment notice links', () => {
+  it('links in-app tenant notices to the payment in the portal', async () => {
+    const ctx = buildCtx();
+    await handlePaymentRequestCreated(ctx, {
+      cuid: CUID,
+      pytuid: 'PYT9',
+      tenantUserId: tenantUserId.toString(),
+      amountInCents: 10000,
+      dueDate: new Date(2026, 8, 1),
+      currency: 'CAD',
+      paymentType: 'rent',
+      acceptedPaymentMethod: 'cash',
+    } as any);
+
+    const [notice] = individualNotices(ctx);
+    expect(notice.actionUrl).toBe(`/tenants/${CUID}/TENANT-UID/payments/PYT9`);
+  });
 });
 
 describe('handlePaymentOverdue', () => {

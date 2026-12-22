@@ -278,6 +278,25 @@ export class FinancialCalculator {
     return (payment.baseAmount || 0) + FinancialCalculator.tenantProcessingFee(payment);
   }
 
+  /** What the tenant has paid and kept paid: the total less anything refunded. */
+  static netPaid(payment: {
+    baseAmount?: number | null;
+    processingFee?: number | null;
+    tenantFee?: number | null;
+    paymentMethod?: string | null;
+    refund?: { amount?: number | null } | null;
+  }): number {
+    return Math.max(0, FinancialCalculator.paymentTotal(payment) - (payment.refund?.amount || 0));
+  }
+
+  /**
+   * Rent and its late fees: what "rent paid" and "rent owed" figures add up. Repair
+   * charges, deposits and facility top-ups have their own views.
+   */
+  static isRentCharge(payment: { paymentType?: string | null }): boolean {
+    return payment.paymentType === 'rent' || payment.paymentType === 'late_fee';
+  }
+
   // ── Refunds ──────────────────────────────────────────────────────────────────
 
   /** What can still be refunded on a payment, given the cumulative amount already refunded. */

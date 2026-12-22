@@ -8,7 +8,6 @@ import { ClientDAO } from '@dao/clientDAO';
 import { ExpenseDAO } from '@dao/expenseDAO';
 import { PaymentDAO } from '@dao/paymentDAO';
 import { ProfileDAO } from '@dao/profileDAO';
-import { envVariables } from '@shared/config';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { AuthCache } from '@caching/auth.cache';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
@@ -1292,7 +1291,11 @@ export class FacilityService {
       settledAt: account.settledAt ?? null,
       currency: account.currency,
       balanceInCents,
-      status: this.balanceStatus(balanceInCents, threshold),
+      // Refunded at move-out: nothing is low or owing on a closed wallet
+      status:
+        account.settledAt && balanceInCents === 0
+          ? ('settled' as const)
+          : this.balanceStatus(balanceInCents, threshold),
       lowBalanceThresholdInCents: threshold,
       billingFrequency: property?.facility?.billingFrequency ?? null,
       topUpPerPeriodInCents: property ? this.getTopUpAmountPerPeriod(property, account) : 0,
@@ -1419,7 +1422,12 @@ export class FacilityService {
     );
     const billedNames = await this.getBilledNames(accounts);
 
-    const statusOrder: Record<FacilityBalanceStatus, number> = { owing: 0, low: 1, healthy: 2 };
+    const statusOrder: Record<FacilityBalanceStatus, number> = {
+      owing: 0,
+      low: 1,
+      healthy: 2,
+      settled: 3,
+    };
     const units = accounts
       .map((account) => {
         const balanceInCents = balances.get(account.accountId) ?? 0;
@@ -1495,7 +1503,7 @@ export class FacilityService {
         balance: FinancialCalculator.formatCurrency(balanceInCents, account.currency),
       }),
       metadata: { ...this.accountMetadata(account), balanceInCents, facilityReminder: true },
-      actionUrl: this.walletHolderUrl(account),
+      actionUrl: await this.walletHolderUrl(account),
       cuid,
     });
     return { sent: true };
@@ -1568,8 +1576,11 @@ export class FacilityService {
     const spentByCategory: Record<string, number> = {};
     let toppedUpInCents = 0;
     let spentInCents = 0;
+    // Every entry moves the balance (refunds and adjustments too), so held is their sum
+    let heldInCents = 0;
 
     for (const row of totals) {
+      heldInCents += row.amountInCents;
       if (row.type === FacilityEntryType.TOPUP) {
         toppedUpInCents += row.amountInCents;
       } else if (row.type === FacilityEntryType.CHARGE) {
@@ -1581,7 +1592,7 @@ export class FacilityService {
       }
     }
 
-    return { toppedUpInCents, spentInCents, spentByCategory };
+    return { toppedUpInCents, spentInCents, heldInCents, spentByCategory };
   }
 
   private entryBase(account: IFacilityAccount) {
@@ -1716,6 +1727,8 @@ export class FacilityService {
 
     const billedUserId = account.billedUserId.toString();
     const recipients = new Set<string>([billedUserId, ...staff]);
+    const holderUrl = await this.walletHolderUrl(account);
+    const staffUrl = this.staffWalletUrl(account, property);
 
     for (const recipient of recipients) {
       await this.notificationService.createNotification(
@@ -1730,10 +1743,7 @@ export class FacilityService {
           title,
           message,
           metadata: { ...this.accountMetadata(account), balanceInCents, facilityAlert: kind },
-          actionUrl:
-            recipient === billedUserId
-              ? this.walletHolderUrl(account)
-              : this.staffWalletUrl(account, property),
+          actionUrl: recipient === billedUserId ? holderUrl : staffUrl,
           cuid: account.cuid,
         }
       );
@@ -1855,25 +1865,33 @@ export class FacilityService {
             property: property.name ?? '',
           }),
           metadata: this.accountMetadata(account),
-          actionUrl: this.walletHolderUrl(account),
+          actionUrl: await this.walletHolderUrl(account),
           cuid: account.cuid,
         }
       );
     }
   }
 
-  /** Portal page where the tenant or owner sees their wallet. */
-  private walletHolderUrl(account: IFacilityAccount): string {
-    return `${envVariables.FRONTEND.URL}/tenants/${account.cuid}/${account.billedUserId}/facility`;
+  /**
+   * Portal page where the tenant or owner sees their wallet. Portal routes are keyed by the
+   * user's public uid, and links stay relative so the app (and its push taps) open them in place.
+   */
+  private async walletHolderUrl(account: IFacilityAccount): Promise<string | undefined> {
+    const holder = await this.userDAO.getUserById(account.billedUserId.toString(), {
+      projection: { uid: 1 },
+    });
+    return holder?.uid ? `/tenants/${account.cuid}/${holder.uid}/facility` : undefined;
   }
 
   /** Staff page for a wallet: the lease's facility tab, or the owned unit's page. */
   private staffWalletUrl(account: IFacilityAccount, property?: IPropertyDocument | null): string {
     if (account.accountType === FacilityAccountType.LEASE) {
-      return `${envVariables.FRONTEND.URL}/leases/${account.cuid}/${account.accountId}?tab=facility`;
+      return `/leases/${account.cuid}/${account.accountId}?tab=facility`;
     }
-    const unitParam = account.puid ? `&puid=${account.puid}` : '';
-    return `${envVariables.FRONTEND.URL}/properties/${account.cuid}/${property?.pid ?? ''}?tab=facility${unitParam}`;
+    const propertyUrl = `/properties/${account.cuid}/${property?.pid ?? ''}`;
+    return account.puid
+      ? `${propertyUrl}/units/${account.puid}?tab=facility`
+      : `${propertyUrl}?tab=facility`;
   }
 
   /** Notification metadata naming the wallet (luid for lease wallets, as before). */

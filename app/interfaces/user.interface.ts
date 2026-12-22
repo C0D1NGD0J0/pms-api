@@ -211,6 +211,8 @@ export interface IClientTenantDetails {
     currentRentStatus: RentStatus;
     daysCurrentLease: number;
     totalRentPaid: number;
+    /** Currency of the amounts above (the tenant's lease currency) */
+    currency?: string;
   };
   tenantInfo: ITenantInfo;
   isFormerTenant: boolean;

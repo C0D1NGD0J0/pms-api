@@ -294,10 +294,10 @@ export class PaymentDAO extends BaseDAO<IPaymentDocument> implements IPaymentDAO
       const allPayments = result.items;
 
       const paidPayments = allPayments.filter((p: any) => p.status === PaymentRecordStatus.PAID);
-      const totalRentPaid = paidPayments.reduce(
-        (sum: number, p: any) => sum + FinancialCalculator.paymentTotal(p),
-        0
-      );
+      // Same rule as the lease's financial summary: rent only, net of refunds
+      const totalRentPaid = paidPayments
+        .filter((p: any) => FinancialCalculator.isRentCharge(p))
+        .reduce((sum: number, p: any) => sum + FinancialCalculator.netPaid(p), 0);
 
       // Paid payments with due dates — for on-time calculation
       // "On time" = paid by end of due day (23:59:59), not millisecond-exact

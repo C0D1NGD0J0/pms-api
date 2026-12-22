@@ -78,6 +78,22 @@ export interface IEmployeeInfo {
   startDate?: Date;
 }
 
+export interface IActiveLeaseItem {
+  leaseId: string | Types.ObjectId;
+  propertyAddress?: string;
+  leaseNumber?: string;
+  rentAmount?: number;
+  confirmedDate: Date;
+  unitNumber?: string;
+  confirmed: boolean;
+  currency?: string;
+  startDate?: Date;
+  status?: string;
+  endDate?: Date;
+  luid?: string;
+  cuid: string;
+}
+
 export interface ISettings {
   pushSubscriptions?: IPushSubscription[];
   phoneVerification?: IPhoneVerification;
@@ -88,20 +104,6 @@ export interface ISettings {
   theme?: ThemeType;
   timeZone?: string;
   lang: string;
-}
-
-export interface IActiveLeaseItem {
-  leaseId: string | Types.ObjectId;
-  propertyAddress?: string;
-  leaseNumber?: string;
-  rentAmount?: number;
-  confirmedDate: Date;
-  unitNumber?: string;
-  confirmed: boolean;
-  startDate?: Date;
-  endDate?: Date;
-  luid?: string;
-  cuid: string;
 }
 
 export interface IPopulatedUser {

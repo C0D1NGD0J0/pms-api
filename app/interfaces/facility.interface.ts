@@ -173,4 +173,5 @@ export type MeterScanWarning =
   | 'low_confidence'
   | 'unreadable';
 
-export type FacilityBalanceStatus = 'healthy' | 'low' | 'owing';
+/** 'settled' — a closed wallet refunded at move-out (lease views only) */
+export type FacilityBalanceStatus = 'healthy' | 'low' | 'owing' | 'settled';

@@ -592,6 +592,11 @@ export class PropertyUnitDAO extends BaseDAO<IPropertyUnitDocument> implements I
               populate: {
                 path: 'tenantId',
                 select: 'uid userId email',
+                // Names live on the profile, not the user
+                populate: {
+                  path: 'profile',
+                  select: 'personalInfo.firstName personalInfo.lastName',
+                },
               },
             },
           ],

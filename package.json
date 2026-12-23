@@ -146,7 +146,7 @@
     "@types/nodemailer": "7.0.11",
     "@types/puppeteer": "5.4.7",
     "@types/redis-mock": "0.17.3",
-    "@types/sanitize-html": "2.13.0",
+    "@types/sanitize-html": "2.16.2",
     "@types/supertest": "6.0.2",
     "@types/swagger-ui-express": "4.1.8",
     "@types/twilio": "3.19.2",

@@ -246,7 +246,9 @@ export function convertUserRoleToEnum(userRole: string): IUserRole {
 }
 
 /**
- * Validates if a string is a valid phone number across multiple formats
+ * Validates if a string is a valid phone number across multiple formats.
+ * A number without a leading '+' is read as country code + number (e.g. '14165551234'),
+ * so a local number like '08031234567' fails, but one that starts with its country code passes.
  * @param phoneNumber - The phone number string to validate
  * @returns Boolean indicating if the phone number is valid
  */

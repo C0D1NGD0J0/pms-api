@@ -89,7 +89,7 @@ describe('UpdateTenantProfileSchema', () => {
       });
 
       expect(result.success).toBe(false);
-      expect(!result.success && result.error.issues[0].message).toBe(
+      expect(result.error?.issues[0].message).toBe(
         'Please provide a valid phone number with its international prefix'
       );
     }

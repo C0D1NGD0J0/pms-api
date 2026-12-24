@@ -42,6 +42,7 @@ export const UserSignupSchema = z
     phoneNumber: z
       .string()
       .trim()
+      .max(20)
       .optional()
       .refine((val) => !val || isValidPhoneNumber(val), {
         message: 'Please provide a valid phone number with its international prefix',

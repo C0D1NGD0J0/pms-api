@@ -147,6 +147,24 @@ describe('UserSignupSchema — phone number', () => {
     );
   });
 
+  it('rejects a phone number longer than 20 characters', async () => {
+    const result = await UserSignupSchema.safeParseAsync({
+      ...businessSignup,
+      phoneNumber: '+1 416 555 1234 5678 99',
+    });
+
+    expect(phoneNumberIssue(result)).toBeDefined();
+  });
+
+  it('accepts a number that starts with its country code but no +', async () => {
+    const result = await UserSignupSchema.safeParseAsync({
+      ...businessSignup,
+      phoneNumber: '14165551234',
+    });
+
+    expect(result.success && result.data.phoneNumber).toBe('+14165551234');
+  });
+
   it('saves a valid number in E.164 format', async () => {
     const result = await UserSignupSchema.safeParseAsync({
       ...businessSignup,

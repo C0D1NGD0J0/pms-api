@@ -25,11 +25,23 @@ export interface IPropertyCompliance {
   isSupported: boolean;
 }
 
+/** Residential lease limits; amounts are whole currency units and 0 means not allowed. */
+export interface ILeaseRules {
+  securityDepositMaxMonths: number; // ON 1 (rent deposit), BC 0.5
+  securityDepositClause?: string; // replaces the "deposit covers damages" clause on the lease PDF
+  securityDepositLabel?: string; // ON "Last Month's Rent Deposit"
+  paymentMethodNotice?: string; // ON: autopay / post-dated cheques can't be required
+  petDepositMaxMonths: number;
+  lateFeeMaxAmount: number;
+  sources: string[];
+}
+
 export interface IJurisdictionConfig {
   rentIncreaseGuidelines: IRentIncreaseGuidelineEntry[];
   noticePeriods: Record<string, INoticePeriodEntry>;
   forms: Record<string, IJurisdictionFormEntry>;
   rentIncreaseRules: IRentIncreaseRules;
+  leaseRules?: ILeaseRules;
   legislation: string;
   country: string;
   code: string;

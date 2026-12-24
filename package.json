@@ -189,6 +189,7 @@
     "version": "7.2.7"
   },
   "overrides": {
+    "axios": "1.22.0",
     "follow-redirects": "1.16.2"
   }
 }

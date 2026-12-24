@@ -4,10 +4,10 @@ jest.mock('@models/index', () => ({ User: { findOne: jest.fn() } }));
 jest.mock('@di/setup', () => ({
   container: { cradle: { userDAO: { isEmailTaken: jest.fn().mockResolvedValue(false) } } },
 }));
-jest.mock('@utils/index', () => ({
-  isValidPhoneNumber: () => true,
-  isValidLocation: () => true,
-}));
+jest.mock('@utils/index', () => {
+  const { isValidPhoneNumber, toE164PhoneNumber } = jest.requireActual('@utils/helpers');
+  return { isValidPhoneNumber, toE164PhoneNumber, isValidLocation: () => true };
+});
 
 const businessSignup = {
   firstName: 'Nacho',
@@ -24,7 +24,7 @@ const businessSignup = {
     isEnterpriseAccount: true,
     billingInterval: 'monthly',
   },
-  phoneNumber: '4165551234',
+  phoneNumber: '+14165551234',
   displayName: 'Nacho Properties',
   companyProfile: {
     tradingName: 'Nacho Properties Inc',
@@ -121,5 +121,38 @@ describe('UserSignupSchema — fields the signup service reads', () => {
     expect(
       !result.success && result.error.issues.some((issue) => issue.path[0] === 'termsAccepted')
     ).toBe(true);
+  });
+});
+
+describe('UserSignupSchema — phone number', () => {
+  const phoneNumberIssue = (result: Awaited<ReturnType<typeof UserSignupSchema.safeParseAsync>>) =>
+    result.success
+      ? undefined
+      : result.error.issues.find((issue) => issue.path[0] === 'phoneNumber');
+
+  it.each([
+    ['left out', undefined],
+    ['blank', ''],
+  ])('is optional when %s', async (_label, phoneNumber) => {
+    const result = await UserSignupSchema.safeParseAsync({ ...businessSignup, phoneNumber });
+
+    expect(phoneNumberIssue(result)).toBeUndefined();
+  });
+
+  it.each(['12345', 'not a phone', '08031234567'])('rejects %s', async (phoneNumber) => {
+    const result = await UserSignupSchema.safeParseAsync({ ...businessSignup, phoneNumber });
+
+    expect(phoneNumberIssue(result)?.message).toBe(
+      'Please provide a valid phone number with its international prefix'
+    );
+  });
+
+  it('saves a valid number in E.164 format', async () => {
+    const result = await UserSignupSchema.safeParseAsync({
+      ...businessSignup,
+      phoneNumber: ' +234 803 123 4567 ',
+    });
+
+    expect(result.success && result.data.phoneNumber).toBe('+2348031234567');
   });
 });

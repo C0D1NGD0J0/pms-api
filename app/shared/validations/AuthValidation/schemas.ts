@@ -2,9 +2,9 @@ import { z } from 'zod';
 import dayjs from 'dayjs';
 import { User } from '@models/index';
 import type { UserDAO } from '@dao/userDAO';
-import { isValidPhoneNumber, isValidLocation } from '@utils/index';
 import { IUserRelationshipsEnum } from '@interfaces/user.interface';
 import { ROLE_VALIDATION } from '@shared/constants/roles.constants';
+import { isValidPhoneNumber, toE164PhoneNumber, isValidLocation } from '@utils/index';
 
 const isEmailAvailable = async (email: string) => {
   const { container } = await import('@di/setup');
@@ -41,7 +41,14 @@ export const UserSignupSchema = z
       .refine((location) => isValidLocation(location), {
         message: 'Please enter a valid city or country',
       }),
-    phoneNumber: z.string().optional(),
+    phoneNumber: z
+      .string()
+      .trim()
+      .optional()
+      .refine((val) => !val || isValidPhoneNumber(val), {
+        message: 'Please provide a valid phone number with its international prefix',
+      })
+      .transform((val) => toE164PhoneNumber(val)),
     // Honeypot: the signup form hides this field from people, so only bots fill it in
     website: z.string().max(0, 'Unable to complete signup.').optional(),
     // validateRequest replaces req.body with the parsed result, so every field signup reads

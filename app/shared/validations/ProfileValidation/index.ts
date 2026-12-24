@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EmployeeDepartment } from '@interfaces/index';
+import { isValidPhoneNumber, toE164PhoneNumber } from '@utils/index';
 import { NOTIFICATION_CATEGORIES } from '@interfaces/notification.interface';
 
 import { shortUidString } from '../UtilsValidation';
@@ -29,7 +30,15 @@ export const personalInfoSchema = z.object({
       key: z.string().optional(),
     })
     .optional(),
-  phoneNumber: z.string().max(20).optional(),
+  phoneNumber: z
+    .string()
+    .trim()
+    .max(20)
+    .optional()
+    .refine((val) => !val || isValidPhoneNumber(val), {
+      message: 'Please provide a valid phone number with its international prefix',
+    })
+    .transform((val) => toE164PhoneNumber(val)),
   bio: z.string().min(2).max(700).optional(),
   headline: z.string().min(2).max(50).optional(),
 });

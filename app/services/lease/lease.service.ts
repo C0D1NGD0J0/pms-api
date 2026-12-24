@@ -104,12 +104,14 @@ import { LeaseDocumentService } from './leaseDocument.service';
 import { LeaseSignatureService } from './leaseSignature.service';
 import { assertESignatureEntitlement, assertOnlinePaymentsReady } from './leaseEntitlements';
 import {
+  assertLeaseMeetsJurisdictionRules,
   enforceLeaseApprovalRequirement,
   validateLeaseReadyForActivation,
   generatePendingChangesPreview,
   handlePendingSignatureUpdate,
   calculateFinancialSummary,
   assertAnnualRentAvailable,
+  getLeaseJurisdictionTerms,
   buildSignedLeaseFilename,
   validateLeaseTermination,
   handleClosedStatusUpdate,
@@ -328,6 +330,11 @@ export class LeaseService {
     const leaseFees = MoneyUtils.parseLeaseFees(data.fees);
     applyRentFrequencyRules(leaseFees);
     assertAnnualRentAvailable(leaseFees.paymentFrequency, property.address);
+    assertLeaseMeetsJurisdictionRules(property.address, {
+      ...leaseFees,
+      templateType: data.templateType || 'residential-single-family',
+      petDeposit: MoneyUtils.parsePetPolicyFees(data.petPolicy)?.deposit,
+    });
     validateAnnualLeaseTerm({
       paymentFrequency: leaseFees.paymentFrequency,
       type: data.type,
@@ -991,6 +998,20 @@ export class LeaseService {
       // Converted before routing so staff edits staged in pendingChanges are stored in cents too
       if (cleanUpdateData.petPolicy) {
         cleanUpdateData.petPolicy = MoneyUtils.parsePetPolicyFees(cleanUpdateData.petPolicy);
+      }
+
+      if (cleanUpdateData.fees || cleanUpdateData.petPolicy) {
+        const fees = (cleanUpdateData.fees ?? {}) as Partial<ILeaseFees>;
+        assertLeaseMeetsJurisdictionRules(await getLeaseMarketAddress(this.propertyDAO, lease), {
+          templateType: cleanUpdateData.templateType ?? lease.templateType,
+          rentAmount: fees.rentAmount ?? lease.fees?.rentAmount,
+          securityDeposit: fees.securityDeposit ?? lease.fees?.securityDeposit,
+          lateFeeType: fees.lateFeeType ?? lease.fees?.lateFeeType,
+          lateFeeAmount: fees.lateFeeAmount ?? lease.fees?.lateFeeAmount,
+          lateFeePercentage: fees.lateFeePercentage ?? lease.fees?.lateFeePercentage,
+          petDeposit: cleanUpdateData.petPolicy?.deposit ?? lease.petPolicy?.deposit,
+          currency: fees.currency ?? lease.fees?.currency,
+        });
       }
 
       // Sanitize legalTerms HTML/text content
@@ -1923,7 +1944,7 @@ export class LeaseService {
       leaseNumber: lease.leaseNumber,
       templateType: lease.templateType,
       currentDate: new Date().toISOString(),
-      jurisdiction: property.address.country || property.address.city || 'State/Province',
+      ...getLeaseJurisdictionTerms(property.address, lease.templateType),
 
       tenantName: lease.tenantInfo?.fullname || '',
       tenantEmail: lease.tenantInfo?.email || '',
@@ -1972,6 +1993,7 @@ export class LeaseService {
       ...landlordInfo,
       propertyName: property.name,
       propertyType: property.propertyType,
+      propertySpecs: property.specifications,
       propertyAddress: lease.property.address,
       unitNumber: (lease as any).propertyUnitInfo?.unitNumber || 'N/A',
     };

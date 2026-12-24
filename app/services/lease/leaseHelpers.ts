@@ -7,6 +7,7 @@ import type { QueueFactory } from '@services/queue';
 import { allowsAnnualRent } from '@utils/marketRules';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { IClientDocument } from '@interfaces/client.interface';
+import { jurisdictionRulesConfig } from '@services/jurisdiction';
 import type { PdfJobData } from '@interfaces/pdfGenerator.interface';
 import { RoleHelpers, IUserRole } from '@shared/constants/roles.constants';
 import { storedCalendarDay, localCalendarDay } from '@utils/timezone.utils';
@@ -58,6 +59,7 @@ import {
   createSafeMongoUpdate,
   determineTemplateType,
   PROPERTY_STAFF_ROLES,
+  resolveProvinceCode,
   calcDaysRemaining,
   calcLeaseProgress,
   LEASE_CONSTANTS,
@@ -314,6 +316,106 @@ export const assertAnnualRentAvailable = (
     message: t('lease.errors.validationFailed'),
     errorInfo: { 'fees.paymentFrequency': [t('lease.errors.annualRentNotAvailable')] },
   });
+};
+
+type LeaseRuleAddress = Parameters<typeof resolveProvinceCode>[0];
+
+/**
+ * Province limits on late fees and deposits (jurisdiction-rules.config.json `leaseRules`).
+ * Amounts are in cents. Commercial leases and provinces without rules are not checked.
+ */
+export const assertLeaseMeetsJurisdictionRules = (
+  address: LeaseRuleAddress,
+  lease: {
+    templateType?: string;
+    rentAmount?: number;
+    securityDeposit?: number;
+    lateFeeType?: string;
+    lateFeeAmount?: number;
+    lateFeePercentage?: number;
+    petDeposit?: number;
+    currency?: string;
+  }
+): void => {
+  if (lease.templateType?.startsWith('commercial')) return;
+  const provinceCode = resolveProvinceCode(address);
+  const rules = provinceCode ? jurisdictionRulesConfig.getLeaseRules(provinceCode) : null;
+  if (!rules) return;
+
+  const province = jurisdictionRulesConfig.getJurisdiction(provinceCode!)!.name;
+  const rent = Number(lease.rentAmount) || 0;
+  const formatMax = (cents: number) => FinancialCalculator.formatCurrency(cents, lease.currency);
+  const errors: Record<string, string[]> = {};
+
+  const lateFee =
+    lease.lateFeeType === 'percentage'
+      ? FinancialCalculator.lateFee(rent, 'percentage', Number(lease.lateFeePercentage) || 0)
+      : Number(lease.lateFeeAmount) || 0;
+  const maxLateFee = FinancialCalculator.toCents(rules.lateFeeMaxAmount);
+  if (lateFee > maxLateFee) {
+    errors['fees.lateFeeAmount'] = [
+      maxLateFee === 0
+        ? t('lease.errors.lateFeeNotAllowed', { province })
+        : t('lease.errors.lateFeeOverMax', { province, max: formatMax(maxLateFee) }),
+    ];
+  }
+
+  const maxDeposit = Math.round(rent * rules.securityDepositMaxMonths);
+  if ((Number(lease.securityDeposit) || 0) > maxDeposit) {
+    errors['fees.securityDeposit'] = [
+      t('lease.errors.depositOverMax', { province, max: formatMax(maxDeposit) }),
+    ];
+  }
+
+  const maxPetDeposit = Math.round(rent * rules.petDepositMaxMonths);
+  if ((Number(lease.petDeposit) || 0) > maxPetDeposit) {
+    errors['petPolicy.deposit'] = [
+      maxPetDeposit === 0
+        ? t('lease.errors.petDepositNotAllowed', { province })
+        : t('lease.errors.depositOverMax', { province, max: formatMax(maxPetDeposit) }),
+    ];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    throw new ValidationRequestError({
+      message: t('lease.errors.validationFailed'),
+      errorInfo: errors,
+    });
+  }
+};
+
+/** Province name and lease wording printed on the lease PDF. */
+export const getLeaseJurisdictionTerms = (
+  address: {
+    state?: string | null;
+    country?: string | null;
+    city?: string | null;
+    fullAddress?: string | null;
+  },
+  templateType?: string
+): {
+  jurisdiction: string;
+  securityDepositLabel?: string;
+  securityDepositClause?: string;
+  paymentMethodNotice?: string;
+} => {
+  const provinceCode = resolveProvinceCode(address);
+  const provinceName =
+    (provinceCode && jurisdictionRulesConfig.getJurisdiction(provinceCode)?.name) ||
+    address?.state ||
+    address?.city;
+  const jurisdiction =
+    [provinceName, address?.country].filter(Boolean).join(', ') || 'State/Province';
+  const rules =
+    provinceCode && !templateType?.startsWith('commercial')
+      ? jurisdictionRulesConfig.getLeaseRules(provinceCode)
+      : null;
+  return {
+    jurisdiction,
+    securityDepositLabel: rules?.securityDepositLabel,
+    securityDepositClause: rules?.securityDepositClause,
+    paymentMethodNotice: rules?.paymentMethodNotice,
+  };
 };
 
 /**

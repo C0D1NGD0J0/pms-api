@@ -130,9 +130,10 @@ export function journeyScenarios(stages, { defaultSituation = 'normal' } = {}) {
 }
 
 function parseDuration(duration) {
-  const match = /^(\d+)(s|m)$/.exec(duration);
-  if (!match) throw new Error(`Use durations like 30s or 2m: ${duration}`);
-  return Number(match[1]) * (match[2] === 'm' ? 60 : 1);
+  const match = /^(\d+)(s|m|h)$/.exec(duration);
+  if (!match) throw new Error(`Use durations like 30s, 2m or 1h: ${duration}`);
+  const secondsPerUnit = { s: 1, m: 60, h: 3600 };
+  return Number(match[1]) * secondsPerUnit[match[2]];
 }
 
 function totalDuration(stages) {

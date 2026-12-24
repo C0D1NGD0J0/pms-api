@@ -44,7 +44,8 @@ if [ "$TEST" != "signup" ] && [ ! -f "$DIR/data/$TARGET.json" ]; then
   exit 1
 fi
 
-# The seeded password: from the shell, else from .env (never stored with the k6 data)
+# The seeded password: from the shell, else from .env (never stored with the k6 data).
+# Simple KEY=value parsing: a password with # or single quotes should be exported in the shell.
 if [ -z "${SEED_PASSWORD:-}" ] && [ -f "$ROOT/.env" ]; then
   SEED_PASSWORD="$(grep -E '^SEED_PASSWORD=' "$ROOT/.env" | tail -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
 fi

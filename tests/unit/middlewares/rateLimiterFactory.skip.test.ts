@@ -7,12 +7,15 @@ describe('shouldSkipRateLimits', () => {
   const originalEnv = {
     NODE_ENV: process.env.NODE_ENV,
     PERF_TEST_MODE: process.env.PERF_TEST_MODE,
+    RAILWAY_ENVIRONMENT_NAME: process.env.RAILWAY_ENVIRONMENT_NAME,
   };
 
   afterEach(() => {
     process.env.NODE_ENV = originalEnv.NODE_ENV;
-    if (originalEnv.PERF_TEST_MODE === undefined) delete process.env.PERF_TEST_MODE;
-    else process.env.PERF_TEST_MODE = originalEnv.PERF_TEST_MODE;
+    for (const key of ['PERF_TEST_MODE', 'RAILWAY_ENVIRONMENT_NAME'] as const) {
+      if (originalEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnv[key];
+    }
   });
 
   it('skips limits outside production', () => {
@@ -32,6 +35,22 @@ describe('shouldSkipRateLimits', () => {
   it('skips limits in production when PERF_TEST_MODE is true', () => {
     process.env.NODE_ENV = 'production';
     process.env.PERF_TEST_MODE = 'true';
+
+    expect(shouldSkipRateLimits()).toBe(true);
+  });
+
+  it('keeps limits on Railway production even when PERF_TEST_MODE is true', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.PERF_TEST_MODE = 'true';
+    process.env.RAILWAY_ENVIRONMENT_NAME = 'production';
+
+    expect(shouldSkipRateLimits()).toBe(false);
+  });
+
+  it('skips limits on Railway staging when PERF_TEST_MODE is true', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.PERF_TEST_MODE = 'true';
+    process.env.RAILWAY_ENVIRONMENT_NAME = 'staging';
 
     expect(shouldSkipRateLimits()).toBe(true);
   });

@@ -8,7 +8,8 @@ import { UNIT_OWNER_ACCOUNTS, checkConfig, ACCOUNTS } from './lib/config.js';
 
 export * from './lib/journeys.js';
 
-// One VU per account: each VU takes a different one (see pickForVu in lib/journeys.js)
+// One VU per account: each VU takes a different one (see pickForVu in lib/journeys.js).
+// ACCOUNTS is a SharedArray, already loaded in k6's init stage when this runs.
 const perAccount = (exec, count = ACCOUNTS.length) => ({
   executor: 'per-vu-iterations',
   exec,

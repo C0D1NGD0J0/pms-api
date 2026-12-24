@@ -14,9 +14,14 @@ const DEFAULT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS ?? '300000',
 /**
  * Limits only apply in production. PERF_TEST_MODE=true turns them off there too, so k6 load
  * tests on staging measure the API rather than the limiter — set it for a test run only.
+ * Railway's production environment ignores PERF_TEST_MODE, so a leftover flag can never
+ * switch off limits for real users.
  */
+export const isPerfTestModeOn = (): boolean =>
+  process.env.PERF_TEST_MODE === 'true' && process.env.RAILWAY_ENVIRONMENT_NAME !== 'production';
+
 export const shouldSkipRateLimits = (): boolean =>
-  process.env.NODE_ENV !== 'production' || process.env.PERF_TEST_MODE === 'true';
+  process.env.NODE_ENV !== 'production' || isPerfTestModeOn();
 
 /**
  * Factory class to manage rate limiter instances.

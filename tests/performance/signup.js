@@ -18,7 +18,7 @@ import http from 'k6/http';
 import exec from 'k6/execution';
 import { check, sleep } from 'k6';
 
-import { BASE_URL, API } from './lib/config.js';
+import { PASSWORD, BASE_URL, API } from './lib/config.js';
 
 const SIGNUPS_PER_MINUTE = Number(__ENV.PERF_SIGNUP_RATE) || 20;
 const DURATION = __ENV.PERF_DURATION || '1m';
@@ -27,7 +27,6 @@ const PLAN = __ENV.PERF_PLAN || 'essential';
 const RUN = __ENV.PERF_RUN_ID || String(Date.now());
 // Cloudflare Turnstile's documented test token; passes with its always-pass test secret
 const CAPTCHA_TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
-const PASSWORD = 'PerfTest2026!';
 
 export const options = {
   scenarios: {
@@ -57,6 +56,7 @@ export const options = {
 
 /** The plan's price, read the way the signup page reads it. */
 export function setup() {
+  if (!PASSWORD) throw new Error(`Add SEED_PASSWORD to .env: ${BASE_URL} is not local`);
   console.log(
     `signup → ${BASE_URL}: ${SIGNUPS_PER_MINUTE}/min for ${DURATION}, ${PLAN} plan, run ${RUN}`
   );

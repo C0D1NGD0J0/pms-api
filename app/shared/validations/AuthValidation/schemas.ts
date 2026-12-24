@@ -2,8 +2,6 @@ import { z } from 'zod';
 import dayjs from 'dayjs';
 import { User } from '@models/index';
 import type { UserDAO } from '@dao/userDAO';
-import { IUserRelationshipsEnum } from '@interfaces/user.interface';
-import { ROLE_VALIDATION } from '@shared/constants/roles.constants';
 import { isValidPhoneNumber, toE164PhoneNumber, isValidLocation } from '@utils/index';
 
 const isEmailAvailable = async (email: string) => {
@@ -168,25 +166,6 @@ export const UserSignupSchema = z
       });
     }
   });
-
-export const InviteUserSignupSchema = z.object({
-  cuid: z.string(),
-  firstName: z.string().min(2, 'First name must be at least 2 characters'),
-  lastName: z.string().min(2, 'Last name must be at least 2 characters'),
-  email: z.string().email('Invalid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  phoneNumber: z.string().optional(),
-  location: z.string().optional(),
-  userType: z.enum(ROLE_VALIDATION.ALL_ROLES),
-  emergencyContact: z
-    .object({
-      name: z.string(),
-      email: z.string().email('Invalid emergency contact email').optional(),
-      phoneNumber: z.string(),
-      relationship: z.enum(Object.values(IUserRelationshipsEnum) as [string, ...string[]]),
-    })
-    .optional(),
-});
 
 export const ClientUpdateSchema = z.object({
   companyName: z.string(),

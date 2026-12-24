@@ -84,6 +84,15 @@
       "rules": {
         "no-restricted-syntax": "off"
       }
+    },
+    {
+      "files": ["tests/performance/**/*.js"],
+      "globals": {
+        "__ENV": "readonly",
+        "__VU": "readonly",
+        "__ITER": "readonly",
+        "open": "readonly"
+      }
     }
   ]
 }

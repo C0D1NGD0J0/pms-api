@@ -55,5 +55,7 @@
   "exclude": [
     "node_modules",
     "**/*.spec.ts",
+    // k6 scripts run inside k6, not Node: they're linted with k6 globals instead (.eslintrc.json)
+    "tests/performance",
   ]
 }

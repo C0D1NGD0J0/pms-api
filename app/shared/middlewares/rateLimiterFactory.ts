@@ -12,6 +12,18 @@ const DEFAULT_MAX = parseInt(process.env.RATE_LIMIT_MAX ?? '100', 10);
 const DEFAULT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS ?? '300000', 10); // 5 min
 
 /**
+ * Limits only apply in production. PERF_TEST_MODE=true turns them off there too, so k6 load
+ * tests on staging measure the API rather than the limiter — set it for a test run only.
+ * Railway's production environment ignores PERF_TEST_MODE, so a leftover flag can never
+ * switch off limits for real users.
+ */
+export const isPerfTestModeOn = (): boolean =>
+  process.env.PERF_TEST_MODE === 'true' && process.env.RAILWAY_ENVIRONMENT_NAME !== 'production';
+
+export const shouldSkipRateLimits = (): boolean =>
+  process.env.NODE_ENV !== 'production' || isPerfTestModeOn();
+
+/**
  * Factory class to manage rate limiter instances.
  *
  * Uses Redis-backed storage (via the shared RedisService) to prevent the
@@ -96,7 +108,7 @@ export class RateLimiterFactory {
       max: options.max || DEFAULT_MAX,
       standardHeaders: true,
       keyGenerator: options.keyGenerator,
-      skip: options.skip ?? (() => process.env.NODE_ENV !== 'production'),
+      skip: options.skip ?? shouldSkipRateLimits,
       ...(store ? { store } : {}),
       // A Redis outage shouldn't turn every limited route into an error
       passOnStoreError: true,
@@ -130,7 +142,7 @@ export class RateLimiterFactory {
       windowMs: options.windowMs || 2 * 60 * 1000, // 2 minutes default
       delayAfter: options.delayAfter || 20, // Start slowing down after 20 requests
       delayMs: options.delayMs || (() => 50000), // 50000ms delay default
-      skip: options.skip ?? (() => process.env.NODE_ENV !== 'production'),
+      skip: options.skip ?? shouldSkipRateLimits,
     });
 
     this.speedLimiterCache.set(cacheKey, speedLimiter);

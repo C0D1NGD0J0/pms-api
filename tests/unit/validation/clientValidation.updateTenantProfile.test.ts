@@ -64,4 +64,34 @@ describe('UpdateTenantProfileSchema', () => {
 
     expect(result.success).toBe(false);
   });
+
+  it('saves the tenant phone number in E.164 format', async () => {
+    const parsed = await UpdateTenantProfileSchema.parseAsync({
+      personalInfo: { phoneNumber: '+234 803 123 4567' },
+    });
+
+    expect(parsed.personalInfo?.phoneNumber).toBe('+2348031234567');
+  });
+
+  it('lets a tenant clear their phone number', async () => {
+    const parsed = await UpdateTenantProfileSchema.parseAsync({
+      personalInfo: { phoneNumber: '' },
+    });
+
+    expect(parsed.personalInfo?.phoneNumber).toBe('');
+  });
+
+  it.each(['12345', '0803 123 4567'])(
+    'rejects %s, which has no international prefix',
+    async (phoneNumber) => {
+      const result = await UpdateTenantProfileSchema.safeParseAsync({
+        personalInfo: { phoneNumber },
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0].message).toBe(
+        'Please provide a valid phone number with its international prefix'
+      );
+    }
+  );
 });

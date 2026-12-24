@@ -143,6 +143,11 @@ class Server {
 
     httpServer.listen(this.PORT, '0.0.0.0', () => {
       this.log.info('Server initialized...', { port: this.PORT });
+      if (process.env.NODE_ENV === 'production' && process.env.PERF_TEST_MODE === 'true') {
+        this.log.warn(
+          '⚠️  PERF_TEST_MODE=true: rate limits are OFF. Unset it after the load test.'
+        );
+      }
     });
 
     httpServer.on('error', (error: any) => {

@@ -1411,6 +1411,57 @@ export class NotificationService {
     }
   }
 
+  /**
+   * Check if a property authorization notice was already sent for this expiry date and
+   * reminder step, so the daily expiry cron announces each step once instead of every day.
+   * A renewed authorization has a new expiry date, so its reminders start over.
+   */
+  async hasPropertyAuthorizationNoticeBeenSent(
+    cuid: string,
+    pid: string,
+    noticeKey: string
+  ): Promise<boolean> {
+    try {
+      const notification = await this.notificationDAO.findFirst({
+        cuid,
+        type: NotificationTypeEnum.PROPERTY,
+        'metadata.pid': pid,
+        'metadata.noticeKey': noticeKey,
+      });
+      return !!notification;
+    } catch (error) {
+      this.log.error('Error checking if property authorization notice was sent', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        cuid,
+        pid,
+        noticeKey,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Retire notifications about properties that were archived, so the dropdown doesn't
+   * keep links to pages that now say "property not found". Never blocks the archive.
+   */
+  async archiveNotificationsForProperties(cuid: string, pids: string[]): Promise<void> {
+    if (!pids.length) return;
+    try {
+      const archivedCount = await this.notificationDAO.softDeleteByPropertyPids(cuid, pids);
+      this.log.info('Archived notifications for archived properties', {
+        cuid,
+        pids,
+        archivedCount,
+      });
+    } catch (error) {
+      this.log.error('Error archiving notifications for archived properties', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+        cuid,
+        pids,
+      });
+    }
+  }
+
   /** Preferences an announcement stream applies when announcements are pushed live. */
   async getAnnouncementStreamPreferences(userId: string, cuid: string) {
     const targeting = await this.userService.getUserAnnouncementFilters(userId, cuid);

@@ -1658,3 +1658,61 @@ describe('NotificationService - handlePaymentSucceeded', () => {
     expect(mockCtx.emailQueue.addToEmailQueue).not.toHaveBeenCalled();
   });
 });
+
+describe('NotificationService — property authorization notices', () => {
+  const softDeleteByPropertyPids = jest.fn();
+  let notificationService: NotificationService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    notificationService = new NotificationService({
+      notificationDAO: { ...mockNotificationDAO, softDeleteByPropertyPids },
+      notificationCache: mockNotificationCache,
+      emitterService: mockEmitterService,
+      profileDAO: mockProfileDAO,
+      clientDAO: mockClientDAO,
+      userDAO: mockUserDAO,
+      userService: mockUserService,
+      sseService: mockSSEService,
+      profileService: mockProfileService,
+    } as any);
+  });
+
+  it('looks up an earlier notice for the same client, property and step', async () => {
+    mockNotificationDAO.findFirst.mockResolvedValueOnce({ nuid: 'n1' });
+
+    await expect(
+      notificationService.hasPropertyAuthorizationNoticeBeenSent('C1', 'P1', 'expired:2026-07-01')
+    ).resolves.toBe(true);
+    expect(mockNotificationDAO.findFirst).toHaveBeenCalledWith({
+      cuid: 'C1',
+      type: NotificationTypeEnum.PROPERTY,
+      'metadata.pid': 'P1',
+      'metadata.noticeKey': 'expired:2026-07-01',
+    });
+  });
+
+  it('reports no earlier notice when none exists', async () => {
+    mockNotificationDAO.findFirst.mockResolvedValueOnce(null);
+
+    await expect(
+      notificationService.hasPropertyAuthorizationNoticeBeenSent('C1', 'P1', 'expired:2026-07-01')
+    ).resolves.toBe(false);
+  });
+
+  it('retires notifications for archived properties within the client', async () => {
+    softDeleteByPropertyPids.mockResolvedValueOnce(3);
+
+    await notificationService.archiveNotificationsForProperties('C1', ['P1', 'P2']);
+
+    expect(softDeleteByPropertyPids).toHaveBeenCalledWith('C1', ['P1', 'P2']);
+  });
+
+  it('never fails the archive when retiring notifications fails', async () => {
+    softDeleteByPropertyPids.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      notificationService.archiveNotificationsForProperties('C1', ['P1'])
+    ).resolves.toBeUndefined();
+  });
+});

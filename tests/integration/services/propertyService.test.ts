@@ -54,6 +54,7 @@ const mockNotificationService = {
   handlePropertyUpdateNotifications: jest.fn().mockResolvedValue({ success: true }),
   notifyPendingChangesOverridden: jest.fn().mockResolvedValue({ success: true }),
   notifyApprovalDecision: jest.fn().mockResolvedValue({ success: true }),
+  archiveNotificationsForProperties: jest.fn().mockResolvedValue(undefined),
 } as any;
 
 const mockPropertyCache = {
@@ -1683,6 +1684,11 @@ describe('PropertyService Integration Tests', () => {
         const archivedProperty = await Property.findById(property._id);
         expect(archivedProperty!.deletedAt).toBeDefined();
         expect(archivedProperty!.deletedAt).not.toBeNull();
+        // Its notifications are retired so their links don't lead to "property not found"
+        expect(mockNotificationService.archiveNotificationsForProperties).toHaveBeenCalledWith(
+          testClient.cuid,
+          [property.pid]
+        );
       });
 
       it('should prevent archiving property with active leases', async () => {

@@ -13,7 +13,10 @@ const mockPropertyDAO = {
   list: jest.fn(),
   getPropertiesByClientId: jest.fn(),
 };
-const mockNotificationService = { createNotification: jest.fn() };
+const mockNotificationService = {
+  createNotification: jest.fn(),
+  hasPropertyAuthorizationNoticeBeenSent: jest.fn(),
+};
 const mockS3Service = { signFileUrls: jest.fn(async (items: any[]) => items) };
 const mockClientDAO = { getClientByCuid: jest.fn() };
 const mockPropertyUnitDAO = { aggregate: jest.fn() };
@@ -58,6 +61,7 @@ describe('PropertyService — management authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     service = buildService();
+    mockNotificationService.hasPropertyAuthorizationNoticeBeenSent.mockResolvedValue(false);
     computeAuthorizationStatus = (service as any).computeAuthorizationStatus.bind(service);
   });
 
@@ -203,6 +207,51 @@ describe('PropertyService — management authorization', () => {
         })
       );
     });
+
+    it('does not announce the same expiry again once it has been sent', async () => {
+      const expiresAt = new Date(Date.now() - DAY);
+      mockPropertyDAO.list.mockResolvedValue({
+        items: [{ pid: 'P1', cuid: 'C1', name: 'Loft', authorization: { expiresAt } }],
+      });
+      mockNotificationService.hasPropertyAuthorizationNoticeBeenSent.mockResolvedValue(true);
+      await run();
+
+      expect(mockNotificationService.hasPropertyAuthorizationNoticeBeenSent).toHaveBeenCalledWith(
+        'C1',
+        'P1',
+        `expired:${expiresAt.toISOString()}`
+      );
+      expect(mockNotificationService.createNotification).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [20, 30],
+      [14, 14],
+      [10, 14],
+      [5, 7],
+      [1, 1],
+    ])(
+      'groups %i days left into the %i-day reminder so each step is sent once',
+      async (daysLeft, reminderStep) => {
+        const expiresAt = new Date(Date.now() + daysLeft * DAY - 60_000);
+        mockPropertyDAO.list.mockResolvedValue({
+          items: [{ pid: 'P2', cuid: 'C2', name: 'Villa', authorization: { expiresAt } }],
+        });
+        await run();
+
+        const noticeKey = `expiring:${expiresAt.toISOString()}:${reminderStep}`;
+        expect(mockNotificationService.hasPropertyAuthorizationNoticeBeenSent).toHaveBeenCalledWith(
+          'C2',
+          'P2',
+          noticeKey
+        );
+        expect(mockNotificationService.createNotification).toHaveBeenCalledWith(
+          'C2',
+          NotificationTypeEnum.PROPERTY,
+          expect.objectContaining({ metadata: expect.objectContaining({ noticeKey }) })
+        );
+      }
+    );
 
     it('never targets admin or manager roles', async () => {
       mockPropertyDAO.list.mockResolvedValue({

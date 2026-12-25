@@ -128,6 +128,9 @@ import {
   getUserIdsByUid,
 } from './propertyHelpers';
 
+// Days before expiry at which an "authorization expiring" reminder goes out
+const AUTHORIZATION_REMINDER_DAYS = [1, 7, 14, 30];
+
 interface IConstructor {
   propertyVerificationService: PropertyVerificationService;
   propertyApprovalService: PropertyApprovalService;
@@ -2276,6 +2279,7 @@ export class PropertyService implements ICronProvider {
 
     await this.propertyCache.invalidateProperty(cuid, property.id);
     await this.propertyCache.invalidatePropertyLists(cuid);
+    await this.notificationService.archiveNotificationsForProperties(cuid, [pid]);
 
     return {
       success: true,
@@ -2380,6 +2384,10 @@ export class PropertyService implements ICronProvider {
 
     // 5. Invalidate cache once
     await this.propertyCache.invalidatePropertyLists(cuid);
+    await this.notificationService.archiveNotificationsForProperties(
+      cuid,
+      properties.items.map((p) => p.pid)
+    );
 
     return {
       success: true,
@@ -3249,6 +3257,7 @@ export class PropertyService implements ICronProvider {
     );
 
     let processedCount = 0;
+    let notifiedCount = 0;
     for await (const property of properties) {
       processedCount++;
       const expiryDate = new Date(property.authorization!.expiresAt!);
@@ -3256,6 +3265,23 @@ export class PropertyService implements ICronProvider {
       const daysUntilExpiry = Math.ceil(
         (expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
       );
+      // One notice per step for this expiry date: "expired" once, "expiring" at each
+      // reminder threshold — not one every day the cron runs
+      const reminderStep = AUTHORIZATION_REMINDER_DAYS.find((days) => daysUntilExpiry <= days);
+      const noticeKey = isExpired
+        ? `expired:${expiryDate.toISOString()}`
+        : `expiring:${expiryDate.toISOString()}:${reminderStep}`;
+      if (
+        (!isExpired && reminderStep === undefined) ||
+        (await this.notificationService.hasPropertyAuthorizationNoticeBeenSent(
+          property.cuid,
+          property.pid,
+          noticeKey
+        ))
+      ) {
+        continue;
+      }
+      notifiedCount++;
 
       if (isExpired) {
         this.log.warn(
@@ -3276,10 +3302,10 @@ export class PropertyService implements ICronProvider {
             title: `Authorization Expired — ${property.name}`,
             message: `Management authorization for "${property.name}" expired on ${expiryDate.toLocaleDateString()}. Lease creation and rent collection are blocked until renewed.`,
             actionUrl: `/properties/${property.cuid}/${property.pid}/edit`,
-            metadata: { pid: property.pid, type: 'authorization_expired' },
+            metadata: { pid: property.pid, type: 'authorization_expired', noticeKey },
           }
         );
-      } else if (daysUntilExpiry <= 30) {
+      } else {
         this.log.info(
           { pid: property.pid, daysUntilExpiry },
           `Management authorization expiring in ${daysUntilExpiry} days for ${property.name}`
@@ -3298,12 +3324,19 @@ export class PropertyService implements ICronProvider {
             title: `Authorization Expiring — ${property.name}`,
             message: `Management authorization for "${property.name}" expires in ${daysUntilExpiry} day${daysUntilExpiry !== 1 ? 's' : ''}. Renew to avoid disruption to lease and payment operations.`,
             actionUrl: `/properties/${property.cuid}/${property.pid}/edit`,
-            metadata: { pid: property.pid, type: 'authorization_expiring', daysUntilExpiry },
+            metadata: {
+              pid: property.pid,
+              type: 'authorization_expiring',
+              daysUntilExpiry,
+              noticeKey,
+            },
           }
         );
       }
     }
 
-    this.log.info(`Processed ${processedCount} properties for authorization expiry`);
+    this.log.info(
+      `Processed ${processedCount} properties for authorization expiry, sent ${notifiedCount} notices`
+    );
   }
 }

@@ -308,6 +308,22 @@ export class NotificationDAO extends BaseDAO<INotificationDocument> implements I
     }
   }
 
+  /** Soft-delete every live notification about the given properties (by metadata.pid) */
+  async softDeleteByPropertyPids(cuid: string, pids: string[]): Promise<number> {
+    try {
+      const result = await this.notificationModel
+        .updateMany(
+          { cuid, 'metadata.pid': { $in: pids }, deletedAt: null },
+          { $set: { deletedAt: new Date() } }
+        )
+        .exec();
+      return result.modifiedCount ?? 0;
+    } catch (error) {
+      this.logger.error('Error soft-deleting notifications for properties:', error);
+      throw this.throwErrorHandler(error);
+    }
+  }
+
   async findById(id: string): Promise<INotificationDocument | null> {
     try {
       return await this.findFirst({ _id: new Types.ObjectId(id) });

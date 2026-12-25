@@ -2545,7 +2545,7 @@ describe('LeaseService Integration Tests - Read Operations', () => {
           leaseService.createDraftLeaseRenewal(
             testClient.cuid,
             activeLeaseForRenewal.luid,
-            { fees: { lateFeeAmount: 50 } },
+            { fees: { lateFeeAmount: 50 } } as any,
             null
           )
         ).rejects.toMatchObject({ errorInfo: { 'fees.lateFeeAmount': expect.any(Array) } });

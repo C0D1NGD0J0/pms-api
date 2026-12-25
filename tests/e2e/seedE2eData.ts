@@ -16,14 +16,21 @@ import ClientModel from '@models/client/client.model';
 import VendorModel from '@models/vendor/vendor.model';
 import ProfileModel from '@models/profile/profile.model';
 import { CURRENCIES } from '@interfaces/utils.interface';
+import ExpenseModel from '@models/expense/expense.model';
+import InvoiceModel from '@models/invoice/invoice.model';
 import PaymentModel from '@models/payments/payments.model';
 import PropertyModel from '@models/property/property.model';
 import { IUserRole } from '@shared/constants/roles.constants';
 import { OwnershipType } from '@interfaces/property.interface';
+import GuestPassModel from '@models/guestPass/guestpass.model';
+import InspectionModel from '@models/inspection/inspection.model';
 import { EmployeeDepartment } from '@interfaces/profile.interface';
 import { LeaseStatus, LeaseType } from '@interfaces/lease.interface';
 import SubscriptionModel from '@models/subscription/subscription.model';
+import NotificationModel from '@models/notification/notification.model';
 import PropertyUnitModel from '@models/property-unit/propertyUnit.model';
+import ReportModel, { ReportSchedule } from '@models/report/report.model';
+import FacilityLedgerEntryModel from '@models/facility/facilityLedgerEntry.model';
 import MaintenanceRequestModel from '@models/maintenanceRequest/maintenanceRequest.model';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
 import {
@@ -384,6 +391,34 @@ async function seed() {
   log('  ✓ service request');
 }
 
+async function removeExistingSeed() {
+  const users = await UserModel.find({ email: { $in: SEED_EMAILS } }).select('_id');
+  const userIds = users.map((user) => user._id);
+
+  await Promise.all([
+    ProfileModel.deleteMany({ user: { $in: userIds } }),
+    UserModel.deleteMany({ _id: { $in: userIds } }),
+    ClientModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    SubscriptionModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    PropertyModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    PropertyUnitModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    LeaseModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    PaymentModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    MaintenanceRequestModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    VendorModel.deleteMany({ vuid: E2E_IDS.vendorVuid }),
+    // Everything else scoped to the client, so a recreated client starts clean instead of
+    // inheriting notifications and records about properties that no longer exist
+    NotificationModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    InspectionModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    InvoiceModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    ExpenseModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    GuestPassModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    FacilityLedgerEntryModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    ReportModel.deleteMany({ cuid: E2E_IDS.cuid }),
+    ReportSchedule.deleteMany({ cuid: E2E_IDS.cuid }),
+  ]);
+}
+
 async function main() {
   if (process.env.NODE_ENV === 'production') {
     throw new Error('Refusing to run the E2E seed with NODE_ENV=production');
@@ -406,24 +441,6 @@ async function main() {
   await seed();
   await mongoose.disconnect();
   log('E2E seed complete.');
-}
-
-async function removeExistingSeed() {
-  const users = await UserModel.find({ email: { $in: SEED_EMAILS } }).select('_id');
-  const userIds = users.map((user) => user._id);
-
-  await Promise.all([
-    ProfileModel.deleteMany({ user: { $in: userIds } }),
-    UserModel.deleteMany({ _id: { $in: userIds } }),
-    ClientModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    SubscriptionModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    PropertyModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    PropertyUnitModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    LeaseModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    PaymentModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    MaintenanceRequestModel.deleteMany({ cuid: E2E_IDS.cuid }),
-    VendorModel.deleteMany({ vuid: E2E_IDS.vendorVuid }),
-  ]);
 }
 
 function profileBase(userId: Types.ObjectId, puid: string, firstName: string, lastName: string) {

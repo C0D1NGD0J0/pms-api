@@ -221,7 +221,9 @@ export class SSEService implements ISSEService {
     try {
       let sentCount = 0;
       for (const [key, sessions] of this.activeSessions.entries()) {
-        if (key.includes(cuid) && key.includes('announcement')) {
+        // Keys are `${cuid}:${userId}:${channelType}` — match the client and channel exactly,
+        // never by substring, so one client's broadcast can't reach another's sessions
+        if (key.startsWith(`${cuid}:`) && key.endsWith(':announcement')) {
           for (const session of sessions) {
             if (!session.isConnected) continue;
             if (targetRoles?.length) {

@@ -63,16 +63,20 @@ export function resolveProvinceCode(
   return normalizeStateToCode(address.state) ?? findProvinceInText(address.fullAddress);
 }
 
+// 2-letter codes must be uppercase, so words like "on" don't count
+const PROVINCE_PATTERNS = Object.entries(STATE_NAME_TO_CODE).map(([name, code]) => ({
+  code,
+  pattern:
+    name.length === 2
+      ? new RegExp(`\\b${name.toUpperCase()}\\b`, 'g')
+      : new RegExp(`\\b${name}\\b`, 'gi'),
+}));
+
 // The last province named wins, since streets can be named after one ("Alberta St, Vancouver, BC")
 function findProvinceInText(text?: string | null): string | null {
   if (!text || typeof text !== 'string') return null;
   let found: { code: string; index: number } | null = null;
-  for (const [name, code] of Object.entries(STATE_NAME_TO_CODE)) {
-    // 2-letter codes must be uppercase, so words like "on" don't count
-    const pattern =
-      name.length === 2
-        ? new RegExp(`\\b${name.toUpperCase()}\\b`, 'g')
-        : new RegExp(`\\b${name}\\b`, 'gi');
+  for (const { code, pattern } of PROVINCE_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
       if (!found || match.index > found.index) found = { code, index: match.index };
     }

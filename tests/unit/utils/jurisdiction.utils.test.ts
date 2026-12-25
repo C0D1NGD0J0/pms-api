@@ -42,6 +42,10 @@ describe('resolveProvinceCode', () => {
     expect(resolveProvinceCode({ fullAddress: '5 Main St on the corner, Calgary' })).toBeNull();
   });
 
+  it('trusts the state when the country is not set', () => {
+    expect(resolveProvinceCode({ state: 'ON' })).toBe('ON');
+  });
+
   it('returns null outside Canada or when no province is found', () => {
     expect(resolveProvinceCode({ state: 'ON', country: 'United States' })).toBeNull();
     expect(resolveProvinceCode({ state: '', fullAddress: '1 Somewhere Rd' })).toBeNull();

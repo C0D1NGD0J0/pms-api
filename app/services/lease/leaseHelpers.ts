@@ -339,10 +339,11 @@ export const assertLeaseMeetsJurisdictionRules = (
 ): void => {
   if (lease.templateType?.startsWith('commercial')) return;
   const provinceCode = resolveProvinceCode(address);
-  const rules = provinceCode ? jurisdictionRulesConfig.getLeaseRules(provinceCode) : null;
-  if (!rules) return;
+  const jurisdiction = provinceCode ? jurisdictionRulesConfig.getJurisdiction(provinceCode) : null;
+  const rules = jurisdiction?.leaseRules;
+  if (!jurisdiction || !rules) return;
 
-  const province = jurisdictionRulesConfig.getJurisdiction(provinceCode!)!.name;
+  const province = jurisdiction.name;
   const rent = Number(lease.rentAmount) || 0;
   const formatMax = (cents: number) => FinancialCalculator.formatCurrency(cents, lease.currency);
   const errors: Record<string, string[]> = {};

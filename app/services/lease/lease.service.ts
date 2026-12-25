@@ -951,16 +951,20 @@ export class LeaseService {
         )) as ILeaseFormData['property'];
       }
       const isApprovalRole = PROPERTY_APPROVAL_ROLES.includes(userRole);
+      // The property's address is looked up once, only for edits to the money terms
+      const marketAddress =
+        cleanUpdateData.fees || cleanUpdateData.petPolicy
+          ? await getLeaseMarketAddress(this.propertyDAO, lease)
+          : null;
 
       if (cleanUpdateData.fees) {
         cleanUpdateData.fees = MoneyUtils.parseMoneyInput(cleanUpdateData.fees);
         applyRentFrequencyRules(cleanUpdateData.fees!, { fees: lease.fees, status: lease.status });
         const requestedFrequency = (cleanUpdateData.fees as Partial<ILeaseFees>).paymentFrequency;
-        // The property's address is looked up only when the rent is moving to yearly
         if (switchesToAnnualRent(requestedFrequency, lease.fees?.paymentFrequency)) {
           assertAnnualRentAvailable(
             requestedFrequency,
-            await getLeaseMarketAddress(this.propertyDAO, lease),
+            marketAddress,
             lease.fees?.paymentFrequency
           );
         }
@@ -1002,7 +1006,7 @@ export class LeaseService {
 
       if (cleanUpdateData.fees || cleanUpdateData.petPolicy) {
         const fees = (cleanUpdateData.fees ?? {}) as Partial<ILeaseFees>;
-        assertLeaseMeetsJurisdictionRules(await getLeaseMarketAddress(this.propertyDAO, lease), {
+        assertLeaseMeetsJurisdictionRules(marketAddress, {
           templateType: cleanUpdateData.templateType ?? lease.templateType,
           rentAmount: fees.rentAmount ?? lease.fees?.rentAmount,
           securityDeposit: fees.securityDeposit ?? lease.fees?.securityDeposit,

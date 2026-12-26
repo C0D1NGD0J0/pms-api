@@ -88,6 +88,7 @@ class EnvVariables {
       BUCKET_NAME: process.env.AWS_BUCKET_NAME || '',
     };
     const useDemoDb = process.env.USE_DEMO_DB === 'true';
+    const usePerfDb = process.env.USE_PERF_DB === 'true';
     this.DATABASE = {
       PROD_URL:
         process.env.PROD_DB_URL ||
@@ -95,9 +96,11 @@ class EnvVariables {
         process.env.DATABASE_PRIVATE_URL ||
         '',
       TEST_URL: process.env.TEST_DB_URL || '',
-      // `npm run dev:demo` (USE_DEMO_DB=true) runs the dev servers on the demo database
+      // `npm run dev:demo` (USE_DEMO_DB=true) runs the dev servers on the demo database, and
+      // `npm run dev:perf` (USE_PERF_DB=true) on the load-test database
       DEV_URL:
         (useDemoDb && process.env.DEMO_DB_URL) ||
+        (usePerfDb && process.env.PERF_DB_URL) ||
         process.env.DEV_DB_URL ||
         process.env.DATABASE_URL ||
         '',
@@ -105,6 +108,11 @@ class EnvVariables {
     if (useDemoDb && !process.env.DEMO_DB_URL) {
       throw new Error(
         'USE_DEMO_DB=true needs DEMO_DB_URL, so the dev database is never used by mistake.'
+      );
+    }
+    if (usePerfDb && !process.env.PERF_DB_URL) {
+      throw new Error(
+        'USE_PERF_DB=true needs PERF_DB_URL, so the dev database is never used by mistake.'
       );
     }
     if (!process.env.JWT_SECRET) {

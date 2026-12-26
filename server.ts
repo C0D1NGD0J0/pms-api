@@ -16,6 +16,7 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import { EventListenerSetup, container } from '@di/index';
 import { s3ErrorLogUploader } from '@utils/errorLogArchive';
 import { getErrorLogArchive, createLogger } from '@utils/index';
+import { isPerfTestModeOn } from '@shared/middlewares/rateLimiterFactory';
 import { DatabaseService, RedisService, Environments } from '@database/index';
 import { SERVICE_RESOURCE_NAMES, QUEUE_RESOURCE_NAMES } from '@di/registerResources';
 
@@ -143,6 +144,11 @@ class Server {
 
     httpServer.listen(this.PORT, '0.0.0.0', () => {
       this.log.info('Server initialized...', { port: this.PORT });
+      if (process.env.NODE_ENV === 'production' && isPerfTestModeOn()) {
+        this.log.warn(
+          '⚠️  PERF_TEST_MODE=true: rate limits are OFF. Unset it after the load test.'
+        );
+      }
     });
 
     httpServer.on('error', (error: any) => {

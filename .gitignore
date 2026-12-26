@@ -153,3 +153,7 @@ app-documentation/*
 
 # Tenant branding configs (contain per-tenant secrets/settings)
 app/branding/tenants/
+
+# k6 performance tests: seed output and reports
+tests/performance/data/
+tests/performance/reports/

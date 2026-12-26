@@ -27,6 +27,7 @@ import { LeaseTemplateService } from './leaseTemplateService';
 import { hasESignatureEntitlement } from './leaseEntitlements';
 import {
   assignUploadedLeaseDocumentTypes,
+  getLeaseJurisdictionTerms,
   hasLeaseBeenSigned,
   buildLandlordInfo,
 } from './leaseHelpers';
@@ -242,7 +243,7 @@ export class LeasePdfService {
       leaseNumber: lease.leaseNumber,
       templateType: lease.templateType,
       currentDate: new Date().toISOString(),
-      jurisdiction: property.address.country || property.address.city || 'State/Province',
+      ...getLeaseJurisdictionTerms(property.address, lease.templateType),
 
       tenantName: lease.tenantInfo?.fullname || '',
       tenantEmail: lease.tenantInfo?.email || '',
@@ -298,6 +299,7 @@ export class LeasePdfService {
       ...landlordInfo,
       propertyName: property.name,
       propertyType: property.propertyType,
+      propertySpecs: property.specifications,
       propertyAddress: lease.property.address,
       unitNumber: (lease as any).propertyUnitInfo?.unitNumber || 'N/A',
     };

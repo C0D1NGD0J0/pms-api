@@ -50,6 +50,7 @@ import {
 } from '@utils/index';
 
 import {
+  assertLeaseMeetsJurisdictionRules,
   assertAnnualRentAvailable,
   calculateRenewalMetadata,
   getLeasePropertyCurrency,
@@ -440,14 +441,32 @@ export class LeaseRenewalService {
         ...(renewalData.fees && MoneyUtils.parseMoneyInput(renewalData.fees)),
       };
       applyRentFrequencyRules(renewalFees);
-      if (
-        switchesToAnnualRent(renewalFees.paymentFrequency, existingLease.fees?.paymentFrequency)
-      ) {
+      const switchesToAnnual = switchesToAnnualRent(
+        renewalFees.paymentFrequency,
+        existingLease.fees?.paymentFrequency
+      );
+      // Only when someone changes the money terms, so cron renewals of older leases still go through
+      const checksMoneyTerms = !!(renewalData.fees || renewalData.petPolicy);
+      // Looked up once, and only when a check below needs it
+      const marketAddress =
+        switchesToAnnual || checksMoneyTerms
+          ? await getLeaseMarketAddress(this.propertyDAO, existingLease)
+          : null;
+      if (switchesToAnnual) {
         assertAnnualRentAvailable(
           renewalFees.paymentFrequency,
-          await getLeaseMarketAddress(this.propertyDAO, existingLease),
+          marketAddress,
           existingLease.fees?.paymentFrequency
         );
+      }
+      if (checksMoneyTerms) {
+        assertLeaseMeetsJurisdictionRules(marketAddress, {
+          ...renewalFees,
+          templateType: cleanLease.templateType,
+          petDeposit:
+            MoneyUtils.parsePetPolicyFees(renewalData.petPolicy)?.deposit ??
+            existingLease.petPolicy?.deposit,
+        });
       }
       // The renewal keeps its currency; a USD lease must stay paid outside the app
       const propertyCurrency = await getLeasePropertyCurrency(this.propertyDAO, existingLease);

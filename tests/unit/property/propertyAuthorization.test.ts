@@ -253,6 +253,23 @@ describe('PropertyService — management authorization', () => {
       }
     );
 
+    it('sends nothing while the expiry is more than 30 days away', async () => {
+      mockPropertyDAO.list.mockResolvedValue({
+        items: [
+          {
+            pid: 'P3',
+            cuid: 'C3',
+            name: 'Harbour Loft',
+            authorization: { expiresAt: new Date(Date.now() + 35 * DAY) },
+          },
+        ],
+      });
+      await run();
+
+      expect(mockNotificationService.hasPropertyAuthorizationNoticeBeenSent).not.toHaveBeenCalled();
+      expect(mockNotificationService.createNotification).not.toHaveBeenCalled();
+    });
+
     it('never targets admin or manager roles', async () => {
       mockPropertyDAO.list.mockResolvedValue({
         items: [

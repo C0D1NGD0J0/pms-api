@@ -245,8 +245,11 @@ async function seed() {
 
   // Active bank-transfer lease: offline, so the tenant can send proof of payment.
   // Activation is seeded as a manual signature to skip e-signing.
+  // Drafted, then signed 10 days before the start, then activated: the order the activity feed
+  // shows for a lease made in the app
   const leaseStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const signedOn = new Date(now.getFullYear(), now.getMonth() - 1, 20);
+  const signedOn = new Date(leaseStart.getTime() - 10 * 864e5);
+  const draftedOn = new Date(signedOn.getTime() - 2 * 864e5);
   const lease = await LeaseModel.create({
     cuid: E2E_IDS.cuid,
     tenantId: tenant._id,
@@ -296,7 +299,9 @@ async function seed() {
       },
     ],
     createdBy: admin._id,
-    activatedAt: now,
+    // Mongoose keeps a createdAt it's given
+    createdAt: draftedOn,
+    activatedAt: new Date(signedOn.getTime() + 36e5),
     activatedBy: admin._id,
   });
   await PropertyUnitModel.updateOne(

@@ -3268,11 +3268,14 @@ export class PropertyService implements ICronProvider {
       // One notice per step for this expiry date: "expired" once, "expiring" at each
       // reminder threshold — not one every day the cron runs
       const reminderStep = AUTHORIZATION_REMINDER_DAYS.find((days) => daysUntilExpiry <= days);
-      const noticeKey = isExpired
-        ? `expired:${expiryDate.toISOString()}`
-        : `expiring:${expiryDate.toISOString()}:${reminderStep}`;
+      // No key (and no notice) while the expiry is further off than the longest reminder
+      let noticeKey: string | null = null;
+      if (isExpired) noticeKey = `expired:${expiryDate.toISOString()}`;
+      else if (reminderStep !== undefined) {
+        noticeKey = `expiring:${expiryDate.toISOString()}:${reminderStep}`;
+      }
       if (
-        (!isExpired && reminderStep === undefined) ||
+        !noticeKey ||
         (await this.notificationService.hasPropertyAuthorizationNoticeBeenSent(
           property.cuid,
           property.pid,

@@ -1415,6 +1415,7 @@ export class NotificationService {
    * Check if a property authorization notice was already sent for this expiry date and
    * reminder step, so the daily expiry cron announces each step once instead of every day.
    * A renewed authorization has a new expiry date, so its reminders start over.
+   * Answers false when the lookup fails: a rare duplicate notice beats a missed expiry warning.
    */
   async hasPropertyAuthorizationNoticeBeenSent(
     cuid: string,

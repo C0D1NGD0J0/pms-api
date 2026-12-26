@@ -7,6 +7,7 @@ import {
   IJurisdictionRulesConfig,
   IJurisdictionConfig,
   INoticePeriodEntry,
+  ILeaseRules,
 } from './jurisdiction.types';
 
 const CONFIG_PATH = path.join(__dirname, 'jurisdiction-rules.config.json');
@@ -45,6 +46,10 @@ class JurisdictionRulesConfig {
     const jurisdiction = this.getJurisdiction(code);
     if (!jurisdiction) return null;
     return jurisdiction.rentIncreaseGuidelines.find((g) => g.year === year) ?? null;
+  }
+
+  getLeaseRules(code: string): ILeaseRules | null {
+    return this.getJurisdiction(code)?.leaseRules ?? null;
   }
 
   getNoticePeriod(code: string, noticeType: string): INoticePeriodEntry | null {

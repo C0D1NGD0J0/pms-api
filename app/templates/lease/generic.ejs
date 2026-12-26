@@ -613,7 +613,7 @@
           <td class="value-cell"><strong><%= rentAmount %></strong></td>
         </tr>
         <tr>
-          <td class="label-cell">Security Deposit:</td>
+          <td class="label-cell"><%= securityDepositLabel %>:</td>
           <td class="value-cell"><%= securityDeposit %></td>
         </tr>
         <tr>
@@ -648,6 +648,12 @@
         <tr>
           <td class="label-cell">Payment Method:</td>
           <td class="value-cell"><%= acceptedPaymentMethod %></td>
+        </tr>
+        <% } %>
+        <% if (paymentMethodNotice) { %>
+        <tr>
+          <td class="label-cell">Payment Choice:</td>
+          <td class="value-cell"><%= paymentMethodNotice %></td>
         </tr>
         <% } %>
       </table>
@@ -728,7 +734,13 @@
       </p>
       <% } %>
 
-      <div class="subsection-header">2.4 Security Deposit</div>
+      <div class="subsection-header">2.4 <%= securityDepositLabel %></div>
+      <% if (securityDepositClause) { %>
+      <p class="legal-paragraph">
+        Upon execution of this Agreement, the Tenant has paid the Landlord
+        <strong><%= securityDeposit %></strong> as a rent deposit. <%= securityDepositClause %>
+      </p>
+      <% } else { %>
       <p class="legal-paragraph">
         Upon execution of this Agreement, the Tenant has deposited with the Landlord the sum of
         <strong><%= securityDeposit %></strong> as security for the faithful performance and observance
@@ -737,6 +749,7 @@
         of the tenancy, less any lawful deductions for damages beyond normal wear and tear, unpaid rent, or other
         charges due under this Agreement.
       </p>
+      <% } %>
 
       <div class="subsection-header">2.5 Maintenance and Repair Obligations</div>
       <p class="legal-paragraph">

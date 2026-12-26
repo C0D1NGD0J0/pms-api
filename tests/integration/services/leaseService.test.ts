@@ -274,6 +274,7 @@ const setupServices = () => {
 
   return {
     leaseService,
+    leasePdfService,
     leaseRenewalService,
     mediaUploadService,
     emitterService,
@@ -289,6 +290,7 @@ const setupServices = () => {
 
 describe('LeaseService Integration Tests - Write Operations', () => {
   let leaseService: LeaseService;
+  let leasePdfService: LeasePdfService;
   let _leaseDAO: LeaseDAO;
 
   beforeAll(async () => {
@@ -300,6 +302,7 @@ describe('LeaseService Integration Tests - Write Operations', () => {
 
     const services = setupServices();
     leaseService = services.leaseService;
+    leasePdfService = services.leasePdfService;
     _leaseDAO = services.leaseDAO;
   });
 
@@ -438,6 +441,117 @@ describe('LeaseService Integration Tests - Write Operations', () => {
         await expect(
           createYearly({ lateFeeType: 'percentage', lateFeePercentage: 5 })
         ).rejects.toMatchObject({ errorInfo: { 'fees.lateFeeType': expect.any(Array) } });
+      });
+    });
+
+    describe('provincial lease rules', () => {
+      const setupProvinceLease = async (state: string) => {
+        const client = await createTestClient();
+        const manager = await createTestManagerUser(client.cuid, client._id);
+        const tenant = await createTestTenantUser(client.cuid, client._id);
+        const property = await createTestProperty(client.cuid, client._id, {
+          propertyType: 'house',
+        });
+        await Property.findByIdAndUpdate(property._id, {
+          approvalStatus: 'approved',
+          owner: { type: 'company_owned' },
+          authorization: { isActive: true },
+          'address.state': state,
+          'address.country': 'Canada',
+        });
+        const context = {
+          request: { params: { cuid: client.cuid } },
+          currentuser: {
+            uid: manager.uid,
+            sub: manager._id.toString(),
+            client: { cuid: client.cuid, role: ROLES.MANAGER },
+          },
+        } as any;
+        const create = (fees: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+          leaseService.createLease(
+            client.cuid,
+            {
+              tenantInfo: { uid: tenant.uid },
+              property: { pid: property.pid, address: property.address.fullAddress },
+              duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+              // Money input is in major units; rent is $2,000
+              fees: {
+                rentAmount: 2000,
+                securityDeposit: 0,
+                rentDueDay: 1,
+                currency: 'USD',
+                acceptedPaymentMethod: 'e-transfer',
+                ...fees,
+              },
+              type: LeaseType.FIXED_TERM,
+              ...extra,
+            } as any,
+            context
+          );
+        return { client, context, create };
+      };
+
+      it('rejects late fees and pet deposits on an Ontario lease', async () => {
+        const { create } = await setupProvinceLease('Ontario');
+        await expect(create({ lateFeeAmount: 50 })).rejects.toMatchObject({
+          errorInfo: { 'fees.lateFeeAmount': expect.any(Array) },
+        });
+        await expect(
+          create({}, { petPolicy: { allowed: true, deposit: 300 } })
+        ).rejects.toMatchObject({ errorInfo: { 'petPolicy.deposit': expect.any(Array) } });
+      });
+
+      it('allows an Ontario rent deposit of one month and rejects more', async () => {
+        const { create } = await setupProvinceLease('ON');
+        await expect(create({ securityDeposit: 2000 })).resolves.toMatchObject({ success: true });
+        await expect(create({ securityDeposit: 2001 })).rejects.toMatchObject({
+          errorInfo: { 'fees.securityDeposit': expect.any(Array) },
+        });
+      });
+
+      it('caps BC late fees at $25', async () => {
+        const { create } = await setupProvinceLease('British Columbia');
+        await expect(create({ lateFeeAmount: 25, securityDeposit: 1000 })).resolves.toMatchObject({
+          success: true,
+        });
+        await expect(create({ lateFeeAmount: 30 })).rejects.toMatchObject({
+          errorInfo: { 'fees.lateFeeAmount': expect.any(Array) },
+        });
+      });
+
+      it('does not apply the rules to a commercial lease', async () => {
+        const { create } = await setupProvinceLease('Ontario');
+        await expect(
+          create({ lateFeeAmount: 50 }, { templateType: 'commercial-office' })
+        ).resolves.toMatchObject({ success: true });
+      });
+
+      it('rejects an update that adds a late fee to an Ontario lease', async () => {
+        const { create, context } = await setupProvinceLease('Ontario');
+        const created = await create({});
+
+        await expect(
+          leaseService.updateLease(context, created.data.luid, {
+            fees: { lateFeeAmount: 50 },
+          } as any)
+        ).rejects.toMatchObject({ errorInfo: { 'fees.lateFeeAmount': expect.any(Array) } });
+      });
+
+      it('prints the province and Ontario deposit wording in both lease previews', async () => {
+        const { client, create } = await setupProvinceLease('Ontario');
+        const created = await create({ securityDeposit: 2000 });
+
+        for (const preview of [
+          await leaseService.generateLeasePreview(client.cuid, created.data.luid),
+          await leasePdfService.generateLeasePreview(client.cuid, created.data.luid),
+        ]) {
+          expect(preview).toMatchObject({
+            jurisdiction: 'Ontario, Canada',
+            securityDepositLabel: "Last Month's Rent Deposit",
+            securityDepositClause: expect.any(String),
+            paymentMethodNotice: expect.any(String),
+          });
+        }
       });
     });
 
@@ -2415,6 +2529,39 @@ describe('LeaseService Integration Tests - Read Operations', () => {
             signatureMethod: 'electronic',
           },
         ],
+      });
+    });
+
+    describe('on an Ontario property', () => {
+      beforeEach(async () => {
+        await Property.findByIdAndUpdate(renewalProperty._id, {
+          'address.state': 'Ontario',
+          'address.country': 'Canada',
+        });
+      });
+
+      it('rejects a renewal that adds a late fee', async () => {
+        await expect(
+          leaseService.createDraftLeaseRenewal(
+            testClient.cuid,
+            activeLeaseForRenewal.luid,
+            { fees: { lateFeeAmount: 50 } } as any,
+            null
+          )
+        ).rejects.toMatchObject({ errorInfo: { 'fees.lateFeeAmount': expect.any(Array) } });
+      });
+
+      it('still renews an older lease with a late fee when the money terms are unchanged', async () => {
+        await Lease.findByIdAndUpdate(activeLeaseForRenewal._id, { 'fees.lateFeeAmount': 5000 });
+
+        const result = await leaseService.createDraftLeaseRenewal(
+          testClient.cuid,
+          activeLeaseForRenewal.luid,
+          {},
+          null
+        );
+
+        expect(result.success).toBe(true);
       });
     });
 

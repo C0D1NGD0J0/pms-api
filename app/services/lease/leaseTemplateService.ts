@@ -114,6 +114,12 @@ export class LeaseTemplateService {
         propertyAddress: previewData.propertyAddress || '[Property Address]',
         propertyName: previewData.propertyName || null,
         propertyType: previewData.propertyType || null,
+        // Read by the commercial templates; they fail to render when any is missing
+        propertySpecs: previewData.propertySpecs || null,
+        tenantCompany: previewData.tenantCompany || null,
+        commonAreaMaintenance: previewData.commonAreaMaintenance || null,
+        operatingExpenses: previewData.operatingExpenses || null,
+        improvements: previewData.improvements || null,
         unitNumber: previewData.unitNumber || null,
 
         // Ownership and Management Company Info
@@ -141,6 +147,9 @@ export class LeaseTemplateService {
           previewData.securityDeposit,
           previewData.currency
         ),
+        securityDepositLabel: previewData.securityDepositLabel || 'Security Deposit',
+        securityDepositClause: previewData.securityDepositClause || null,
+        paymentMethodNotice: previewData.paymentMethodNotice || null,
         rentDueDayOrdinal: this.getOrdinalSuffix(previewData.rentDueDay || 1),
 
         // Payment & Fee Details

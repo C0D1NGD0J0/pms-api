@@ -1,7 +1,7 @@
 {
-  "version": "1.0.0",
-  "lastUpdated": "2026-10-29",
-  "description": "Jurisdiction-specific rent-increase compliance rules for Canadian provinces. Percentages verified against ontario.ca and gov.bc.ca. Update annually (guidelines are announced ~Aug-Oct).",
+  "version": "1.1.0",
+  "lastUpdated": "2026-12-24",
+  "description": "Jurisdiction-specific residential tenancy rules for Canadian provinces. Percentages and lease rules verified against ontario.ca/laws, bclaws.gov.bc.ca and gov.bc.ca on 2026-12-24. Update annually (guidelines are announced ~Aug-Oct). leaseRules amounts are in whole currency units; 0 means not allowed.",
   "jurisdictions": {
     "ON": {
       "code": "ON",
@@ -25,8 +25,20 @@
         "notes": "Guideline is capped at 2.5% even when inflation is higher. Units first occupied after November 15, 2018 are exempt from the guideline (rent control does not apply)."
       },
       "noticePeriods": {
-        "N4": { "days": 14, "description": "Termination for non-payment of rent" },
+        "N4": {
+          "days": 7,
+          "description": "Termination for non-payment of rent (RTA s.59(1), 7 days since 2026-09-21)"
+        },
         "N1": { "days": 90, "description": "Notice of rent increase" }
+      },
+      "leaseRules": {
+        "lateFeeMaxAmount": 0,
+        "securityDepositMaxMonths": 1,
+        "petDepositMaxMonths": 0,
+        "securityDepositLabel": "Last Month's Rent Deposit",
+        "securityDepositClause": "This deposit will be applied to the rent for the last rental period of the tenancy and will not be used for damages. The Landlord will pay interest on it each year as required by the Residential Tenancies Act, 2006.",
+        "paymentMethodNotice": "The Tenant is not required to pay rent by post-dated cheques or automatic payments and may choose another payment method.",
+        "sources": ["RTA 2006 s.105(1), s.106(2), s.108, s.134(1)", "O. Reg. 516/06 s.17"]
       },
       "forms": {
         "N1": {
@@ -79,6 +91,12 @@
       },
       "noticePeriods": {
         "RTB-7": { "days": 90, "description": "Notice of rent increase (3 full calendar months)" }
+      },
+      "leaseRules": {
+        "lateFeeMaxAmount": 25,
+        "securityDepositMaxMonths": 0.5,
+        "petDepositMaxMonths": 0.5,
+        "sources": ["RTA SBC 2002 c.78 s.19", "B.C. Reg. 477/2003 s.7(1)(d), s.7(2)"]
       },
       "forms": {
         "RTB-7": {

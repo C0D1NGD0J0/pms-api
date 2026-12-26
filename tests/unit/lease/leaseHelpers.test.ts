@@ -5,11 +5,13 @@ import { ValidationRequestError } from '@shared/customErrors';
 import { ILeaseESignatureStatusEnum, LeaseStatus } from '@interfaces/lease.interface';
 import { LIFECYCLE_MANAGED_LEASE_FIELDS, IMMUTABLE_LEASE_FIELDS } from '@utils/constants';
 import {
+  assertLeaseMeetsJurisdictionRules,
   assignUploadedLeaseDocumentTypes,
   hasSignatureInvalidatingChanges,
   calculateNextAnnualPaymentDate,
   generatePendingChangesPreview,
   calculateFinancialSummary,
+  getLeaseJurisdictionTerms,
   assertAnnualRentAvailable,
   getLeasePropertyCurrency,
   calculateRenewalMetadata,
@@ -642,6 +644,83 @@ describe('validateAnnualLeaseTerm', () => {
         endDate: day('2027-11-01'),
       })
     ).toHaveProperty('type');
+  });
+});
+
+describe('assertLeaseMeetsJurisdictionRules', () => {
+  const ontario = { state: 'Ontario', country: 'Canada' };
+  const bc = { state: 'BC', country: 'Canada' };
+  // Amounts in cents; rent is $2,000
+  const lease = { rentAmount: 200000, securityDeposit: 0, currency: 'CAD' };
+
+  const errorsFor = (address: object, overrides: object): Record<string, string[]> | null => {
+    try {
+      assertLeaseMeetsJurisdictionRules(address, { ...lease, ...overrides });
+      return null;
+    } catch (error) {
+      expect(error).toBeInstanceOf(ValidationRequestError);
+      return (error as any).errorInfo;
+    }
+  };
+
+  it('blocks late fees and pet deposits in Ontario', () => {
+    expect(errorsFor(ontario, { lateFeeAmount: 5000 })).toHaveProperty(['fees.lateFeeAmount']);
+    expect(errorsFor(ontario, { lateFeeType: 'percentage', lateFeePercentage: 5 })).toHaveProperty([
+      'fees.lateFeeAmount',
+    ]);
+    expect(errorsFor(ontario, { petDeposit: 10000 })).toHaveProperty(['petPolicy.deposit']);
+  });
+
+  it('caps the Ontario deposit at one month of rent', () => {
+    expect(errorsFor(ontario, { securityDeposit: 200000 })).toBeNull();
+    expect(errorsFor(ontario, { securityDeposit: 200001 })).toHaveProperty([
+      'fees.securityDeposit',
+    ]);
+  });
+
+  it('caps BC late fees at $25 and deposits at half a month', () => {
+    expect(
+      errorsFor(bc, { lateFeeAmount: 2500, securityDeposit: 100000, petDeposit: 100000 })
+    ).toBeNull();
+    expect(errorsFor(bc, { lateFeeAmount: 2600 })).toHaveProperty(['fees.lateFeeAmount']);
+    // 5% of $2,000 is $100
+    expect(errorsFor(bc, { lateFeeType: 'percentage', lateFeePercentage: 5 })).toHaveProperty([
+      'fees.lateFeeAmount',
+    ]);
+    expect(errorsFor(bc, { securityDeposit: 100001 })).toHaveProperty(['fees.securityDeposit']);
+    expect(errorsFor(bc, { petDeposit: 100001 })).toHaveProperty(['petPolicy.deposit']);
+  });
+
+  it('skips commercial leases and provinces without rules', () => {
+    expect(
+      errorsFor(ontario, { templateType: 'commercial-office', lateFeeAmount: 5000 })
+    ).toBeNull();
+    expect(errorsFor({ state: 'Alberta', country: 'Canada' }, { lateFeeAmount: 5000 })).toBeNull();
+    expect(errorsFor({ state: 'Texas', country: 'USA' }, { lateFeeAmount: 5000 })).toBeNull();
+  });
+});
+
+describe('getLeaseJurisdictionTerms', () => {
+  it('names the province and adds Ontario lease wording', () => {
+    const terms = getLeaseJurisdictionTerms({ state: 'ON', country: 'Canada' });
+    expect(terms.jurisdiction).toBe('Ontario, Canada');
+    expect(terms.securityDepositLabel).toBe("Last Month's Rent Deposit");
+    expect(terms.securityDepositClause).toBeTruthy();
+    expect(terms.paymentMethodNotice).toBeTruthy();
+  });
+
+  it('leaves the wording out for commercial leases and other places', () => {
+    expect(
+      getLeaseJurisdictionTerms({ state: 'ON', country: 'Canada' }, 'commercial-office')
+        .securityDepositLabel
+    ).toBeUndefined();
+    expect(getLeaseJurisdictionTerms({ state: 'Lagos', country: 'Nigeria' })).toEqual({
+      jurisdiction: 'Lagos, Nigeria',
+      securityDepositLabel: undefined,
+      securityDepositClause: undefined,
+      paymentMethodNotice: undefined,
+    });
+    expect(getLeaseJurisdictionTerms({}).jurisdiction).toBe('State/Province');
   });
 });
 

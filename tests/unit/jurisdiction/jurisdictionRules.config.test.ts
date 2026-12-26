@@ -24,7 +24,7 @@ describe('jurisdictionRulesConfig', () => {
 
   describe('getNoticePeriod', () => {
     it('returns the notice period for a known form', () => {
-      expect(jurisdictionRulesConfig.getNoticePeriod('ON', 'N4')?.days).toBe(14);
+      expect(jurisdictionRulesConfig.getNoticePeriod('ON', 'N4')?.days).toBe(7);
       expect(jurisdictionRulesConfig.getNoticePeriod('ON', 'N1')?.days).toBe(90);
     });
 
@@ -54,6 +54,25 @@ describe('jurisdictionRulesConfig', () => {
     it('returns an empty array for an unknown jurisdiction', () => {
       expect(jurisdictionRulesConfig.getForms('XX')).toEqual([]);
       expect(jurisdictionRulesConfig.getFormsByContext('XX', 'rentIncrease')).toEqual([]);
+    });
+  });
+
+  describe('getLeaseRules', () => {
+    it('returns the Ontario and BC lease limits', () => {
+      expect(jurisdictionRulesConfig.getLeaseRules('ON')).toMatchObject({
+        lateFeeMaxAmount: 0,
+        securityDepositMaxMonths: 1,
+        petDepositMaxMonths: 0,
+      });
+      expect(jurisdictionRulesConfig.getLeaseRules('BC')).toMatchObject({
+        lateFeeMaxAmount: 25,
+        securityDepositMaxMonths: 0.5,
+        petDepositMaxMonths: 0.5,
+      });
+    });
+
+    it('returns null for a jurisdiction without rules', () => {
+      expect(jurisdictionRulesConfig.getLeaseRules('AB')).toBeNull();
     });
   });
 

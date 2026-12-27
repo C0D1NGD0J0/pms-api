@@ -3,6 +3,7 @@ import { Schema, model } from 'mongoose';
 import { isValidPhoneNumber } from '@utils/index';
 import { IClientDocument } from '@interfaces/index';
 import { CURRENCIES } from '@interfaces/utils.interface';
+import { VERIFICATION_GRACE_DAYS } from '@utils/constants';
 
 const ClientSchema = new Schema<IClientDocument>(
   {
@@ -33,8 +34,19 @@ const ClientSchema = new Schema<IClientDocument>(
       sessionId: { type: String, select: false },
       sessionStatus: {
         type: String,
-        enum: ['requires_input', 'stripe_verified', 'bank_account_verified'],
+        // created: sent to Stripe, nothing submitted yet · processing: Stripe is checking the
+        // document · requires_input: the check failed (lastError says why) · canceled: abandoned
+        enum: [
+          'created',
+          'processing',
+          'requires_input',
+          'canceled',
+          'stripe_verified',
+          'bank_account_verified',
+        ],
       },
+      // Stripe's last_error.code from a failed check, e.g. document_expired
+      lastError: { type: String, default: null },
       documentType: { type: String },
       issuingCountry: { type: String },
       expiryDate: { type: Date },
@@ -283,7 +295,9 @@ ClientSchema.virtual('fullCompanyName').get(function (this: IClientDocument) {
 
 ClientSchema.virtual('verificationDeadline').get(function (this: IClientDocument) {
   if (this.isVerified) return null;
-  return new Date((this.createdAt as Date).getTime() + 3 * 24 * 60 * 60 * 1000);
+  return new Date(
+    (this.createdAt as Date).getTime() + VERIFICATION_GRACE_DAYS * 24 * 60 * 60 * 1000
+  );
 });
 
 // Soft deletion method

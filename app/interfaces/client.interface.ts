@@ -6,7 +6,9 @@ import { IContactInfoType, IBaseUserProfile, IUserDocument, IAccountType } from 
 export interface IClient {
   identityVerification?: {
     sessionId?: string;
-    sessionStatus?: 'requires_input' | 'stripe_verified' | 'bank_account_verified';
+    sessionStatus?: IIdentitySessionStatus;
+    /** Stripe's last_error.code from a failed check */
+    lastError?: string | null;
     documentType?: string;
     issuingCountry?: string;
     expiryDate?: Date | null;
@@ -82,6 +84,14 @@ export interface ITenantFeatureSettings {
   inspections: boolean;
   guestPass: boolean;
 }
+
+export type IIdentitySessionStatus =
+  | 'created'
+  | 'processing'
+  | 'requires_input'
+  | 'canceled'
+  | 'stripe_verified'
+  | 'bank_account_verified';
 
 export type PopulatedAccountAdmin = Pick<
   IBaseUserProfile,

@@ -915,7 +915,7 @@ describe('constructActivityFeed', () => {
       'Lease signed by tenant',
       'Lease sent for signature',
       'Lease approved',
-      'Lease created',
+      'Lease record created',
     ]);
   });
 });

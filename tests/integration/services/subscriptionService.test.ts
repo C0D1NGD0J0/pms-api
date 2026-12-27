@@ -111,6 +111,7 @@ describe('SubscriptionService Integration Tests', () => {
         getClientByCuid: jest.fn().mockResolvedValue(mockClientObj),
         findFirst: jest.fn().mockResolvedValue(mockClientObj),
         findById: jest.fn().mockResolvedValue(mockClientObj),
+        list: jest.fn().mockResolvedValue({ items: [] }),
       } as any,
       authCache: {
         client: { DEL: jest.fn(), GET: jest.fn(), SETEX: jest.fn() },
@@ -122,7 +123,7 @@ describe('SubscriptionService Integration Tests', () => {
         invalidate: jest.fn().mockResolvedValue({ success: true }),
       } as any,
       userDAO: {
-        list: jest.fn().mockResolvedValue({ items: [], total: 0 }),
+        countDocuments: jest.fn().mockResolvedValue(0),
       } as any,
       propertyDAO: {
         countDocuments: jest.fn().mockResolvedValue(0),
@@ -647,10 +648,7 @@ describe('SubscriptionService Integration Tests', () => {
       // Mock DAO counts to match expected usage values (within essential plan limits)
       (subscriptionService as any).propertyDAO.countDocuments = jest.fn().mockResolvedValue(1);
       (subscriptionService as any).propertyUnitDAO.countDocuments = jest.fn().mockResolvedValue(2);
-      (subscriptionService as any).userDAO.list = jest.fn().mockResolvedValue({
-        items: [{}], // 1 employee
-        total: 1,
-      });
+      (subscriptionService as any).userDAO.countDocuments = jest.fn().mockResolvedValue(1); // 1 employee
 
       await Subscription.create({
         cuid: 'client-usage',
@@ -702,10 +700,7 @@ describe('SubscriptionService Integration Tests', () => {
       // Essential plan limits: 3 properties, 10 units, 3 included seats + 0 additional = 3 total
       (subscriptionService as any).propertyDAO.countDocuments = jest.fn().mockResolvedValue(3);
       (subscriptionService as any).propertyUnitDAO.countDocuments = jest.fn().mockResolvedValue(10);
-      (subscriptionService as any).userDAO.list = jest.fn().mockResolvedValue({
-        items: Array(3).fill({}), // 3 employees
-        total: 3,
-      });
+      (subscriptionService as any).userDAO.countDocuments = jest.fn().mockResolvedValue(3); // 3 employees
 
       await Subscription.create({
         cuid: 'client-limits',

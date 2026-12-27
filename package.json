@@ -42,6 +42,8 @@
     "seed:perf:staging": "npm run seed -- --target=staging --accounts=markets --bulk",
     "seed:perf:clean": "npm run seed -- --accounts=markets --perf --clean",
     "seed:perf:staging:clean": "npm run seed -- --target=staging --accounts=markets --perf --clean",
+    "seed:account": "ts-node -r tsconfig-paths/register scripts/seeds/seed-account.ts",
+    "seed:account:clean": "npm run seed:account -- --clean",
     "test:perf:smoke": "bash tests/performance/run.sh smoke local",
     "test:perf:load": "bash tests/performance/run.sh load local",
     "test:perf:stress": "bash tests/performance/run.sh stress local",

@@ -545,6 +545,27 @@ describe('SSEService', () => {
       expect(pushFn).toHaveBeenCalledTimes(2);
     });
 
+    it('matches the client exactly, not a cuid that merely appears inside another key', () => {
+      const ownPush = jest.fn();
+      const otherPush = jest.fn();
+
+      (service as any).activeSessions.set('ABC:user-1:announcement', [
+        { isConnected: true, push: ownPush },
+      ]);
+      // Another client whose cuid contains "ABC", and a user id that contains it
+      (service as any).activeSessions.set('XABCY:user-2:announcement', [
+        { isConnected: true, push: otherPush },
+      ]);
+      (service as any).activeSessions.set('ZZZ:ABC:announcement', [
+        { isConnected: true, push: otherPush },
+      ]);
+
+      (service as any)._localBroadcastToClient('ABC', { msg: 'only mine' }, 'announcement');
+
+      expect(ownPush).toHaveBeenCalledTimes(1);
+      expect(otherPush).not.toHaveBeenCalled();
+    });
+
     it('does not broadcast to individual-channel sessions', () => {
       const pushFn = jest.fn();
 

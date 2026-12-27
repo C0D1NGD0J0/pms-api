@@ -54,6 +54,7 @@ const mockNotificationService = {
   handlePropertyUpdateNotifications: jest.fn().mockResolvedValue({ success: true }),
   notifyPendingChangesOverridden: jest.fn().mockResolvedValue({ success: true }),
   notifyApprovalDecision: jest.fn().mockResolvedValue({ success: true }),
+  archiveNotificationsForProperties: jest.fn().mockResolvedValue(undefined),
 } as any;
 
 const mockPropertyCache = {
@@ -1666,6 +1667,32 @@ describe('PropertyService Integration Tests', () => {
       });
     });
 
+    describe('batchArchiveProperties', () => {
+      it('archives every property and retires their notifications', async () => {
+        const first = await createTestProperty(testClient.cuid, testClient._id, {
+          name: 'Batch Archive One',
+        });
+        const second = await createTestProperty(testClient.cuid, testClient._id, {
+          name: 'Batch Archive Two',
+        });
+
+        const result = await propertyService.batchArchiveProperties(
+          testClient.cuid,
+          [first.pid, second.pid],
+          {
+            sub: adminUser._id.toString(),
+            client: { cuid: testClient.cuid, role: ROLES.ADMIN },
+          } as any
+        );
+
+        expect(result.data).toEqual({ archived: 2 });
+        expect(mockNotificationService.archiveNotificationsForProperties).toHaveBeenCalledWith(
+          testClient.cuid,
+          expect.arrayContaining([first.pid, second.pid])
+        );
+      });
+    });
+
     describe('archiveClientProperty', () => {
       it('should archive property without active leases', async () => {
         const property = await createTestProperty(testClient.cuid, testClient._id, {
@@ -1683,6 +1710,11 @@ describe('PropertyService Integration Tests', () => {
         const archivedProperty = await Property.findById(property._id);
         expect(archivedProperty!.deletedAt).toBeDefined();
         expect(archivedProperty!.deletedAt).not.toBeNull();
+        // Its notifications are retired so their links don't lead to "property not found"
+        expect(mockNotificationService.archiveNotificationsForProperties).toHaveBeenCalledWith(
+          testClient.cuid,
+          [property.pid]
+        );
       });
 
       it('should prevent archiving property with active leases', async () => {

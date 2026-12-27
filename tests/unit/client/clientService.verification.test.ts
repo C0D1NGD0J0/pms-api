@@ -121,6 +121,8 @@ describe('ClientService - Account Verification', () => {
   describe('handleIdentityWebhookEvent', () => {
     const sessionId = 'vs_test_123';
     const accountAdminId = new Types.ObjectId();
+    const staffId = new Types.ObjectId();
+    let mockUserDAO: { list: jest.Mock };
     let mockSSEService: { sendToUser: jest.Mock };
     let mockNotificationService: { createNotification: jest.Mock };
     let mockAuthCache: { invalidateCurrentUser: jest.Mock };
@@ -132,7 +134,7 @@ describe('ClientService - Account Verification', () => {
         clientDAO: mockClientDAO,
         propertyDAO: {} as any,
         propertyUnitDAO: {} as any,
-        userDAO: {} as any,
+        userDAO: mockUserDAO as any,
         profileDAO: {} as any,
         authCache: mockAuthCache as any,
         userCache: {} as any,
@@ -152,6 +154,10 @@ describe('ClientService - Account Verification', () => {
     beforeEach(() => {
       mockClientDAO = { findFirst: jest.fn(), updateById: jest.fn() } as any;
       mockSSEService = { sendToUser: jest.fn().mockResolvedValue(true) };
+      // The account's team: the owner and one staff member
+      mockUserDAO = {
+        list: jest.fn().mockResolvedValue({ items: [{ _id: accountAdminId }, { _id: staffId }] }),
+      };
       mockNotificationService = { createNotification: jest.fn().mockResolvedValue({}) };
       mockAuthCache = { invalidateCurrentUser: jest.fn().mockResolvedValue({ success: true }) };
       mockPaymentGatewayService = {
@@ -165,7 +171,7 @@ describe('ClientService - Account Verification', () => {
     const verifiedClient = () =>
       ({ _id: mockClientId, cuid: 'TEST123', accountAdmin: accountAdminId }) as any;
 
-    it('marks client verified, busts admin cache, pushes SSE and persists a notification', async () => {
+    it('marks client verified, busts the team cache, pushes SSE and notifies the owner', async () => {
       mockClientDAO.findFirst.mockResolvedValue(verifiedClient());
 
       await clientService.handleIdentityWebhookEvent('verified', sessionId);
@@ -174,42 +180,88 @@ describe('ClientService - Account Verification', () => {
         mockClientId.toString(),
         expect.objectContaining({ $set: expect.objectContaining({ isVerified: true }) })
       );
-      expect(mockAuthCache.invalidateCurrentUser).toHaveBeenCalledWith(
-        accountAdminId.toString(),
-        'TEST123'
-      );
-      expect(mockSSEService.sendToUser).toHaveBeenCalledWith(
-        accountAdminId.toString(),
-        'TEST123',
-        { resource: 'identity', action: 'verified', isVerified: true },
-        'resource-event'
-      );
+      for (const userId of [accountAdminId, staffId]) {
+        expect(mockAuthCache.invalidateCurrentUser).toHaveBeenCalledWith(
+          userId.toString(),
+          'TEST123'
+        );
+        expect(mockSSEService.sendToUser).toHaveBeenCalledWith(
+          userId.toString(),
+          'TEST123',
+          { resource: 'identity', action: 'verified' },
+          'resource-event'
+        );
+      }
+      expect(mockNotificationService.createNotification).toHaveBeenCalledTimes(1);
       expect(mockNotificationService.createNotification).toHaveBeenCalledWith(
         'TEST123',
         'system',
         expect.objectContaining({
           recipient: accountAdminId.toString(),
-          title: 'Identity Verified',
+          title: 'client.identity.verifiedTitle',
         })
       );
     });
 
-    it('pushes an identity requires-input resource event when Stripe needs more input', async () => {
+    it('records why the check failed and notifies the owner', async () => {
       mockClientDAO.findFirst.mockResolvedValue(verifiedClient());
 
-      await clientService.handleIdentityWebhookEvent('requires_input', sessionId);
+      await clientService.handleIdentityWebhookEvent(
+        'requires_input',
+        sessionId,
+        'document_expired'
+      );
 
       expect(mockPaymentGatewayService.retrieveIdentityVerificationSession).not.toHaveBeenCalled();
+      expect(mockClientDAO.updateById).toHaveBeenCalledWith(mockClientId.toString(), {
+        $set: {
+          'identityVerification.sessionStatus': 'requires_input',
+          'identityVerification.lastError': 'document_expired',
+        },
+      });
       expect(mockSSEService.sendToUser).toHaveBeenCalledWith(
         accountAdminId.toString(),
         'TEST123',
-        { resource: 'identity', action: 'requires-input', sessionStatus: 'requires_input' },
+        { resource: 'identity', action: 'requires_input' },
         'resource-event'
       );
-      expect(mockNotificationService.createNotification).toHaveBeenCalled();
+      expect(mockNotificationService.createNotification).toHaveBeenCalledWith(
+        'TEST123',
+        'system',
+        expect.objectContaining({ title: 'client.identity.failedTitle' })
+      );
     });
 
-    it('still updates the client but skips notifications when accountAdmin is missing', async () => {
+    it('marks the check as processing while Stripe reviews the document, without a notification', async () => {
+      mockClientDAO.findFirst.mockResolvedValue(verifiedClient());
+
+      await clientService.handleIdentityWebhookEvent('processing', sessionId);
+
+      expect(mockClientDAO.updateById).toHaveBeenCalledWith(mockClientId.toString(), {
+        $set: {
+          'identityVerification.sessionStatus': 'processing',
+          'identityVerification.lastError': null,
+        },
+      });
+      expect(mockSSEService.sendToUser).toHaveBeenCalledWith(
+        staffId.toString(),
+        'TEST123',
+        { resource: 'identity', action: 'processing' },
+        'resource-event'
+      );
+      expect(mockNotificationService.createNotification).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late event once the account is verified', async () => {
+      mockClientDAO.findFirst.mockResolvedValue({ ...verifiedClient(), isVerified: true });
+
+      await clientService.handleIdentityWebhookEvent('processing', sessionId);
+
+      expect(mockClientDAO.updateById).not.toHaveBeenCalled();
+      expect(mockSSEService.sendToUser).not.toHaveBeenCalled();
+    });
+
+    it('still updates the client and the team but skips the bell notification when accountAdmin is missing', async () => {
       mockClientDAO.findFirst.mockResolvedValue({ ...verifiedClient(), accountAdmin: undefined });
 
       await expect(
@@ -217,7 +269,7 @@ describe('ClientService - Account Verification', () => {
       ).resolves.toBeUndefined();
 
       expect(mockClientDAO.updateById).toHaveBeenCalled();
-      expect(mockSSEService.sendToUser).not.toHaveBeenCalled();
+      expect(mockSSEService.sendToUser).toHaveBeenCalled();
       expect(mockNotificationService.createNotification).not.toHaveBeenCalled();
     });
 

@@ -25,12 +25,18 @@ import { SUPER_ADMIN_ONLY_CLIENT_FIELDS, hasValueAtPath, JOB_NAME } from '@utils
 import { PaymentGatewayService } from '@services/paymentGateway/paymentGateway.service';
 import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors/index';
-import { IUserRoleType, RoleHelpers, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import {
   ITenantFeatureSettings,
   IClientDocument,
   IClientStats,
 } from '@interfaces/client.interface';
+import {
+  IUserRoleType,
+  RoleHelpers,
+  ROLE_GROUPS,
+  IUserRole,
+  ROLES,
+} from '@shared/constants/roles.constants';
 import {
   NotificationPriorityEnum,
   NotificationTypeEnum,
@@ -1093,6 +1099,8 @@ export class ClientService {
       throw new BadRequestError({ message: t('client.errors.verificationFailed') });
     }
 
+    await this.announceVerificationStatus(cuid, client.accountAdmin?.toString(), 'verified');
+
     this.log.info(
       {
         cuid,
@@ -1149,7 +1157,9 @@ export class ClientService {
     await this.clientDAO.updateById(client._id.toString(), {
       $set: {
         'identityVerification.sessionId': data.sessionId,
-        'identityVerification.sessionStatus': 'requires_input',
+        // Nothing submitted yet: Stripe calls this requires_input, but it isn't a failed check
+        'identityVerification.sessionStatus': 'created',
+        'identityVerification.lastError': null,
       },
     });
 
@@ -1157,15 +1167,26 @@ export class ClientService {
     return { success: true, data };
   }
 
+  /**
+   * Stripe Identity webhooks. processing: the document was submitted and is being checked (the
+   * async test flow takes minutes) · requires_input: the check failed, lastError says why ·
+   * canceled: the session was abandoned · verified: the account is verified.
+   */
   async handleIdentityWebhookEvent(
-    status: 'verified' | 'requires_input',
-    sessionId: string
+    status: 'verified' | 'processing' | 'requires_input' | 'canceled',
+    sessionId: string,
+    lastError?: string | null
   ): Promise<void> {
     const client = await this.clientDAO.findFirst({
       'identityVerification.sessionId': sessionId,
     });
     if (!client) {
       this.log.warn({ sessionId }, 'No client found for identity webhook session');
+      return;
+    }
+    // Stripe can deliver events out of order: a late processing event mustn't undo verification
+    if (client.isVerified) {
+      this.log.info({ cuid: client.cuid, status }, 'Identity webhook after verification — ignored');
       return;
     }
 
@@ -1179,6 +1200,7 @@ export class ClientService {
         $set: {
           isVerified: true,
           'identityVerification.sessionStatus': 'stripe_verified',
+          'identityVerification.lastError': null,
           'identityVerification.documentType': report?.documentType,
           'identityVerification.issuingCountry': report?.issuingCountry,
           'identityVerification.verifiedAt': new Date(),
@@ -1186,60 +1208,78 @@ export class ClientService {
       });
     } else {
       await this.clientDAO.updateById(client._id.toString(), {
-        $set: { 'identityVerification.sessionStatus': 'requires_input' },
+        $set: {
+          'identityVerification.sessionStatus': status,
+          'identityVerification.lastError':
+            status === 'requires_input' ? (lastError ?? null) : null,
+        },
       });
     }
 
-    await this.notifyAccountAdminOfIdentityStatus(
-      client.cuid,
-      client.accountAdmin?.toString(),
-      status
-    );
+    await this.announceVerificationStatus(client.cuid, client.accountAdmin?.toString(), status);
   }
 
   /**
-   * Side effects only — failures are logged, never thrown, so a notification
+   * Tells the account's team that verification changed: busts their cached current user (it
+   * carries client.isVerified) and sends a refetch signal, so the banner and the verification
+   * card update without a reload. The account owner also gets a bell notification when the
+   * check finishes. Side effects only — failures are logged, never thrown, so a notification
    * problem doesn't fail the Stripe webhook and trigger a duplicate retry.
    */
-  private async notifyAccountAdminOfIdentityStatus(
+  async announceVerificationStatus(
     cuid: string,
     adminId: string | undefined,
-    status: 'verified' | 'requires_input'
+    status: 'verified' | 'processing' | 'requires_input' | 'canceled'
   ): Promise<void> {
-    if (!adminId) {
-      this.log.warn({ cuid, status }, 'No account admin found for identity verification update');
-      return;
-    }
-
-    const isVerified = status === 'verified';
     try {
-      // currentuser.client.isVerified is cached — bust it so the refetch sees the new state
-      await this.authCache.invalidateCurrentUser(adminId, cuid);
-
-      await this.sseService.sendToUser(
-        adminId,
-        cuid,
-        isVerified
-          ? { resource: 'identity', action: 'verified', isVerified: true }
-          : { resource: 'identity', action: 'requires-input', sessionStatus: 'requires_input' },
-        'resource-event'
+      const { items: team } = await this.userDAO.list(
+        {
+          cuids: {
+            $elemMatch: {
+              cuid,
+              isConnected: true,
+              roles: { $in: [...ROLE_GROUPS.EMPLOYEE_ROLES] },
+            },
+          },
+          deletedAt: null,
+        },
+        { projection: '_id', limit: 1000 }
+      );
+      const teamIds = (team ?? []).map((member) => member._id.toString());
+      await Promise.allSettled(
+        teamIds.map(async (userId) => {
+          await this.authCache.invalidateCurrentUser(userId, cuid);
+          await this.sseService.sendToUser(
+            userId,
+            cuid,
+            { resource: 'identity', action: status },
+            'resource-event'
+          );
+        })
       );
 
+      const finished = status === 'verified' || status === 'requires_input';
+      if (!finished) return;
+      if (!adminId) {
+        this.log.warn({ cuid, status }, 'No account admin found for identity verification update');
+        return;
+      }
+      const isVerified = status === 'verified';
       await this.notificationService.createNotification(cuid, NotificationTypeEnum.SYSTEM, {
         type: NotificationTypeEnum.SYSTEM,
         recipientType: RecipientTypeEnum.INDIVIDUAL,
         recipient: adminId,
         priority: NotificationPriorityEnum.HIGH,
-        title: isVerified ? 'Identity Verified' : 'Identity Verification Needs Attention',
-        message: isVerified
-          ? 'Your identity has been verified. Your account is now fully verified.'
-          : 'We could not verify your identity. Please retry verification from your account settings.',
+        title: t(isVerified ? 'client.identity.verifiedTitle' : 'client.identity.failedTitle'),
+        message: t(
+          isVerified ? 'client.identity.verifiedMessage' : 'client.identity.failedMessage'
+        ),
         actionUrl: `/client/${cuid}/account_settings`,
         cuid,
         metadata: {},
       });
     } catch (error) {
-      this.log.error({ error, cuid, status }, 'Failed to notify account admin of identity status');
+      this.log.error({ error, cuid, status }, 'Failed to announce identity verification status');
     }
   }
 

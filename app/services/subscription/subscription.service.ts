@@ -756,29 +756,45 @@ export class SubscriptionService {
     subscription: ISubscriptionDocument,
     cuid: string
   ): Promise<void> {
-    const client = await this.clientDAO.getClientByCuid(cuid);
-    const accountAdminId = client?.accountAdmin
-      ? new Types.ObjectId(client.accountAdmin.toString())
-      : null;
-
-    const [actualProperties, actualUnits, actualEmployees] = await Promise.all([
-      this.propertyDAO.countDocuments({ cuid, deletedAt: null }),
-      this.propertyUnitDAO.countDocuments({ cuid, deletedAt: null }),
-      this.userDAO.list({
-        cuids: {
-          $elemMatch: {
-            cuid,
-            isConnected: true,
-            roles: { $in: [...ROLE_GROUPS.EMPLOYEE_ROLES] },
-          },
-        },
+    // A linked account shares this subscription, so its limits are one pool: count every
+    // account on it, not just the one being viewed
+    const { items: sharingAccounts } = await this.clientDAO.list(
+      {
+        $or: [{ _id: subscription.client }, { subscription: subscription._id }],
         deletedAt: null,
-        // Account owner doesn't count as a seat — they're free
-        ...(accountAdminId && { _id: { $ne: accountAdminId } }),
-      }),
+      },
+      { projection: 'cuid accountAdmin' }
+    );
+    const accounts = sharingAccounts ?? [];
+    const viewedAccount =
+      accounts.find((account) => account.cuid === cuid) ??
+      (await this.clientDAO.getClientByCuid(cuid));
+    const cuids = [...new Set([cuid, ...accounts.map((account) => account.cuid)])];
+    const accountAdminIds = [...accounts, viewedAccount]
+      .filter((account) => account?.accountAdmin)
+      .map((account) => new Types.ObjectId(account!.accountAdmin.toString()));
+
+    const [actualProperties, actualUnits, ...seatsPerAccount] = await Promise.all([
+      this.propertyDAO.countDocuments({ cuid: { $in: cuids }, deletedAt: null }),
+      this.propertyUnitDAO.countDocuments({ cuid: { $in: cuids }, deletedAt: null }),
+      // A seat is taken per account a staff member joins, as inviting them counts it
+      ...cuids.map((accountCuid) =>
+        this.userDAO.countDocuments({
+          cuids: {
+            $elemMatch: {
+              cuid: accountCuid,
+              isConnected: true,
+              roles: { $in: [...ROLE_GROUPS.EMPLOYEE_ROLES] },
+            },
+          },
+          deletedAt: null,
+          // Account owner doesn't count as a seat — they're free
+          _id: { $nin: accountAdminIds },
+        })
+      ),
     ]);
 
-    const actualSeats = actualEmployees.items?.length || 0;
+    const actualSeats = seatsPerAccount.reduce((total, seats) => total + seats, 0);
 
     const drift = {
       properties: actualProperties !== subscription.resourceTracker.propertyCount,

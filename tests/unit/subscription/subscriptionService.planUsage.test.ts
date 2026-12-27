@@ -36,6 +36,7 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
     mockClientDAO = {
       findFirst: jest.fn(),
       getClientByCuid: jest.fn(),
+      list: jest.fn().mockResolvedValue({ items: [] }),
     } as any;
 
     subscriptionService = new SubscriptionService({
@@ -51,7 +52,7 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
         getProviderForClient: jest.fn().mockResolvedValue('stripe'),
       } as any,
       sseService: {} as any,
-      userDAO: { list: jest.fn().mockResolvedValue([]) } as any,
+      userDAO: { countDocuments: jest.fn().mockResolvedValue(0) } as any,
       emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() } as any,
       propertyDAO: { countDocuments: jest.fn().mockResolvedValue(0) } as any,
       propertyUnitDAO: { countDocuments: jest.fn().mockResolvedValue(0) } as any,
@@ -341,7 +342,11 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
 describe('SubscriptionService - Plan Usage with unlimited (-1) limits', () => {
   it('reports enterprise unlimited limits as never reached with null remaining', async () => {
     const mockSubscriptionDAO = { findFirst: jest.fn(), update: jest.fn() } as any;
-    const mockClientDAO = { findFirst: jest.fn(), getClientByCuid: jest.fn() } as any;
+    const mockClientDAO = {
+      findFirst: jest.fn(),
+      getClientByCuid: jest.fn(),
+      list: jest.fn().mockResolvedValue({ items: [] }),
+    } as any;
     const service = new SubscriptionService({
       subscriptionDAO: mockSubscriptionDAO,
       clientDAO: mockClientDAO,
@@ -355,7 +360,7 @@ describe('SubscriptionService - Plan Usage with unlimited (-1) limits', () => {
         getProviderForClient: jest.fn().mockResolvedValue('stripe'),
       } as any,
       sseService: {} as any,
-      userDAO: { list: jest.fn().mockResolvedValue([]) } as any,
+      userDAO: { countDocuments: jest.fn().mockResolvedValue(0) } as any,
       emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() } as any,
       propertyDAO: { countDocuments: jest.fn().mockResolvedValue(40) } as any,
       propertyUnitDAO: { countDocuments: jest.fn().mockResolvedValue(0) } as any,
@@ -417,6 +422,7 @@ describe('SubscriptionService - Plan Usage manual records', () => {
           createdAt: new Date(),
         }),
         getClientByCuid: jest.fn(),
+        list: jest.fn().mockResolvedValue({ items: [] }),
       },
       authCache: {},
       subscriptionCache: {
@@ -426,7 +432,7 @@ describe('SubscriptionService - Plan Usage manual records', () => {
       },
       paymentGatewayService: { getProviderForClient: jest.fn().mockResolvedValue('stripe') },
       sseService: {},
-      userDAO: { list: jest.fn().mockResolvedValue([]) },
+      userDAO: { countDocuments: jest.fn().mockResolvedValue(0) },
       emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
       propertyDAO: { countDocuments: jest.fn().mockResolvedValue(1) },
       propertyUnitDAO: { countDocuments: jest.fn().mockResolvedValue(1) },
@@ -478,5 +484,117 @@ describe('SubscriptionService - Plan Usage manual records', () => {
 
     expect(usage.countThisPeriod).toBe(0);
     expect(usage.remaining).toBe(3);
+  });
+});
+
+describe('SubscriptionService - Plan Usage recount', () => {
+  const subscription = {
+    _id: new Types.ObjectId(),
+    cuid: 'CAACCOUNT001',
+    client: new Types.ObjectId(),
+    planName: 'portfolio',
+    resourceTracker: { propertyCount: 0, unitCount: 0, seatCount: 0 },
+    seats: { additional: 0, additionalCost: 0 },
+    billingInterval: 'monthly',
+    status: 'active',
+    startDate: new Date(),
+  };
+  const ownerId = new Types.ObjectId();
+
+  const recount = async ({
+    viewedCuid,
+    accounts,
+    seatsPerAccount,
+  }: {
+    viewedCuid: string;
+    accounts: { cuid: string; accountAdmin: Types.ObjectId }[];
+    seatsPerAccount: Record<string, number>;
+  }) => {
+    const subscriptionDAO = {
+      findFirst: jest.fn().mockResolvedValue({
+        ...subscription,
+        resourceTracker: { ...subscription.resourceTracker },
+      }),
+      update: jest.fn(),
+    };
+    const propertyDAO = { countDocuments: jest.fn().mockResolvedValue(5) };
+    const userDAO = {
+      countDocuments: jest.fn((filter: any) =>
+        Promise.resolve(seatsPerAccount[filter.cuids.$elemMatch.cuid] ?? 0)
+      ),
+    };
+    const service = new SubscriptionService({
+      subscriptionDAO,
+      clientDAO: {
+        findFirst: jest.fn().mockResolvedValue({
+          _id: subscription.client,
+          cuid: viewedCuid,
+          isVerified: true,
+          createdAt: new Date(),
+        }),
+        getClientByCuid: jest.fn(),
+        list: jest.fn().mockResolvedValue({ items: accounts }),
+      },
+      authCache: {},
+      subscriptionCache: {
+        getEntitlements: jest.fn().mockResolvedValue({ success: false, data: null }),
+        cacheEntitlements: jest.fn().mockResolvedValue({ success: true }),
+        invalidate: jest.fn().mockResolvedValue({ success: true }),
+      },
+      paymentGatewayService: { getProviderForClient: jest.fn().mockResolvedValue('stripe') },
+      sseService: {},
+      userDAO,
+      emitterService: { on: jest.fn(), off: jest.fn(), emit: jest.fn() },
+      propertyDAO,
+      propertyUnitDAO: { countDocuments: jest.fn().mockResolvedValue(12) },
+      paymentProcessorDAO: { findFirst: jest.fn().mockResolvedValue(null) },
+      emailQueue: {},
+      subscriptionWebhookService: {},
+    } as any);
+
+    const result = await service.getSubscriptionPlanUsage({
+      request: { params: { cuid: viewedCuid } },
+    } as any);
+    return { result, subscriptionDAO, propertyDAO, userDAO };
+  };
+
+  it('counts every account sharing a linked subscription, whichever one is viewed', async () => {
+    const { result, subscriptionDAO, propertyDAO, userDAO } = await recount({
+      viewedCuid: 'NGACCOUNT001',
+      accounts: [
+        { cuid: 'CAACCOUNT001', accountAdmin: ownerId },
+        { cuid: 'NGACCOUNT001', accountAdmin: ownerId },
+      ],
+      seatsPerAccount: { CAACCOUNT001: 2, NGACCOUNT001: 1 },
+    });
+
+    expect(propertyDAO.countDocuments).toHaveBeenCalledWith({
+      cuid: { $in: ['NGACCOUNT001', 'CAACCOUNT001'] },
+      deletedAt: null,
+    });
+    expect(userDAO.countDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: { $nin: expect.arrayContaining([ownerId]) } })
+    );
+    expect(subscriptionDAO.update).toHaveBeenCalledWith(
+      { _id: subscription._id },
+      {
+        $set: {
+          'resourceTracker.propertyCount': 5,
+          'resourceTracker.unitCount': 12,
+          'resourceTracker.seatCount': 3,
+        },
+      }
+    );
+    expect(result.data!.usage.seats).toBe(3);
+  });
+
+  it('counts more than 20 staff seats', async () => {
+    const { result } = await recount({
+      viewedCuid: 'CAACCOUNT001',
+      accounts: [{ cuid: 'CAACCOUNT001', accountAdmin: ownerId }],
+      seatsPerAccount: { CAACCOUNT001: 25 },
+    });
+
+    expect(result.data!.usage.seats).toBe(25);
   });
 });

@@ -763,16 +763,22 @@ export class SubscriptionService {
         $or: [{ _id: subscription.client }, { subscription: subscription._id }],
         deletedAt: null,
       },
-      { projection: 'cuid accountAdmin' }
+      // An owner has at most one linked account; the limit only overrides list()'s default of 20
+      { projection: 'cuid accountAdmin', limit: 1000 }
     );
     const accounts = sharingAccounts ?? [];
-    const viewedAccount =
-      accounts.find((account) => account.cuid === cuid) ??
-      (await this.clientDAO.getClientByCuid(cuid));
     const cuids = [...new Set([cuid, ...accounts.map((account) => account.cuid)])];
-    const accountAdminIds = [...accounts, viewedAccount]
-      .filter((account) => account?.accountAdmin)
-      .map((account) => new Types.ObjectId(account!.accountAdmin.toString()));
+    // The viewed account is normally in the list; its owner is looked up only when it isn't
+    const owners = accounts.some((account) => account.cuid === cuid)
+      ? accounts
+      : [...accounts, await this.clientDAO.getClientByCuid(cuid)];
+    const accountAdminIds = [
+      ...new Set(
+        owners
+          .filter((account) => account?.accountAdmin)
+          .map((account) => account!.accountAdmin.toString())
+      ),
+    ].map((adminId) => new Types.ObjectId(adminId));
 
     const [actualProperties, actualUnits, ...seatsPerAccount] = await Promise.all([
       this.propertyDAO.countDocuments({ cuid: { $in: cuids }, deletedAt: null }),

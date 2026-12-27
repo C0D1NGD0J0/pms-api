@@ -505,10 +505,12 @@ describe('SubscriptionService - Plan Usage recount', () => {
     viewedCuid,
     accounts,
     seatsPerAccount,
+    viewedAccount = null,
   }: {
     viewedCuid: string;
     accounts: { cuid: string; accountAdmin: Types.ObjectId }[];
     seatsPerAccount: Record<string, number>;
+    viewedAccount?: { cuid: string; accountAdmin: Types.ObjectId } | null;
   }) => {
     const subscriptionDAO = {
       findFirst: jest.fn().mockResolvedValue({
@@ -532,7 +534,7 @@ describe('SubscriptionService - Plan Usage recount', () => {
           isVerified: true,
           createdAt: new Date(),
         }),
-        getClientByCuid: jest.fn(),
+        getClientByCuid: jest.fn().mockResolvedValue(viewedAccount),
         list: jest.fn().mockResolvedValue({ items: accounts }),
       },
       authCache: {},
@@ -573,7 +575,7 @@ describe('SubscriptionService - Plan Usage recount', () => {
       deletedAt: null,
     });
     expect(userDAO.countDocuments).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: { $nin: expect.arrayContaining([ownerId]) } })
+      expect.objectContaining({ _id: { $nin: [ownerId] } })
     );
     expect(subscriptionDAO.update).toHaveBeenCalledWith(
       { _id: subscription._id },
@@ -586,6 +588,20 @@ describe('SubscriptionService - Plan Usage recount', () => {
       }
     );
     expect(result.data!.usage.seats).toBe(3);
+  });
+
+  it("still leaves the owner out when the viewed account isn't in the shared list", async () => {
+    const { userDAO } = await recount({
+      viewedCuid: 'CAACCOUNT001',
+      accounts: [],
+      seatsPerAccount: { CAACCOUNT001: 2 },
+      viewedAccount: { cuid: 'CAACCOUNT001', accountAdmin: ownerId },
+    });
+
+    expect(userDAO.countDocuments).toHaveBeenCalledTimes(1);
+    expect(userDAO.countDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: { $nin: [ownerId] } })
+    );
   });
 
   it('counts more than 20 staff seats', async () => {

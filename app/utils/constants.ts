@@ -30,6 +30,13 @@ export const JWT_KEY_NAMES = {
 export const SLUGIFY_CONFIG = { lower: true, strict: true, replacement: '_', trim: true };
 export const EMPLOYEE_ROLE = 'employee';
 
+/**
+ * Days a new account has to verify before adding properties and inviting users is blocked
+ * (requireVerification). Payments, payouts, leases, inspections, expenses and reports need a
+ * verified account from day one (requireVerifiedClient).
+ */
+export const VERIFICATION_GRACE_DAYS = 3;
+
 export const EMAIL_TEMPLATES = {
   PASSWORD_RESET: 'password-reset',
   FORGOT_PASSWORD: 'forgot-password',

@@ -229,7 +229,23 @@ export class WebhookController {
         switch (event.type) {
           case 'identity.verification_session.requires_input': {
             const session = event.data.object as any;
-            await this.clientService.handleIdentityWebhookEvent('requires_input', session.id);
+            await this.clientService.handleIdentityWebhookEvent(
+              'requires_input',
+              session.id,
+              session.last_error?.code
+            );
+            break;
+          }
+
+          case 'identity.verification_session.processing': {
+            const session = event.data.object as any;
+            await this.clientService.handleIdentityWebhookEvent('processing', session.id);
+            break;
+          }
+
+          case 'identity.verification_session.canceled': {
+            const session = event.data.object as any;
+            await this.clientService.handleIdentityWebhookEvent('canceled', session.id);
             break;
           }
 

@@ -99,9 +99,9 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification.daysRemaining).toBeNull();
     });
 
-    it('should calculate grace period correctly for unverified account within 5 days', async () => {
+    it('should calculate grace period correctly for unverified account within 3 days', async () => {
       const createdAt = new Date();
-      createdAt.setDate(createdAt.getDate() - 3); // 3 days ago
+      createdAt.setDate(createdAt.getDate() - 1); // 1 day ago
 
       const mockClient: Partial<IClientDocument> = {
         _id: mockClientId,
@@ -132,7 +132,7 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification.isVerified).toBe(false);
       expect(result.data!.verification.requiresVerification).toBe(true);
       expect(result.data!.verification.gracePeriodExpired).toBe(false);
-      expect(result.data!.verification.daysRemaining).toBe(2); // 5 - 3 = 2 days remaining
+      expect(result.data!.verification.daysRemaining).toBe(2); // 3 - 1 = 2 days remaining
     });
 
     it.each([
@@ -200,9 +200,9 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification.daysRemaining).toBe(0);
     });
 
-    it('should handle exactly 5 days old account (boundary case)', async () => {
+    it('blocks a 3-day-old account, as requireVerification does (boundary case)', async () => {
       const createdAt = new Date();
-      createdAt.setDate(createdAt.getDate() - 5); // Exactly 5 days ago
+      createdAt.setDate(createdAt.getDate() - 3); // Exactly 3 days ago
 
       const mockClient: Partial<IClientDocument> = {
         _id: mockClientId,
@@ -232,7 +232,7 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification).toBeDefined();
       expect(result.data!.verification.isVerified).toBe(false);
       expect(result.data!.verification.requiresVerification).toBe(true);
-      expect(result.data!.verification.gracePeriodExpired).toBe(false);
+      expect(result.data!.verification.gracePeriodExpired).toBe(true);
       expect(result.data!.verification.daysRemaining).toBe(0);
     });
 
@@ -268,7 +268,10 @@ describe('SubscriptionService - Plan Usage with Verification', () => {
       expect(result.data!.verification.isVerified).toBe(false);
       expect(result.data!.verification.requiresVerification).toBe(true);
       expect(result.data!.verification.gracePeriodExpired).toBe(false);
-      expect(result.data!.verification.daysRemaining).toBe(5);
+      expect(result.data!.verification.daysRemaining).toBe(3);
+      expect(result.data!.verification.deadline).toEqual(
+        new Date(createdAt.getTime() + 3 * 24 * 60 * 60 * 1000)
+      );
     });
 
     it('should return null data when subscription record not found', async () => {

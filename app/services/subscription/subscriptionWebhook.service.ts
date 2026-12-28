@@ -201,9 +201,18 @@ export class SubscriptionWebhookService {
     const billingReason: string = rawInvoice.billing_reason ?? '';
     if (billingReason !== 'subscription_cycle' && billingReason !== 'subscription_create') return;
 
-    const subscription = await this.subscriptionDAO.findFirst({
+    let subscription = await this.subscriptionDAO.findFirst({
       'billing.subscriberId': stripeSubscriptionId,
     });
+    // On a new signup this can arrive before customer.subscription.created has linked the
+    // subscriberId; skipping it then meant the card was never saved
+    const stripeCustomerId =
+      typeof rawInvoice.customer === 'string' ? rawInvoice.customer : rawInvoice.customer?.id;
+    if (!subscription && stripeCustomerId) {
+      subscription = await this.subscriptionDAO.findFirst({
+        'billing.customerId': stripeCustomerId,
+      });
+    }
 
     if (!subscription) {
       this.log.warn({ stripeSubscriptionId }, 'invoice.paid: subscription not found');
@@ -211,6 +220,9 @@ export class SubscriptionWebhookService {
     }
 
     const updateData: Record<string, any> = {};
+    if (!subscription.billing?.subscriberId) {
+      updateData['billing.subscriberId'] = stripeSubscriptionId;
+    }
 
     // The end of the period this invoice paid for. Not invoice.period_end: on a renewal invoice
     // that's the end of the *previous* period (about when the invoice was created), so saving it
@@ -230,9 +242,6 @@ export class SubscriptionWebhookService {
     if (subscription.status !== ISubscriptionStatus.ACTIVE) {
       if (paidPeriodIsCurrent) {
         updateData.status = ISubscriptionStatus.ACTIVE;
-        if (!subscription.billing?.subscriberId) {
-          updateData['billing.subscriberId'] = stripeSubscriptionId;
-        }
       } else {
         this.log.warn(
           { stripeSubscriptionId, invoiceId: rawInvoice.id, endDate: effectiveEndDate },
@@ -262,19 +271,17 @@ export class SubscriptionWebhookService {
         }
       }
 
-      // Fallback: if charge extraction didn't yield card details AND
-      // the DB doesn't already have them, fetch from customer's default PM.
-      if (
-        !updateData['billing.cardLast4'] &&
-        !subscription.billing?.cardLast4 &&
-        subscription.billing?.customerId
-      ) {
+      // Fallback: if charge extraction didn't yield card details AND the DB doesn't already have
+      // them, use the default card. Checkout puts it on the subscription, not the customer.
+      if (!updateData['billing.cardLast4'] && !subscription.billing?.cardLast4) {
         try {
-          const customer = await this.stripeService.getCustomer(subscription.billing.customerId);
-          const defaultPmId =
-            typeof customer?.invoice_settings?.default_payment_method === 'string'
-              ? customer.invoice_settings.default_payment_method
-              : (customer?.invoice_settings?.default_payment_method as any)?.id;
+          const stripeSub = await this.stripeService.getSubscription(stripeSubscriptionId);
+          let defaultPm: any = stripeSub?.default_payment_method;
+          if (!defaultPm && subscription.billing?.customerId) {
+            const customer = await this.stripeService.getCustomer(subscription.billing.customerId);
+            defaultPm = customer?.invoice_settings?.default_payment_method;
+          }
+          const defaultPmId = typeof defaultPm === 'string' ? defaultPm : defaultPm?.id;
           if (defaultPmId) {
             const pm = await this.stripeService.retrievePaymentMethod(defaultPmId);
             if (pm?.last4) {
@@ -283,7 +290,7 @@ export class SubscriptionWebhookService {
             }
           }
         } catch (pmErr) {
-          this.log.warn({ pmErr }, 'invoice.paid: fallback customer payment method fetch failed');
+          this.log.warn({ pmErr }, 'invoice.paid: default payment method fetch failed');
         }
       }
     } catch (err) {

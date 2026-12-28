@@ -1,10 +1,10 @@
 import Logger from 'bunyan';
 import { createLogger } from '@utils/index';
-import { PlanName } from '@interfaces/subscription.interface';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { AnthropicService } from '@services/external/anthropic/anthropic.service';
-import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 
 import {
   REPORT_ANALYSIS_SYSTEM_PROMPT,
@@ -19,7 +19,7 @@ export type ReportAnalysisResult =
     };
 
 interface IConstructor {
-  subscriptionPlanConfig: SubscriptionPlanConfig;
+  subscriptionService: SubscriptionService;
   featureFlagService: FeatureFlagService;
   anthropicService: AnthropicService;
 }
@@ -28,17 +28,16 @@ export class ReportAnalysisAIService {
   private readonly log: Logger;
   private readonly anthropicService: AnthropicService;
   private readonly featureFlagService: FeatureFlagService;
-  private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
+  private readonly subscriptionService: SubscriptionService;
 
-  constructor({ anthropicService, featureFlagService, subscriptionPlanConfig }: IConstructor) {
+  constructor({ anthropicService, featureFlagService, subscriptionService }: IConstructor) {
     this.log = createLogger('ReportAnalysisAIService');
     this.anthropicService = anthropicService;
     this.featureFlagService = featureFlagService;
-    this.subscriptionPlanConfig = subscriptionPlanConfig;
+    this.subscriptionService = subscriptionService;
   }
 
   async analyzeReport(
-    planName: PlanName,
     reportData: Record<string, any>,
     cuid: string
   ): Promise<ReportAnalysisResult> {
@@ -46,8 +45,8 @@ export class ReportAnalysisAIService {
       return { ok: false, reason: 'feature_disabled' };
     }
 
-    if (!this.subscriptionPlanConfig.hasFeature(planName, 'aiReportAnalysis')) {
-      this.log.info({ planName }, 'AI report analysis not available on plan');
+    if (!(await hasPlanFeature(this.subscriptionService, cuid, 'aiReportAnalysis'))) {
+      this.log.info({ cuid }, 'AI report analysis not available on plan');
       return { ok: false, reason: 'plan_not_eligible' };
     }
 

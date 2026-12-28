@@ -4,7 +4,6 @@ import { t } from '@shared/languages';
 import { VendorDAO } from '@dao/vendorDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { AIService } from '@services/ai/ai.service';
-import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { RoleHelpers } from '@shared/constants/roles.constants';
@@ -24,7 +23,6 @@ interface IConstructor {
   maintenanceRequestDAO: MaintenanceRequestDAO;
   serviceAreaService: ServiceAreaService;
   emitterService: EventEmitterService;
-  subscriptionDAO: SubscriptionDAO;
   propertyDAO: PropertyDAO;
   vendorDAO: VendorDAO;
   aiService: AIService;
@@ -35,7 +33,6 @@ export class VendorSuggestionService {
   private readonly vendorDAO: VendorDAO;
   private readonly propertyDAO: PropertyDAO;
   private readonly aiService: AIService;
-  private readonly subscriptionDAO: SubscriptionDAO;
   private readonly emitterService: EventEmitterService;
   private readonly serviceAreaService: ServiceAreaService;
   private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
@@ -62,7 +59,6 @@ export class VendorSuggestionService {
     vendorDAO,
     propertyDAO,
     aiService,
-    subscriptionDAO,
     emitterService,
     serviceAreaService,
     maintenanceRequestDAO,
@@ -70,7 +66,6 @@ export class VendorSuggestionService {
     this.vendorDAO = vendorDAO;
     this.propertyDAO = propertyDAO;
     this.aiService = aiService;
-    this.subscriptionDAO = subscriptionDAO;
     this.emitterService = emitterService;
     this.serviceAreaService = serviceAreaService;
     this.maintenanceRequestDAO = maintenanceRequestDAO;
@@ -185,13 +180,9 @@ export class VendorSuggestionService {
         ? request.description
         : ((request.description as any)?.text ?? '');
 
-    const subscription = await this.subscriptionDAO.findFirst({ cuid: request.cuid });
-    const planName = subscription?.planName ?? 'essential';
-
     const result = await this.aiService.categorizeMaintenanceRequest(
       request.title,
       descriptionText,
-      planName,
       request.cuid
     );
 

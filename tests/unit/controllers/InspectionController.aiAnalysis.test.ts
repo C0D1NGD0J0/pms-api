@@ -15,10 +15,7 @@ describe('InspectionController — AI analysis failures', () => {
     inspectionReportService: {} as any,
     mediaUploadService: {} as any,
   });
-  const req = {
-    params: { cuid: 'CUID', iuid: 'IUID' },
-    context: { currentuser: { subscription: { plan: { name: 'growth' } } } },
-  } as any;
+  const req = { params: { cuid: 'CUID', iuid: 'IUID' } } as any;
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -34,6 +31,7 @@ describe('InspectionController — AI analysis failures', () => {
 
     await controller.triggerAIAnalysis(req, res);
 
+    expect(inspectionAIService.analyzeInspection).toHaveBeenCalledWith('CUID', 'IUID');
     expect(res.status).toHaveBeenCalledWith(status);
     const body = res.json.mock.calls[0][0];
     expect(body).toMatchObject({ success: false, code: reason });

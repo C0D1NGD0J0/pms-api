@@ -14,8 +14,10 @@ import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { PlanName } from '@interfaces/subscription.interface';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { toEmailBrandContext, loadBrandConfig } from '@branding/index';
 import { IPromiseReturnedData, MailType } from '@interfaces/utils.interface';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { ServiceUnavailableError, BadRequestError, NotFoundError } from '@shared/customErrors';
 import {
@@ -60,6 +62,7 @@ interface IConstructor {
   reportAnalysisAIService: ReportAnalysisAIService;
   subscriptionPlanConfig: SubscriptionPlanConfig;
   maintenanceRequestDAO: MaintenanceRequestDAO;
+  subscriptionService: SubscriptionService;
   pdfGeneratorService: PdfGeneratorService;
   reportScheduleDAO: ReportScheduleDAO;
   emitterService: EventEmitterService;
@@ -100,6 +103,7 @@ export class ReportService implements ICronProvider {
   private readonly propertyDAO: PropertyDAO;
   private readonly reportAnalysisAIService: ReportAnalysisAIService;
   private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
+  private readonly subscriptionService: SubscriptionService;
   private readonly pdfGeneratorService: PdfGeneratorService;
   private readonly emitterService: EventEmitterService;
   private readonly subscriptionDAO: SubscriptionDAO;
@@ -127,6 +131,7 @@ export class ReportService implements ICronProvider {
     pdfGeneratorService,
     reportAnalysisAIService,
     subscriptionPlanConfig,
+    subscriptionService,
     emitterService,
     subscriptionDAO,
     redisService,
@@ -151,6 +156,7 @@ export class ReportService implements ICronProvider {
     this.pdfGeneratorService = pdfGeneratorService;
     this.reportAnalysisAIService = reportAnalysisAIService;
     this.subscriptionPlanConfig = subscriptionPlanConfig;
+    this.subscriptionService = subscriptionService;
     this.emitterService = emitterService;
     this.subscriptionDAO = subscriptionDAO;
     this.redisService = redisService;
@@ -536,11 +542,7 @@ export class ReportService implements ICronProvider {
       // AI executive analysis (graceful degradation — fallback template if unavailable)
       let aiSummary: string | null = null;
       let aiGenerated = false;
-      const subscription = await this.subscriptionDAO.findFirst({ cuid });
-      const planName = (subscription?.planName ?? 'essential') as PlanName;
-
       const aiResult = await this.reportAnalysisAIService.analyzeReport(
-        planName,
         { ...currentData, trends, period, sections },
         cuid
       );
@@ -719,7 +721,9 @@ export class ReportService implements ICronProvider {
 
         // ── Guard 2: Feature check — plan must still include reporting ──
         const pName = (sub.planName ?? 'essential') as PlanName;
-        if (!this.subscriptionPlanConfig.hasFeature(pName, 'reportingAnalytics')) {
+        if (
+          !(await hasPlanFeature(this.subscriptionService, schedule.cuid, 'reportingAnalytics'))
+        ) {
           this.log.info(
             { cuid: schedule.cuid, plan: pName },
             'Deactivating report schedule — plan no longer includes reporting'

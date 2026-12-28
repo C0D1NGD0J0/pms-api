@@ -107,6 +107,8 @@ describe('FacilityValidations.propertySettings — category decides the billing 
     ['maintenance', 'fixed'],
     ['diesel', 'variable'],
     ['water', 'variable'],
+    ['power', 'variable'],
+    ['gas', 'variable'],
     ['other', 'fixed'],
     ['other', 'variable'],
   ])('accepts %s billed as %s', (category, kind) => {
@@ -115,9 +117,9 @@ describe('FacilityValidations.propertySettings — category decides the billing 
     );
   });
 
-  it('accepts metered utilities with meter details', () => {
+  it.each(['water', 'power', 'gas', 'other'])('accepts %s billed as metered', (category) => {
     expect(
-      FacilityValidations.propertySettings.safeParse(settings('power', 'metered', meter)).success
+      FacilityValidations.propertySettings.safeParse(settings(category, 'metered', meter)).success
     ).toBe(true);
   });
 
@@ -127,6 +129,8 @@ describe('FacilityValidations.propertySettings — category decides the billing 
     ['maintenance', 'variable'],
     ['diesel', 'fixed'],
     ['gas', 'fixed'],
+    ['water', 'fixed'],
+    ['power', 'fixed'],
   ])('rejects %s billed as %s, on the kind field', (category, kind) => {
     const result = FacilityValidations.propertySettings.safeParse(
       settings(category, kind, kind === 'metered' ? meter : {})

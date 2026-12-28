@@ -38,8 +38,6 @@ export class FeatureFlagService {
         return envVariables.FEATURES.PAYSTACK_ENABLED;
       case FeatureFlag.SMS:
         return envVariables.FEATURES.SMS_ENABLED;
-      case FeatureFlag.MCP:
-        return envVariables.FEATURES.MCP_ENABLED;
       default: {
         // Exhaustiveness guard: a new FeatureFlag enum value was added without a case here.
         // Throwing makes this immediately visible in dev/test rather than silently disabling

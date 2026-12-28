@@ -12,7 +12,6 @@ export interface FeaturesConfig {
   ESIGNATURE_ENABLED: boolean;
   PAYSTACK_ENABLED: boolean;
   SMS_ENABLED: boolean;
-  MCP_ENABLED: boolean;
   AI_ENABLED: boolean;
 }
 

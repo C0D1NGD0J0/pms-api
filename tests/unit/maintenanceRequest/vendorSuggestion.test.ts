@@ -52,7 +52,6 @@ const createService = (mocks: {
       getVendorDistancesKm: jest.fn().mockReturnValue(Promise.resolve(new Map<string, number>())),
       ...mocks.serviceAreaService,
     } as jest.Mocked<ServiceAreaService>,
-    subscriptionDAO: {} as any,
   });
 };
 

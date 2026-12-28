@@ -11,6 +11,7 @@ import { ROLES } from '@shared/constants/roles.constants';
 import { FacilityService } from '@services/facility/facility.service';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
 import { ExpensePaymentMethod, ExpenseCategory } from '@interfaces/expense.interface';
+import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import { IPropertyDocument, ILeaseDocument, LeaseStatus, EventTypes } from '@interfaces/index';
 import { IPaymentGatewayProvider, ISubscriptionStatus } from '@interfaces/subscription.interface';
 import {
@@ -126,6 +127,17 @@ describe('FacilityService (integration)', () => {
   const leaseDAO = new LeaseDAO({ leaseModel: Lease });
   const expenseDAO = new ExpenseDAO({ expenseModel: Expense });
   const subscriptionDAO = new SubscriptionDAO();
+  // Reads what SubscriptionService.getSubscriptionEntitlements does: the client's subscription
+  // record, its plan's features, and the platform flag that switches the wallet off
+  const subscriptionService = {
+    getSubscriptionEntitlements: async (cuid: string) => {
+      const subscription = await subscriptionDAO.findFirst({ cuid });
+      if (!subscription) return { success: false, data: null };
+      const entitlements = { ...subscriptionPlanConfig.getConfig(subscription.planName).features };
+      if (!featureFlagService.isEnabled()) entitlements.facilityWallet = false;
+      return { success: true, data: { entitlements } };
+    },
+  } as any;
   const clientDAO = new ClientDAO({ clientModel: Client, userModel: User });
   const userDAO = new UserDAO({ userModel: User });
   const authCache = { invalidateCurrentUser: jest.fn() };
@@ -288,10 +300,9 @@ describe('FacilityService (integration)', () => {
 
     service = new FacilityService({
       notificationService,
-      featureFlagService,
       facilityLedgerDAO,
       emitterService,
-      subscriptionDAO,
+      subscriptionService,
       propertyDAO,
       propertyUnitDAO,
       profileDAO,
@@ -1432,10 +1443,9 @@ describe('FacilityService (integration)', () => {
       property = (await Property.findById(property._id))!;
       service = new FacilityService({
         notificationService,
-        featureFlagService,
         facilityLedgerDAO,
         emitterService,
-        subscriptionDAO,
+        subscriptionService,
         propertyDAO,
         propertyUnitDAO,
         profileDAO,

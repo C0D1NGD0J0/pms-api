@@ -1,11 +1,11 @@
 import Logger from 'bunyan';
 import { createLogger } from '@utils/index';
 import { ForbiddenError } from '@shared/customErrors';
-import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { ISuccessReturnData } from '@interfaces/utils.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
-import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import {
   AnthropicContentBlock,
   AnthropicService,
@@ -32,10 +32,9 @@ export interface IInvoiceExtractionResult {
 // ── Constructor ──────────────────────────────────────────────────────────────
 
 interface IConstructor {
-  subscriptionPlanConfig: SubscriptionPlanConfig;
+  subscriptionService: SubscriptionService;
   featureFlagService: FeatureFlagService;
   anthropicService: AnthropicService;
-  subscriptionDAO: SubscriptionDAO;
 }
 
 // ── Prompt ───────────────────────────────────────────────────────────────────
@@ -84,20 +83,13 @@ export class InvoiceAIService {
   private readonly log: Logger;
   private readonly anthropicService: AnthropicService;
   private readonly featureFlagService: FeatureFlagService;
-  private readonly subscriptionDAO: SubscriptionDAO;
-  private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
+  private readonly subscriptionService: SubscriptionService;
 
-  constructor({
-    anthropicService,
-    featureFlagService,
-    subscriptionDAO,
-    subscriptionPlanConfig,
-  }: IConstructor) {
+  constructor({ anthropicService, featureFlagService, subscriptionService }: IConstructor) {
     this.log = createLogger('InvoiceAIService');
     this.anthropicService = anthropicService;
     this.featureFlagService = featureFlagService;
-    this.subscriptionDAO = subscriptionDAO;
-    this.subscriptionPlanConfig = subscriptionPlanConfig;
+    this.subscriptionService = subscriptionService;
   }
 
   async extractInvoiceData(
@@ -114,10 +106,8 @@ export class InvoiceAIService {
       };
     }
 
-    const subscription = await this.subscriptionDAO.findFirst({ cuid });
-    const planName = subscription?.planName ?? 'essential';
-    if (!this.subscriptionPlanConfig.hasFeature(planName, 'aiInvoiceScanning')) {
-      this.log.info({ planName }, 'AI invoice scanning not available on plan — skipping');
+    if (!(await hasPlanFeature(this.subscriptionService, cuid, 'aiInvoiceScanning'))) {
+      this.log.info({ cuid }, 'AI invoice scanning not available on plan — skipping');
       return {
         success: false,
         data: null,

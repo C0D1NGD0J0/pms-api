@@ -1,7 +1,6 @@
 import { Types } from 'mongoose';
 import { jest } from '@jest/globals';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
-import type { PlanName } from '@interfaces/subscription.interface';
 import type { InspectionSubmittedPayload } from '@interfaces/events.interface';
 import { InspectionAIService } from '@services/inspection/inspectionAI.service';
 import {
@@ -14,17 +13,12 @@ import {
 
 const CUID = 'test-client-cuid';
 const IUID = 'insp-abc123';
-const TEST_PLAN: PlanName = 'growth';
 
 // ─── Mock Dependencies ───────────────────────────────────────────────────────
 
 const mockInspectionDAO = {
   getByIuid: jest.fn() as any,
   updateById: jest.fn() as any,
-  findFirst: jest.fn() as any,
-};
-
-const mockSubscriptionDAO = {
   findFirst: jest.fn() as any,
 };
 
@@ -46,9 +40,14 @@ const mockAiCostService = {
   recordCost: jest.fn() as any,
 };
 
-const mockSubscriptionPlanConfig = {
-  hasFeature: jest.fn() as any,
+const mockSubscriptionService = {
+  getSubscriptionEntitlements: jest.fn() as any,
 };
+
+const entitlementsWith = (aiInspectionAnalysis: boolean) => ({
+  success: true,
+  data: { entitlements: { aiInspectionAnalysis } },
+});
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -96,12 +95,11 @@ const makeAnthropicResult = (overrides: Record<string, any> = {}) => ({
 const makeService = () => {
   const service = new InspectionAIService({
     inspectionDAO: mockInspectionDAO as any,
-    subscriptionDAO: mockSubscriptionDAO as any,
     anthropicService: mockAnthropicService as any,
     emitterService: mockEmitterService as any,
     featureFlagService: mockFeatureFlagService as any,
     aiCostService: mockAiCostService as any,
-    subscriptionPlanConfig: mockSubscriptionPlanConfig as any,
+    subscriptionService: mockSubscriptionService as any,
   });
   service.registerEventListeners();
   return service;
@@ -123,7 +121,7 @@ describe('InspectionAIService', () => {
     it('should return feature_disabled when AI_INSPECTION_ANALYSIS flag is off', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(false);
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
       expect(mockFeatureFlagService.isEnabled).toHaveBeenCalledWith(
@@ -134,26 +132,25 @@ describe('InspectionAIService', () => {
 
     it('should return plan_not_eligible when plan does not include aiInspectionAnalysis', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(false);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(
+        entitlementsWith(false)
+      );
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'plan_not_eligible' });
-      expect(mockSubscriptionPlanConfig.hasFeature).toHaveBeenCalledWith(
-        TEST_PLAN,
-        'aiInspectionAnalysis'
-      );
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith(CUID);
       expect(mockAiCostService.canAnalyze).not.toHaveBeenCalled();
     });
 
     it('should return budget_exceeded when cost limit is reached', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(
         Promise.resolve({ allowed: false, reason: 'Monthly AI budget exhausted' })
       );
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'budget_exceeded' });
       expect(mockAiCostService.canAnalyze).toHaveBeenCalledWith(CUID);
@@ -162,11 +159,11 @@ describe('InspectionAIService', () => {
 
     it('should return inspection_not_found when inspection does not exist', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(null));
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'inspection_not_found' });
       expect(mockInspectionDAO.getByIuid).toHaveBeenCalledWith(IUID, CUID);
@@ -177,13 +174,13 @@ describe('InspectionAIService', () => {
       const anthropicResult = makeAnthropicResult();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(Promise.resolve(anthropicResult));
       mockInspectionDAO.updateById.mockReturnValue(Promise.resolve(inspection));
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -255,7 +252,7 @@ describe('InspectionAIService', () => {
       });
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -263,7 +260,7 @@ describe('InspectionAIService', () => {
       );
       mockInspectionDAO.updateById.mockReturnValue(Promise.resolve(inspection));
 
-      await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      await service.analyzeInspection(CUID, IUID);
 
       const contentBlocks = mockAnthropicService.createVisionMessage.mock.calls[0][1];
       const imageBlocks = contentBlocks.filter((b: any) => b.type === 'image');
@@ -277,7 +274,7 @@ describe('InspectionAIService', () => {
       const inspection = makeInspection();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -289,7 +286,7 @@ describe('InspectionAIService', () => {
         })
       );
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'analysis_error' });
       expect(mockInspectionDAO.updateById).not.toHaveBeenCalled();
@@ -300,7 +297,7 @@ describe('InspectionAIService', () => {
       const inspection = makeInspection();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -312,7 +309,7 @@ describe('InspectionAIService', () => {
         })
       );
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result).toEqual({ ok: false, reason: 'analysis_error' });
     });
@@ -321,7 +318,7 @@ describe('InspectionAIService', () => {
       const inspection = makeInspection();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -329,7 +326,7 @@ describe('InspectionAIService', () => {
       );
       mockInspectionDAO.updateById.mockReturnValue(Promise.resolve(inspection));
 
-      await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      await service.analyzeInspection(CUID, IUID);
 
       const opts = mockAnthropicService.createVisionMessage.mock.calls[0][2];
       expect(opts.maxTokens).toBe(2048);
@@ -339,7 +336,7 @@ describe('InspectionAIService', () => {
       const inspection = makeInspection();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -359,7 +356,7 @@ describe('InspectionAIService', () => {
       );
       mockInspectionDAO.updateById.mockReturnValue(Promise.resolve(inspection));
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -372,7 +369,7 @@ describe('InspectionAIService', () => {
       const inspection = makeInspection();
 
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(inspection));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -384,7 +381,7 @@ describe('InspectionAIService', () => {
       );
       mockInspectionDAO.updateById.mockReturnValue(Promise.resolve(inspection));
 
-      const result = await service.analyzeInspection(CUID, IUID, TEST_PLAN);
+      const result = await service.analyzeInspection(CUID, IUID);
 
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -404,10 +401,9 @@ describe('InspectionAIService', () => {
       cuid: CUID,
     };
 
-    it('should auto-trigger analyzeInspection with the subscription plan', async () => {
-      mockSubscriptionDAO.findFirst.mockReturnValue(Promise.resolve({ planName: 'growth' }));
+    it('should auto-trigger analyzeInspection with the client plan entitlements', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
       mockAiCostService.canAnalyze.mockReturnValue(Promise.resolve({ allowed: true }));
       mockInspectionDAO.getByIuid.mockReturnValue(Promise.resolve(makeInspection()));
       mockAnthropicService.createVisionMessage.mockReturnValue(
@@ -424,14 +420,16 @@ describe('InspectionAIService', () => {
       // Call the bound handler directly
       await listener![1](payload);
 
-      expect(mockSubscriptionDAO.findFirst).toHaveBeenCalledWith({ cuid: CUID });
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith(CUID);
       expect(mockAnthropicService.createVisionMessage).toHaveBeenCalled();
     });
 
-    it('should default to essential plan when subscription is not found', async () => {
-      mockSubscriptionDAO.findFirst.mockReturnValue(Promise.resolve(null));
+    it('should skip analysis when the client has no subscription (fails closed)', async () => {
       mockFeatureFlagService.isEnabled.mockReturnValue(true);
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValue(false);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue({
+        success: true,
+        data: null,
+      });
 
       const listener = mockEmitterService.on.mock.calls.find(
         (call: any[]) => call[0] === 'inspection:submitted'
@@ -439,14 +437,12 @@ describe('InspectionAIService', () => {
 
       await listener![1](payload);
 
-      expect(mockSubscriptionPlanConfig.hasFeature).toHaveBeenCalledWith(
-        'essential',
-        'aiInspectionAnalysis'
-      );
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith(CUID);
+      expect(mockAiCostService.canAnalyze).not.toHaveBeenCalled();
+      expect(mockAnthropicService.createVisionMessage).not.toHaveBeenCalled();
     });
 
     it('should skip gracefully when analysis returns ok: false', async () => {
-      mockSubscriptionDAO.findFirst.mockReturnValue(Promise.resolve({ planName: 'essential' }));
       mockFeatureFlagService.isEnabled.mockReturnValue(false);
 
       const listener = mockEmitterService.on.mock.calls.find(
@@ -459,8 +455,9 @@ describe('InspectionAIService', () => {
     });
 
     it('should catch and log errors without throwing', async () => {
-      mockSubscriptionDAO.findFirst.mockReturnValue(
-        Promise.reject(new Error('DB connection lost'))
+      mockFeatureFlagService.isEnabled.mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockRejectedValue(
+        new Error('DB connection lost')
       );
 
       const listener = mockEmitterService.on.mock.calls.find(

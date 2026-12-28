@@ -239,6 +239,7 @@ export interface ISubscriptionEntitlements {
     aiTriage: boolean;
     aiInvoiceScanning: boolean;
     aiInspectionAnalysis: boolean;
+    aiReportAnalysis?: boolean;
     expenseTracking: boolean;
     whiteLabelling?: boolean;
     facilityWallet?: boolean;

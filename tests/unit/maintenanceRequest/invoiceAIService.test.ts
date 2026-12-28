@@ -15,19 +15,24 @@ const mockFeatureFlagService = {
   isEnabled: jest.fn(),
 } as unknown as FeatureFlagService;
 
+const mockSubscriptionService = {
+  getSubscriptionEntitlements: jest.fn(),
+};
+
 // ── Service under test ───────────────────────────────────────────────────────
 
 let service: InvoiceAIService;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue({
+    success: true,
+    data: { entitlements: { aiInvoiceScanning: true } },
+  });
   service = new InvoiceAIService({
     anthropicService: mockAnthropicService,
     featureFlagService: mockFeatureFlagService,
-    subscriptionPlanConfig: { hasFeature: jest.fn().mockReturnValue(true) } as any,
-    subscriptionDAO: {
-      findFirst: jest.fn().mockReturnValue(Promise.resolve({ planName: 'growth' })),
-    } as any,
+    subscriptionService: mockSubscriptionService as any,
   });
 });
 
@@ -48,6 +53,25 @@ function mockVisionResponse(payload: object) {
 
 describe('InvoiceAIService', () => {
   describe('extractInvoiceData', () => {
+    it('returns failure when the plan does not include aiInvoiceScanning', async () => {
+      (mockFeatureFlagService.isEnabled as jest.Mock).mockReturnValue(true);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue({
+        success: true,
+        data: { entitlements: { aiInvoiceScanning: false } },
+      });
+
+      const result = await service.extractInvoiceData(
+        Buffer.from('fake-image'),
+        'image/jpeg',
+        'test-cuid'
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.message).toBe('AI invoice scanning is not available on your current plan.');
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith('test-cuid');
+      expect(mockAnthropicService.createVisionMessage).not.toHaveBeenCalled();
+    });
+
     it('returns failure when feature flag is disabled', async () => {
       (mockFeatureFlagService.isEnabled as jest.Mock).mockReturnValue(false);
 

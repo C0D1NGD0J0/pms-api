@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
+  isKindAllowedForCategory,
   FacilityBillingFrequency,
+  FACILITY_CATEGORY_KINDS,
   FacilityCategory,
   FacilityItemKind,
 } from '@interfaces/facility.interface';
@@ -39,6 +41,16 @@ const facilityItem = z
   .refine((item) => item.kind !== FacilityItemKind.METERED || !!item.meter, {
     message: 'Metered items need a unit label and a rate per unit',
     path: ['meter'],
+  })
+  .superRefine((item, ctx) => {
+    if (!isKindAllowedForCategory(item.category, item.kind)) {
+      const allowed = FACILITY_CATEGORY_KINDS[item.category as FacilityCategory].join(' or ');
+      ctx.addIssue({
+        code: 'custom',
+        message: `A ${item.category} service is billed as ${allowed}`,
+        path: ['kind'],
+      });
+    }
   });
 
 export const FacilityValidations = {

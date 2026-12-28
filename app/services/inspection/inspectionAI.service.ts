@@ -1,16 +1,15 @@
 import Logger from 'bunyan';
 import { createLogger } from '@utils/index';
 import { InspectionDAO } from '@dao/inspectionDAO';
-import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { AICostService } from '@services/ai/aiCost.service';
 import { EventEmitterService } from '@services/eventEmitter';
-import { PlanName } from '@interfaces/subscription.interface';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { AIInspectionAnalysis } from '@interfaces/inspectionAI.interface';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import { InspectionStatus, InspectionType } from '@interfaces/inspection.interface';
 import { InspectionSubmittedPayload, EventTypes } from '@interfaces/events.interface';
-import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import {
   AnthropicContentBlock,
   AnthropicService,
@@ -35,11 +34,10 @@ export type AIAnalysisResult =
     };
 
 interface IConstructor {
-  subscriptionPlanConfig: SubscriptionPlanConfig;
+  subscriptionService: SubscriptionService;
   featureFlagService: FeatureFlagService;
   emitterService: EventEmitterService;
   anthropicService: AnthropicService;
-  subscriptionDAO: SubscriptionDAO;
   aiCostService: AICostService;
   inspectionDAO: InspectionDAO;
 }
@@ -47,30 +45,27 @@ interface IConstructor {
 export class InspectionAIService {
   private readonly log: Logger;
   private readonly inspectionDAO: InspectionDAO;
-  private readonly subscriptionDAO: SubscriptionDAO;
   private readonly anthropicService: AnthropicService;
   private readonly emitterService: EventEmitterService;
   private readonly featureFlagService: FeatureFlagService;
   private readonly costService: AICostService;
-  private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
+  private readonly subscriptionService: SubscriptionService;
 
   constructor({
     inspectionDAO,
-    subscriptionDAO,
     anthropicService,
     emitterService,
     featureFlagService,
     aiCostService,
-    subscriptionPlanConfig,
+    subscriptionService,
   }: IConstructor) {
     this.log = createLogger('InspectionAIService');
     this.inspectionDAO = inspectionDAO;
-    this.subscriptionDAO = subscriptionDAO;
     this.anthropicService = anthropicService;
     this.emitterService = emitterService;
     this.featureFlagService = featureFlagService;
     this.costService = aiCostService;
-    this.subscriptionPlanConfig = subscriptionPlanConfig;
+    this.subscriptionService = subscriptionService;
   }
 
   registerEventListeners(): void {
@@ -82,9 +77,7 @@ export class InspectionAIService {
 
   private async handleInspectionSubmitted(payload: InspectionSubmittedPayload): Promise<void> {
     try {
-      const subscription = await this.subscriptionDAO.findFirst({ cuid: payload.cuid });
-      const planName: PlanName = (subscription?.planName as PlanName) || 'essential';
-      const result = await this.analyzeInspection(payload.cuid, payload.iuid, planName);
+      const result = await this.analyzeInspection(payload.cuid, payload.iuid);
       if (!result.ok) {
         this.log.info(
           { iuid: payload.iuid, cuid: payload.cuid, reason: result.reason },
@@ -99,17 +92,13 @@ export class InspectionAIService {
     }
   }
 
-  async analyzeInspection(
-    cuid: string,
-    iuid: string,
-    planName: PlanName
-  ): Promise<AIAnalysisResult> {
+  async analyzeInspection(cuid: string, iuid: string): Promise<AIAnalysisResult> {
     if (!this.featureFlagService.isEnabled(FeatureFlag.AI_INSPECTION_ANALYSIS)) {
       return { ok: false, reason: 'feature_disabled' };
     }
 
-    if (!this.subscriptionPlanConfig.hasFeature(planName, 'aiInspectionAnalysis')) {
-      this.log.info({ planName }, 'AI inspection analysis not available on plan — skipping');
+    if (!(await hasPlanFeature(this.subscriptionService, cuid, 'aiInspectionAnalysis'))) {
+      this.log.info({ cuid }, 'AI inspection analysis not available on plan — skipping');
       return { ok: false, reason: 'plan_not_eligible' };
     }
 

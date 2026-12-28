@@ -1,22 +1,14 @@
 import { t } from '@shared/languages';
 import { PaymentProcessorDAO } from '@dao/index';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { BadRequestError, ForbiddenError } from '@shared/customErrors';
 import { SubscriptionService } from '@services/subscription/subscription.service';
 
-/**
- * Whether the client's plan includes e-signature. Fails closed: no subscription
- * record (or no entitlements) means not entitled — it's a paid feature.
- *
- * Used outside the request cycle too (PDF handler, renewal cron), where the
- * route-level `requireFeature('eSignature')` middleware never runs.
- */
-export const hasESignatureEntitlement = async (
+/** Whether the client's plan includes e-signature (see hasPlanFeature). */
+export const hasESignatureEntitlement = (
   subscriptionService: SubscriptionService,
   cuid: string
-): Promise<boolean> => {
-  const result = await subscriptionService.getSubscriptionEntitlements(cuid);
-  return !!(result.success && result.data?.entitlements?.eSignature);
-};
+): Promise<boolean> => hasPlanFeature(subscriptionService, cuid, 'eSignature');
 
 /** Throws a 403 when the client's plan doesn't include e-signature. */
 export const assertESignatureEntitlement = async (

@@ -83,8 +83,13 @@ export const mockSubscriptionDAO = {
   setUsageFields: jest.fn().mockResolvedValue(1) as any,
   bulkResetUsageCounters: jest.fn().mockResolvedValue(0) as any,
 };
+export const mockSubscriptionService = {
+  getSubscriptionEntitlements: jest.fn().mockResolvedValue({
+    success: true,
+    data: { entitlements: { reportingAnalytics: true } },
+  }) as any,
+};
 export const mockSubscriptionPlanConfig = {
-  hasFeature: jest.fn().mockReturnValue(true) as any,
   getReportLimits: jest.fn().mockReturnValue({
     maxReportsPerMonth: 10,
     maxReportSections: 9,
@@ -124,6 +129,7 @@ export function createReportService() {
     reportAnalysisAIService: mockReportAnalysisAIService as any,
     emitterService: mockEmitterService as any,
     subscriptionPlanConfig: mockSubscriptionPlanConfig as any,
+    subscriptionService: mockSubscriptionService as any,
     subscriptionDAO: mockSubscriptionDAO as any,
     redisService: mockRedisService as any,
     s3Service: mockS3Service as any,

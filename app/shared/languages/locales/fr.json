@@ -155,6 +155,12 @@
     "validation": {
       "invalidEmailFormat": "Saisissez une adresse courriel valide",
       "displayNameEmpty": "Le nom affiché ne peut pas être vide"
+    },
+    "identity": {
+      "verifiedTitle": "Identité vérifiée",
+      "verifiedMessage": "Votre identité a été vérifiée. Les paiements, les baux et toutes les autres fonctionnalités sont maintenant débloqués.",
+      "failedTitle": "Vérification d’identité non réussie",
+      "failedMessage": "Nous n’avons pas pu vérifier votre pièce d’identité. Ouvrez les paramètres du compte pour en voir la raison et réessayer."
     }
   },
   "property": {

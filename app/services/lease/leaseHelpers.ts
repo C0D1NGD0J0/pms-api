@@ -1456,9 +1456,10 @@ export const filterDocumentsByRole = (documents: any[], role: IUserRole): any[] 
 export const constructActivityFeed = (lease: ILeaseDocument): any[] => {
   const activities: any[] = [];
 
+  // The record, not the agreement: a paper lease is often entered after it was signed
   activities.push({
     type: 'created',
-    description: 'Lease created',
+    description: 'Lease record created',
     timestamp: lease.createdAt,
     user: lease.createdBy,
   });

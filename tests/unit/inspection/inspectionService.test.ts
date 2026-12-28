@@ -102,6 +102,8 @@ const makeRooms = (conditions: ConditionRating[]) =>
 
 let service: InspectionService;
 
+const mockSubscriptionService = { getSubscriptionEntitlements: jest.fn() as jest.Mock<any> };
+
 beforeEach(() => {
   jest.clearAllMocks();
 
@@ -110,7 +112,12 @@ beforeEach(() => {
   mockUserDAO.list.mockResolvedValue({ items: [] });
   mockPaymentDAO.findFirst.mockResolvedValue(null);
 
+  mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue({
+    success: true,
+    data: { entitlements: { inspectionService: true } },
+  });
   service = new InspectionService({
+    subscriptionService: mockSubscriptionService as any,
     inspectionDAO: mockInspectionDAO as any,
     propertyUnitDAO: mockPropertyUnitDAO as any,
     leaseDAO: mockLeaseDAO as any,
@@ -1029,6 +1036,24 @@ describe('InspectionService', () => {
       await (service as any).handleLeaseActivated(makeLeaseActivatedPayload());
 
       expect(mockInspectionDAO.findFirst).not.toHaveBeenCalled();
+      expect(mockInspectionDAO.insert).not.toHaveBeenCalled();
+    });
+
+    it("should not schedule when the client's plan has no inspections", async () => {
+      const lease = {
+        _id: new Types.ObjectId(),
+        autoScheduleInspection: { moveIn: true },
+        duration: { moveInDate: new Date(), startDate: new Date() },
+      };
+      mockLeaseDAO.findFirst.mockResolvedValue(lease);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue({
+        success: true,
+        data: { entitlements: { inspectionService: false } },
+      });
+
+      await (service as any).handleLeaseActivated(makeLeaseActivatedPayload());
+
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith(CUID);
       expect(mockInspectionDAO.insert).not.toHaveBeenCalled();
     });
 

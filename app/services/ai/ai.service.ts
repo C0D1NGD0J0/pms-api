@@ -1,10 +1,10 @@
 import Logger from 'bunyan';
 import { createLogger, redactPII } from '@utils/index';
-import { PlanName } from '@interfaces/subscription.interface';
 import { FeatureFlag } from '@interfaces/featureFlag.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
 import { AnthropicService } from '@services/external/anthropic/anthropic.service';
-import { SubscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import {
   MaintenanceRequestPriority,
   MaintenanceCategory,
@@ -31,7 +31,7 @@ export interface IVendorSelectionResult {
 }
 
 interface IConstructor {
-  subscriptionPlanConfig: SubscriptionPlanConfig;
+  subscriptionService: SubscriptionService;
   featureFlagService: FeatureFlagService;
   anthropicService: AnthropicService;
 }
@@ -73,27 +73,26 @@ export class AIService {
   private readonly log: Logger;
   private readonly anthropicService: AnthropicService;
   private readonly featureFlagService: FeatureFlagService;
-  private readonly subscriptionPlanConfig: SubscriptionPlanConfig;
+  private readonly subscriptionService: SubscriptionService;
 
-  constructor({ anthropicService, featureFlagService, subscriptionPlanConfig }: IConstructor) {
+  constructor({ anthropicService, featureFlagService, subscriptionService }: IConstructor) {
     this.log = createLogger('AIService');
     this.anthropicService = anthropicService;
     this.featureFlagService = featureFlagService;
-    this.subscriptionPlanConfig = subscriptionPlanConfig;
+    this.subscriptionService = subscriptionService;
   }
 
   async categorizeMaintenanceRequest(
     title: string,
     description: string,
-    planName: PlanName,
     cuid: string
   ): Promise<IAICategorizationResult | null> {
     if (!this.featureFlagService.isEnabled(FeatureFlag.AI_MAINTENANCE_TRIAGE)) {
       return null;
     }
 
-    if (!this.subscriptionPlanConfig.hasFeature(planName, 'aiTriage')) {
-      this.log.info({ planName }, 'AI triage not available on plan — skipping');
+    if (!(await hasPlanFeature(this.subscriptionService, cuid, 'aiTriage'))) {
+      this.log.info({ cuid }, 'AI triage not available on plan — skipping');
       return null;
     }
 

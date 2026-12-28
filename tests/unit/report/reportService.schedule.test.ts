@@ -10,6 +10,7 @@ import {
 
 import {
   mockSubscriptionPlanConfig,
+  mockSubscriptionService,
   mockReportScheduleDAO,
   mockSubscriptionDAO,
   createReportService,
@@ -499,7 +500,10 @@ describe('ReportService — Schedule Management', () => {
         planName: 'essential',
         status: 'active',
       });
-      mockSubscriptionPlanConfig.hasFeature.mockReturnValueOnce(false);
+      mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValueOnce({
+        success: true,
+        data: { entitlements: { reportingAnalytics: false } },
+      });
 
       const cronJobs = service.getCronJobs();
       await cronJobs[0].handler();
@@ -507,6 +511,9 @@ describe('ReportService — Schedule Management', () => {
       expect(mockReportScheduleDAO.deactivateSchedule).toHaveBeenCalledWith(
         'DOWNGRADED_CLIENT',
         'plan_downgraded'
+      );
+      expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith(
+        'DOWNGRADED_CLIENT'
       );
       expect(mockReportDAO.createReport).not.toHaveBeenCalled();
     });

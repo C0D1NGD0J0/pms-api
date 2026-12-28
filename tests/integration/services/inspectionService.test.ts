@@ -53,6 +53,12 @@ describe('InspectionService Integration Tests', () => {
     userDAO = new UserDAO({ userModel: User });
 
     inspectionService = new InspectionService({
+      subscriptionService: {
+        getSubscriptionEntitlements: jest.fn().mockResolvedValue({
+          success: true,
+          data: { entitlements: { inspectionService: true } },
+        }),
+      } as any,
       s3Service: {
         signFileUrls: jest.fn(async (items: any) => items),
         getSignedUrl: jest.fn(),

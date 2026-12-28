@@ -1,5 +1,7 @@
 import { Document, Types } from 'mongoose';
 
+import { IIdentitySessionStatus } from './client.interface';
+
 export enum ISubscriptionStatus {
   PENDING_PAYMENT = 'pending_payment',
   PAST_DUE = 'past_due',
@@ -103,6 +105,12 @@ export interface ISubscriptionPlanUsage {
     daysRemaining: number | null;
     /** How an unverified account gets verified; null once verified */
     method: 'identity' | 'bank_account' | null;
+    /** Where the identity check is: processing while Stripe reviews the document */
+    status: IIdentitySessionStatus | null;
+    /** Why the last identity check failed (Stripe's last_error.code) */
+    lastError: string | null;
+    /** When adding properties and inviting users is blocked if still unverified; null once verified */
+    deadline: Date | null;
     accountCreatedAt: Date;
   };
   manualRecords: {
@@ -231,6 +239,7 @@ export interface ISubscriptionEntitlements {
     aiTriage: boolean;
     aiInvoiceScanning: boolean;
     aiInspectionAnalysis: boolean;
+    aiReportAnalysis?: boolean;
     expenseTracking: boolean;
     whiteLabelling?: boolean;
     facilityWallet?: boolean;

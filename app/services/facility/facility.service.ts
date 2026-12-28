@@ -12,23 +12,21 @@ import { PropertyDAO } from '@dao/propertyDAO';
 import { AuthCache } from '@caching/auth.cache';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { S3Service } from '@services/fileUpload/awsS3';
-import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { FinancialCalculator } from '@utils/financial';
 import { SSEService } from '@services/sse/sse.service';
 import { preventTenantConflict } from '@utils/helpers';
 import { FacilityLedgerDAO } from '@dao/facilityLedgerDAO';
 import { EventEmitterService } from '@services/eventEmitter';
 import { generateShortUID, createLogger } from '@utils/index';
-import { FeatureFlag } from '@interfaces/featureFlag.interface';
 import { getUserContact } from '@services/profile/profileHelpers';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { staffCanRead } from '@services/permission/permissionGrants';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { IPropertyUnitDocument } from '@interfaces/propertyUnit.interface';
 import { MeterReadingAIService } from '@services/ai/meterReadingAI.service';
-import { FeatureFlagService } from '@services/featureFlag/featureFlag.service';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import { NotificationService } from '@services/notification/notification.service';
 import { BadRequestError, ForbiddenError, NotFoundError } from '@shared/customErrors';
-import { subscriptionPlanConfig } from '@services/subscription/subscription_plans.config';
 import {
   IPropertyFacilitySettings,
   FacilityBillingFrequency,
@@ -106,10 +104,9 @@ export interface IRequestingUser {
 interface IConstructor {
   meterReadingAIService: MeterReadingAIService;
   notificationService: NotificationService;
-  featureFlagService: FeatureFlagService;
+  subscriptionService: SubscriptionService;
   facilityLedgerDAO: FacilityLedgerDAO;
   emitterService: EventEmitterService;
-  subscriptionDAO: SubscriptionDAO;
   propertyUnitDAO: PropertyUnitDAO;
   propertyDAO: PropertyDAO;
   expenseDAO: ExpenseDAO;
@@ -154,10 +151,9 @@ export class FacilityService {
   private readonly sseService: SSEService;
   private readonly propertyDAO: PropertyDAO;
   private readonly propertyUnitDAO: PropertyUnitDAO;
-  private readonly subscriptionDAO: SubscriptionDAO;
+  private readonly subscriptionService: SubscriptionService;
   private readonly emitterService: EventEmitterService;
   private readonly facilityLedgerDAO: FacilityLedgerDAO;
-  private readonly featureFlagService: FeatureFlagService;
   private readonly notificationService: NotificationService;
   private readonly expenseDAO: ExpenseDAO;
   private readonly userDAO: UserDAO;
@@ -174,10 +170,9 @@ export class FacilityService {
     userDAO,
     clientDAO,
     authCache,
-    featureFlagService,
     facilityLedgerDAO,
     emitterService,
-    subscriptionDAO,
+    subscriptionService,
     propertyUnitDAO,
     propertyDAO,
     profileDAO,
@@ -193,10 +188,9 @@ export class FacilityService {
     this.authCache = authCache;
     this.meterReadingAIService = meterReadingAIService;
     this.s3Service = s3Service;
-    this.featureFlagService = featureFlagService;
     this.facilityLedgerDAO = facilityLedgerDAO;
     this.emitterService = emitterService;
-    this.subscriptionDAO = subscriptionDAO;
+    this.subscriptionService = subscriptionService;
     this.propertyDAO = propertyDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.profileDAO = profileDAO;
@@ -221,11 +215,9 @@ export class FacilityService {
     return this.isSwitchedOnByClient(cuid);
   }
 
-  private async isIncludedInPlan(cuid: string): Promise<boolean> {
-    if (!this.featureFlagService.isEnabled(FeatureFlag.FACILITY_WALLET)) return false;
-    const subscription = await this.subscriptionDAO.findFirst({ cuid });
-    if (!subscription) return false;
-    return subscriptionPlanConfig.hasFeature(subscription.planName, 'facilityWallet');
+  // Entitlements already drop facilityWallet when the platform flag is off
+  private isIncludedInPlan(cuid: string): Promise<boolean> {
+    return hasPlanFeature(this.subscriptionService, cuid, 'facilityWallet');
   }
 
   private async isSwitchedOnByClient(cuid: string): Promise<boolean> {

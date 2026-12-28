@@ -12,6 +12,7 @@ import { SSEService } from '@services/sse/sse.service';
 import { SubscriptionDAO } from '@dao/subscriptionDAO';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { FinancialCalculator } from '@utils/financial';
+import { VERIFICATION_GRACE_DAYS } from '@utils/constants';
 import { EventEmitterService } from '@services/eventEmitter';
 import { SubscriptionCache, AuthCache } from '@caching/index';
 import { calcDaysRemaining, createLogger } from '@utils/index';
@@ -267,6 +268,9 @@ export class SubscriptionService {
         limits: config.limits,
         featureList: completeFeatures.enabled,
         disabledFeatures: completeFeatures.disabled,
+        // Which features each plan includes, so an upgrade prompt can name the plan
+        // that unlocks the feature someone just hit
+        entitlements: { ...config.features },
         currency: cur,
         pricing: {
           monthly: {
@@ -863,11 +867,17 @@ export class SubscriptionService {
       }
 
       // Calculate verification status and grace period
-      const daysSinceCreation = Math.floor(
-        (Date.now() - new Date(client.createdAt).getTime()) / (1000 * 60 * 60 * 24)
-      );
-      const gracePeriodExpired = !client.isVerified && daysSinceCreation > 5;
-      const daysRemaining = client.isVerified ? null : Math.max(0, 5 - daysSinceCreation);
+      // The same deadline requireVerification enforces (client.verificationDeadline)
+      const deadline = client.isVerified
+        ? null
+        : new Date(
+            new Date(client.createdAt).getTime() + VERIFICATION_GRACE_DAYS * 24 * 60 * 60 * 1000
+          );
+      const msLeft = deadline ? deadline.getTime() - Date.now() : 0;
+      const gracePeriodExpired = !!deadline && msLeft <= 0;
+      const daysRemaining = deadline
+        ? Math.max(0, Math.ceil(msLeft / (24 * 60 * 60 * 1000)))
+        : null;
       // How the account gets verified: Stripe Identity, or (Paystack) adding the payout bank account
       const verificationMethod = client.isVerified
         ? null
@@ -921,6 +931,9 @@ export class SubscriptionService {
           gracePeriodExpired,
           daysRemaining,
           method: verificationMethod,
+          status: client.identityVerification?.sessionStatus ?? null,
+          lastError: client.identityVerification?.lastError ?? null,
+          deadline,
           accountCreatedAt: client.createdAt,
         },
         manualRecords: (() => {

@@ -179,8 +179,7 @@ export class InspectionController {
 
   async triggerAIAnalysis(req: AppRequest, res: Response) {
     const { cuid, iuid } = req.params;
-    const planName = req.context.currentuser!.subscription?.plan?.name || 'essential';
-    const result = await this.inspectionAIService.analyzeInspection(cuid, iuid, planName);
+    const result = await this.inspectionAIService.analyzeInspection(cuid, iuid);
 
     if (!result.ok) {
       const failureMap: Record<string, { status: number; message: string }> = {

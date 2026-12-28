@@ -158,6 +158,12 @@
     "validation": {
       "invalidEmailFormat": "Enter a valid email address",
       "displayNameEmpty": "Display name can't be empty"
+    },
+    "identity": {
+      "verifiedTitle": "Identity verified",
+      "verifiedMessage": "Your identity has been verified. Payments, leases and every other feature are now unlocked.",
+      "failedTitle": "Identity check unsuccessful",
+      "failedMessage": "We could not verify your ID. Open Account settings to see why and try again."
     }
   },
   "property": {

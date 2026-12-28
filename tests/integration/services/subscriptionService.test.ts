@@ -232,6 +232,19 @@ describe('SubscriptionService Integration Tests', () => {
         `Up to ${growthLimits.properties} properties & ${growthLimits.units} units`
       );
     });
+
+    it('lists which features each plan includes, so upgrade prompts can name the right plan', async () => {
+      const result = await subscriptionService.getSubscriptionPlans();
+      const entitlementsOf = (planName: string) =>
+        (result.data.find((p) => p.planName === planName) as any)?.entitlements;
+
+      expect(entitlementsOf('growth')).toEqual(
+        expect.objectContaining({ inspectionService: true, facilityWallet: false })
+      );
+      expect(entitlementsOf('portfolio')).toEqual(
+        expect.objectContaining({ facilityWallet: true, reportingAnalytics: true })
+      );
+    });
   });
 
   describe('DAO Integration', () => {

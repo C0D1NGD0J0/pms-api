@@ -91,3 +91,51 @@ describe('FacilityValidations.ownerBilling', () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe('FacilityValidations.propertySettings — category decides the billing kind', () => {
+  const settings = (category: string, kind: string, extra: Record<string, unknown> = {}) => ({
+    billingFrequency: 'quarterly',
+    lowBalanceThresholdInCents: 5000,
+    items: [{ name: 'Service', category, kind, amountInCents: 10000, ...extra }],
+  });
+  const meter = { meter: { unitLabel: 'kWh', ratePerUnitInCents: 120 } };
+
+  it.each([
+    ['cleaning', 'fixed'],
+    ['security', 'fixed'],
+    ['waste', 'fixed'],
+    ['maintenance', 'fixed'],
+    ['diesel', 'variable'],
+    ['water', 'variable'],
+    ['power', 'variable'],
+    ['gas', 'variable'],
+    ['other', 'fixed'],
+    ['other', 'variable'],
+  ])('accepts %s billed as %s', (category, kind) => {
+    expect(FacilityValidations.propertySettings.safeParse(settings(category, kind)).success).toBe(
+      true
+    );
+  });
+
+  it.each(['water', 'power', 'gas', 'other'])('accepts %s billed as metered', (category) => {
+    expect(
+      FacilityValidations.propertySettings.safeParse(settings(category, 'metered', meter)).success
+    ).toBe(true);
+  });
+
+  it.each([
+    ['cleaning', 'variable'],
+    ['security', 'metered'],
+    ['maintenance', 'variable'],
+    ['diesel', 'fixed'],
+    ['gas', 'fixed'],
+    ['water', 'fixed'],
+    ['power', 'fixed'],
+  ])('rejects %s billed as %s, on the kind field', (category, kind) => {
+    const result = FacilityValidations.propertySettings.safeParse(
+      settings(category, kind, kind === 'metered' ? meter : {})
+    );
+    expect(result.success).toBe(false);
+    expect(result.error!.issues[0].path).toEqual(['items', 0, 'kind']);
+  });
+});

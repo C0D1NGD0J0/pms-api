@@ -9,15 +9,20 @@ const mockFeatureFlagService = {
   isEnabled: jest.fn() as any,
 };
 
-const mockSubscriptionPlanConfig = {
-  hasFeature: jest.fn() as any,
+const mockSubscriptionService = {
+  getSubscriptionEntitlements: jest.fn() as any,
 };
+
+const entitlementsWith = (aiReportAnalysis: boolean) => ({
+  success: true,
+  data: { entitlements: { aiReportAnalysis } },
+});
 
 function createService() {
   return new ReportAnalysisAIService({
     anthropicService: mockAnthropicService as any,
     featureFlagService: mockFeatureFlagService as any,
-    subscriptionPlanConfig: mockSubscriptionPlanConfig as any,
+    subscriptionService: mockSubscriptionService as any,
   });
 }
 
@@ -47,7 +52,7 @@ describe('ReportAnalysisAIService', () => {
   it('should return feature_disabled when AI flag is off', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(false);
 
-    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
+    const result = await service.analyzeReport(sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
     expect(mockFeatureFlagService.isEnabled).toHaveBeenCalledWith(FeatureFlag.AI_REPORT_ANALYSIS);
@@ -56,27 +61,24 @@ describe('ReportAnalysisAIService', () => {
 
   it('should return plan_not_eligible when plan lacks aiReportAnalysis', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
-    mockSubscriptionPlanConfig.hasFeature.mockReturnValue(false);
+    mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(false));
 
-    const result = await service.analyzeReport('essential', sampleReportData, 'client-123');
+    const result = await service.analyzeReport(sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'plan_not_eligible' });
-    expect(mockSubscriptionPlanConfig.hasFeature).toHaveBeenCalledWith(
-      'essential',
-      'aiReportAnalysis'
-    );
+    expect(mockSubscriptionService.getSubscriptionEntitlements).toHaveBeenCalledWith('client-123');
   });
 
   it('should return summary on successful AI call', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
-    mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+    mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
     mockAnthropicService.createMessage.mockResolvedValue({
       content: 'Portfolio occupancy remains strong at 90%.',
       inputTokens: 500,
       outputTokens: 100,
     });
 
-    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
+    const result = await service.analyzeReport(sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: true, summary: 'Portfolio occupancy remains strong at 90%.' });
     expect(mockAnthropicService.createMessage).toHaveBeenCalledWith(
@@ -88,31 +90,31 @@ describe('ReportAnalysisAIService', () => {
 
   it('should return analysis_error when AI returns empty content', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
-    mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+    mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
     mockAnthropicService.createMessage.mockResolvedValue({
       content: '',
       inputTokens: 500,
       outputTokens: 0,
     });
 
-    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
+    const result = await service.analyzeReport(sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'analysis_error' });
   });
 
   it('should return analysis_error when AI call throws', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
-    mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+    mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
     mockAnthropicService.createMessage.mockRejectedValue(new Error('API rate limited'));
 
-    const result = await service.analyzeReport('portfolio', sampleReportData, 'client-123');
+    const result = await service.analyzeReport(sampleReportData, 'client-123');
 
     expect(result).toEqual({ ok: false, reason: 'analysis_error' });
   });
 
   it('should not send raw record data in prompt (only aggregated metrics)', async () => {
     mockFeatureFlagService.isEnabled.mockReturnValue(true);
-    mockSubscriptionPlanConfig.hasFeature.mockReturnValue(true);
+    mockSubscriptionService.getSubscriptionEntitlements.mockResolvedValue(entitlementsWith(true));
     mockAnthropicService.createMessage.mockResolvedValue({
       content: 'Summary text',
       inputTokens: 100,
@@ -125,7 +127,7 @@ describe('ReportAnalysisAIService', () => {
       recentPayments: { items: [{ tenant: 'jane@test.com' }] },
     };
 
-    await service.analyzeReport('portfolio', dataWithRecords, 'client-123');
+    await service.analyzeReport(dataWithRecords, 'client-123');
 
     const userContent = mockAnthropicService.createMessage.mock.calls[0][1];
     expect(userContent).not.toContain('John Doe');

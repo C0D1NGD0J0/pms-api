@@ -267,6 +267,9 @@ export class SubscriptionService {
         limits: config.limits,
         featureList: completeFeatures.enabled,
         disabledFeatures: completeFeatures.disabled,
+        // Which features each plan includes, so an upgrade prompt can name the plan
+        // that unlocks the feature someone just hit
+        entitlements: { ...config.features },
         currency: cur,
         pricing: {
           monthly: {

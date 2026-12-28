@@ -36,6 +36,30 @@ export enum FacilityItemKind {
   FIXED = 'fixed',
 }
 
+/**
+ * Billing kinds each category allows; the first is the default. Flat services (cleaning,
+ * security, waste, estate upkeep) are always fixed, diesel spend varies, and utilities are
+ * metered or shared as a variable cost. "other" stays open.
+ */
+export const FACILITY_CATEGORY_KINDS: Record<FacilityCategory, FacilityItemKind[]> = {
+  [FacilityCategory.MAINTENANCE]: [FacilityItemKind.FIXED],
+  [FacilityCategory.CLEANING]: [FacilityItemKind.FIXED],
+  [FacilityCategory.SECURITY]: [FacilityItemKind.FIXED],
+  [FacilityCategory.WASTE]: [FacilityItemKind.FIXED],
+  [FacilityCategory.DIESEL]: [FacilityItemKind.VARIABLE],
+  [FacilityCategory.WATER]: [FacilityItemKind.METERED, FacilityItemKind.VARIABLE],
+  [FacilityCategory.POWER]: [FacilityItemKind.METERED, FacilityItemKind.VARIABLE],
+  [FacilityCategory.GAS]: [FacilityItemKind.METERED, FacilityItemKind.VARIABLE],
+  [FacilityCategory.OTHER]: [
+    FacilityItemKind.FIXED,
+    FacilityItemKind.VARIABLE,
+    FacilityItemKind.METERED,
+  ],
+};
+
+export const isKindAllowedForCategory = (category: string, kind: string): boolean =>
+  (FACILITY_CATEGORY_KINDS[category as FacilityCategory] ?? []).includes(kind as FacilityItemKind);
+
 export enum FacilityBillingFrequency {
   QUARTERLY = 'quarterly',
   ANNUAL = 'annual',

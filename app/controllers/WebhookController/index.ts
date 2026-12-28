@@ -237,18 +237,6 @@ export class WebhookController {
             break;
           }
 
-          case 'identity.verification_session.processing': {
-            const session = event.data.object as any;
-            await this.clientService.handleIdentityWebhookEvent('processing', session.id);
-            break;
-          }
-
-          case 'identity.verification_session.canceled': {
-            const session = event.data.object as any;
-            await this.clientService.handleIdentityWebhookEvent('canceled', session.id);
-            break;
-          }
-
           case 'identity.verification_session.verified': {
             const session = event.data.object as any;
             await this.clientService.handleIdentityWebhookEvent('verified', session.id);

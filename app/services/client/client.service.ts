@@ -1080,6 +1080,9 @@ export class ClientService {
     const updatedClient = await this.clientDAO.updateById(client._id.toString(), {
       $set: {
         isVerified: true,
+        // Verified by hand, so an earlier Stripe session's status and error no longer apply
+        'identityVerification.sessionStatus': 'admin_verified',
+        'identityVerification.lastError': null,
         'identityVerification.verifiedAt': new Date(),
         'identityVerification.verifiedBy': currentuser.sub,
       },
@@ -1226,7 +1229,7 @@ export class ClientService {
    * check finishes. Side effects only — failures are logged, never thrown, so a notification
    * problem doesn't fail the Stripe webhook and trigger a duplicate retry.
    */
-  async announceVerificationStatus(
+  private async announceVerificationStatus(
     cuid: string,
     adminId: string | undefined,
     status: 'verified' | 'processing' | 'requires_input' | 'canceled'

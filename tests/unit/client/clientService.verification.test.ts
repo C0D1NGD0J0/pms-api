@@ -89,6 +89,9 @@ describe('ClientService - Account Verification', () => {
         expect.objectContaining({
           $set: expect.objectContaining({
             isVerified: true,
+            // Not a Stripe check: an earlier session's status and error are replaced
+            'identityVerification.sessionStatus': 'admin_verified',
+            'identityVerification.lastError': null,
             'identityVerification.verifiedBy': mockUserId,
           }),
         })

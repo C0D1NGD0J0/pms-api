@@ -91,7 +91,8 @@ export type IIdentitySessionStatus =
   | 'requires_input'
   | 'canceled'
   | 'stripe_verified'
-  | 'bank_account_verified';
+  | 'bank_account_verified'
+  | 'admin_verified';
 
 export type PopulatedAccountAdmin = Pick<
   IBaseUserProfile,

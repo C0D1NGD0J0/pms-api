@@ -43,6 +43,7 @@ const ClientSchema = new Schema<IClientDocument>(
           'canceled',
           'stripe_verified',
           'bank_account_verified',
+          'admin_verified',
         ],
       },
       // Stripe's last_error.code from a failed check, e.g. document_expired

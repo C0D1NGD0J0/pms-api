@@ -26,6 +26,7 @@ describe('SubscriptionService - Webhook Handlers', () => {
   let mockUserDAO: jest.Mocked<UserDAO>;
   let mockAuthCache: jest.Mocked<AuthCache>;
   let mockPaymentGatewayService: jest.Mocked<PaymentGatewayService>;
+  let mockStripeService: any;
   let mockEmitterService: jest.Mocked<EventEmitterService>;
   let mockSSEService: jest.Mocked<SSEService>;
   let mockSession: any;
@@ -86,6 +87,12 @@ describe('SubscriptionService - Webhook Handlers', () => {
       on: jest.fn(),
     } as any;
 
+    mockStripeService = {
+      getSubscription: jest.fn().mockResolvedValue({ default_payment_method: null }),
+      getCustomer: jest.fn().mockResolvedValue({ invoice_settings: {} }),
+      retrievePaymentMethod: jest.fn(),
+    };
+
     const webhookService = new SubscriptionWebhookService({
       subscriptionDAO: mockSubscriptionDAO,
       clientDAO: mockClientDAO,
@@ -100,7 +107,7 @@ describe('SubscriptionService - Webhook Handlers', () => {
       sseService: mockSSEService,
       emailQueue: {} as any,
       paymentProcessorDAO: {} as any,
-      stripeService: {} as any,
+      stripeService: mockStripeService,
       subscriptionPlanConfig,
     });
 
@@ -364,6 +371,79 @@ describe('SubscriptionService - Webhook Handlers', () => {
         { $set: expect.objectContaining({ status: ISubscriptionStatus.ACTIVE }) }
       );
       expect(mockPaymentGatewayService.getCharge).not.toHaveBeenCalled();
+    });
+
+    it('saves the card when invoice.paid arrives before the subscriberId is linked', async () => {
+      const mockSubscription = {
+        _id: new Types.ObjectId(),
+        status: ISubscriptionStatus.PENDING_PAYMENT,
+        billing: { customerId: 'cus_new' },
+      };
+      // No match by subscriberId yet; found by the Stripe customer instead
+      mockSubscriptionDAO.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(mockSubscription as any);
+      mockPaymentGatewayService.getInvoicePaymentDetails = jest.fn().mockResolvedValue({
+        data: { chargeId: 'ch_new' },
+      });
+      mockPaymentGatewayService.getCharge = jest.fn().mockResolvedValue({
+        success: true,
+        data: { payment_method_details: { card: { last4: '4242', brand: 'visa' } } },
+      });
+
+      await subscriptionService.handleInvoicePaid({
+        id: 'in_new',
+        subscription: 'sub_new',
+        customer: 'cus_new',
+        billing_reason: 'subscription_create',
+      });
+
+      expect(mockSubscriptionDAO.findFirst).toHaveBeenLastCalledWith({
+        'billing.customerId': 'cus_new',
+      });
+      expect(mockSubscriptionDAO.update).toHaveBeenCalledWith(
+        { _id: mockSubscription._id },
+        {
+          $set: expect.objectContaining({
+            'billing.subscriberId': 'sub_new',
+            'billing.cardLast4': '4242',
+            'billing.cardBrand': 'visa',
+          }),
+        }
+      );
+    });
+
+    it("falls back to the subscription's default card, where Checkout saves it", async () => {
+      const mockSubscription = {
+        _id: new Types.ObjectId(),
+        status: ISubscriptionStatus.ACTIVE,
+        billing: { subscriberId: 'sub_test123', customerId: 'cus_test' },
+        endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      };
+      mockSubscriptionDAO.findFirst.mockResolvedValue(mockSubscription as any);
+      mockStripeService.getSubscription.mockResolvedValue({ default_payment_method: 'pm_card' });
+      mockStripeService.retrievePaymentMethod.mockResolvedValue({
+        last4: '1881',
+        bankName: 'mastercard',
+        type: 'card',
+      });
+
+      await subscriptionService.handleInvoicePaid({
+        id: 'in_test123',
+        subscription: 'sub_test123',
+        billing_reason: 'subscription_create',
+      });
+
+      expect(mockStripeService.getCustomer).not.toHaveBeenCalled();
+      expect(mockSubscriptionDAO.update).toHaveBeenCalledWith(
+        { _id: mockSubscription._id },
+        {
+          $set: expect.objectContaining({
+            'billing.cardLast4': '1881',
+            'billing.cardBrand': 'mastercard',
+          }),
+        }
+      );
     });
 
     it('should activate subscription even when charge has no card details', async () => {

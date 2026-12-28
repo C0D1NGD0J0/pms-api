@@ -105,6 +105,12 @@ beforeEach(() => {
   mockUserDAO.list.mockResolvedValue({ items: [] });
 
   service = new InspectionService({
+    subscriptionService: {
+      getSubscriptionEntitlements: (jest.fn() as any).mockResolvedValue({
+        success: true,
+        data: { entitlements: { inspectionService: true } },
+      }),
+    } as any,
     inspectionDAO: mockInspectionDAO as any,
     propertyUnitDAO: mockPropertyUnitDAO as any,
     leaseDAO: mockLeaseDAO as any,

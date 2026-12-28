@@ -14,11 +14,13 @@ import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { SSEService } from '@services/sse/sse.service';
 import { EventEmitterService } from '@services/eventEmitter';
 import { ICronProvider, ICronJob } from '@interfaces/cron.interface';
+import { hasPlanFeature } from '@services/subscription/planFeatures';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { DEFAULT_INSPECTION_ROOMS } from '@models/inspection/inspection.model';
 import { MediaUploadService } from '@services/mediaUpload/mediaUpload.service';
 import { PaymentRefundedPayload, EventTypes } from '@interfaces/events.interface';
 import { NotificationService } from '@services/notification/notification.service';
+import { SubscriptionService } from '@services/subscription/subscription.service';
 import { LEASE_CONSTANTS, iterateInPages, createLogger, toId } from '@utils/index';
 import {
   IPromiseReturnedData,
@@ -63,6 +65,7 @@ import {
 } from '@interfaces/inspection.interface';
 
 interface IConstructor {
+  subscriptionService: SubscriptionService;
   notificationService: NotificationService;
   mediaUploadService: MediaUploadService;
   emitterService: EventEmitterService;
@@ -101,6 +104,7 @@ export class InspectionService implements ICronProvider {
   private readonly mediaUploadService: MediaUploadService;
   private readonly sseService: SSEService;
   private readonly s3Service: S3Service;
+  private readonly subscriptionService: SubscriptionService;
   private readonly log: Logger;
 
   constructor({
@@ -116,7 +120,9 @@ export class InspectionService implements ICronProvider {
     mediaUploadService,
     sseService,
     s3Service,
+    subscriptionService,
   }: IConstructor) {
+    this.subscriptionService = subscriptionService;
     this.inspectionDAO = inspectionDAO;
     this.propertyUnitDAO = propertyUnitDAO;
     this.leaseDAO = leaseDAO;
@@ -1419,6 +1425,13 @@ export class InspectionService implements ICronProvider {
         this.log.info({ luid: payload.luid }, 'Auto-schedule move-in disabled, skipping');
         return;
       }
+      if (!(await hasPlanFeature(this.subscriptionService, payload.cuid, 'inspectionService'))) {
+        this.log.info(
+          { luid: payload.luid },
+          'Plan has no inspections, move-in not auto-scheduled'
+        );
+        return;
+      }
 
       const existing = await this.inspectionDAO.findFirst({
         leaseId: lease._id,
@@ -1490,6 +1503,8 @@ export class InspectionService implements ICronProvider {
             deletedAt: null,
           });
           if (existing) continue;
+          if (!(await hasPlanFeature(this.subscriptionService, lease.cuid, 'inspectionService')))
+            continue;
 
           if (await this.isRenewalPending(lease)) {
             this.log.info(

@@ -224,7 +224,6 @@ class EnvVariables {
       AI_REPORT_ANALYSIS_ENABLED: process.env.FEATURE_AI_REPORT_ANALYSIS_ENABLED === 'true',
       ESIGNATURE_ENABLED: process.env.FEATURE_ESIGNATURE_ENABLED === 'true',
       SMS_ENABLED: process.env.FEATURE_SMS_ENABLED === 'true',
-      MCP_ENABLED: process.env.FEATURE_MCP_ENABLED === 'true',
       PUSH_NOTIFICATIONS_ENABLED: process.env.FEATURE_PUSH_NOTIFICATIONS_ENABLED === 'true',
       INSPECTION_ENABLED: process.env.FEATURE_INSPECTION_ENABLED === 'true',
       INVOICE_WEBHOOK_ENABLED: process.env.FEATURE_INVOICE_WEBHOOK_ENABLED === 'true',
@@ -265,14 +264,10 @@ class EnvVariables {
         missingVars.push('REDIS.URL (REDIS_URL, REDIS_PRIVATE_URL, or REDIS_PUBLIC_URL)');
       }
 
-      if (this.FEATURES.PAYSTACK_ENABLED && !this.PAYSTACK.SECRET_KEY) {
-        missingVars.push(
-          'PAYSTACK.SECRET_KEY (PAYSTACK_SECRET_KEY), required when FEATURE_PAYSTACK_ENABLED=true'
-        );
-      }
+      missingVars.push(...this.getUnsetFeatureFlags(), ...this.getMissingFeatureSecrets());
 
       if (missingVars.length > 0) {
-        const errorMsg = `Critical environment variables missing: ${missingVars.join(', ')}`;
+        const errorMsg = `Critical environment variables missing or invalid: ${missingVars.join(', ')}`;
         console.error('❌ Environment validation failed:', errorMsg);
         throw new Error(errorMsg);
       }
@@ -295,6 +290,59 @@ class EnvVariables {
 
       validateObject(this);
     }
+  }
+
+  /** A blank or misspelled flag would silently turn its feature off, so each must be true or false. */
+  private getUnsetFeatureFlags(): string[] {
+    return Object.keys(this.FEATURES)
+      .map((flag) => `FEATURE_${flag}`)
+      .filter((name) => !['false', 'true'].includes(process.env[name] ?? ''))
+      .map((name) => `${name} (must be "true" or "false")`);
+  }
+
+  private getMissingFeatureSecrets(): string[] {
+    const requiredSecrets = [
+      { requiredBy: 'signup bot protection', isEnabled: true, names: ['TURNSTILE_SECRET_KEY'] },
+      {
+        requiredBy: 'FEATURE_AI_ENABLED',
+        isEnabled: this.FEATURES.AI_ENABLED,
+        names: ['ANTHROPIC_API_KEY'],
+      },
+      {
+        requiredBy: 'FEATURE_ESIGNATURE_ENABLED',
+        isEnabled: this.FEATURES.ESIGNATURE_ENABLED,
+        names: ['BOLDSIGN_API_KEY', 'BOLDSIGN_WEBHOOK_SECRET', 'BOLDSIGN_DEFAULT_SENDER_EMAIL'],
+      },
+      {
+        requiredBy: 'FEATURE_SMS_ENABLED',
+        isEnabled: this.FEATURES.SMS_ENABLED,
+        names: [
+          'TWILIO_ACCOUNT_SID',
+          'TWILIO_AUTH_TOKEN',
+          'TWILIO_VERIFY_SERVICE_SID',
+          'TWILIO_MESSAGING_SERVICE_SID',
+          'API_BASE_URL',
+        ],
+      },
+      {
+        requiredBy: 'FEATURE_PUSH_NOTIFICATIONS_ENABLED',
+        isEnabled: this.FEATURES.PUSH_NOTIFICATIONS_ENABLED,
+        names: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY'],
+      },
+      {
+        requiredBy: 'FEATURE_PAYSTACK_ENABLED',
+        isEnabled: this.FEATURES.PAYSTACK_ENABLED,
+        names: ['PAYSTACK_SECRET_KEY'],
+      },
+    ];
+
+    return requiredSecrets
+      .filter(({ isEnabled }) => isEnabled)
+      .flatMap(({ requiredBy, names }) =>
+        names
+          .filter((name) => !process.env[name]?.trim())
+          .map((name) => `${name} (required by ${requiredBy})`)
+      );
   }
 }
 

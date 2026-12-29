@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import slowDown from 'express-slow-down';
 import rateLimit from 'express-rate-limit';
 import { RedisStore } from 'rate-limit-redis';
-import { httpStatusCodes } from '@utils/index';
 import { RedisService } from '@database/redis-setup';
+import { httpStatusCodes, getClientIp } from '@utils/index';
 import { RateLimitOptions } from '@interfaces/utils.interface';
 
 // Env-configurable defaults so limits can be tuned from Railway dashboard
@@ -107,7 +107,7 @@ export class RateLimiterFactory {
       windowMs,
       max: options.max || DEFAULT_MAX,
       standardHeaders: true,
-      keyGenerator: options.keyGenerator,
+      keyGenerator: options.keyGenerator ?? getClientIp,
       skip: options.skip ?? shouldSkipRateLimits,
       ...(store ? { store } : {}),
       // A Redis outage shouldn't turn every limited route into an error
@@ -142,6 +142,7 @@ export class RateLimiterFactory {
       windowMs: options.windowMs || 2 * 60 * 1000, // 2 minutes default
       delayAfter: options.delayAfter || 20, // Start slowing down after 20 requests
       delayMs: options.delayMs || (() => 50000), // 50000ms delay default
+      keyGenerator: getClientIp,
       skip: options.skip ?? shouldSkipRateLimits,
     });
 

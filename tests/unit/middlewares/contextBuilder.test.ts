@@ -18,6 +18,7 @@ jest.mock('@utils/index', () => ({
     trace: jest.fn(),
   })),
   extractMulterFiles: jest.fn(),
+  getClientIp: jest.requireActual('@utils/helpers').getClientIp,
 }));
 
 // ua-parser-js is a real parser; mock it so results are stable
@@ -44,6 +45,7 @@ function buildMockRequest(
   return {
     headers: {},
     header: jest.fn((name: string) => (overrides.headers ?? {})[name]) as any,
+    get: jest.fn((name: string) => (overrides.headers ?? {})[name]) as any,
     method: 'GET',
     path: '/test',
     originalUrl: '/test',
@@ -205,6 +207,33 @@ describe('contextBuilder middleware', () => {
       expect(request.path).toBe('/api/v1/resource');
       expect(request.params).toEqual({ cuid: 'client-123' });
       expect(request.query).toEqual({ foo: 'bar' });
+    });
+
+    it('should record the visitor IP from CF-Connecting-IP rather than the Cloudflare proxy IP', () => {
+      // Arrange
+      const req = buildMockRequest({
+        headers: { 'cf-connecting-ip': '102.89.1.10' },
+        ip: '172.70.4.4',
+      });
+      const res = buildMockResponse();
+
+      // Act
+      contextBuilder(req as Request, res as Response, next as NextFunction);
+
+      // Assert
+      expect((req as any).context.ip).toBe('102.89.1.10');
+    });
+
+    it('should record req.ip when the request did not come through Cloudflare', () => {
+      // Arrange
+      const req = buildMockRequest({ ip: '203.0.113.7' });
+      const res = buildMockResponse();
+
+      // Act
+      contextBuilder(req as Request, res as Response, next as NextFunction);
+
+      // Assert
+      expect((req as any).context.ip).toBe('203.0.113.7');
     });
 
     it('should default source to RequestSource.UNKNOWN when X-Request-Source header is absent', () => {

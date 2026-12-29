@@ -320,6 +320,11 @@ export function asyncWrapper(fn: AsyncRequestHandler) {
   };
 }
 
+/** The visitor's real IP: behind Cloudflare it arrives in CF-Connecting-IP, otherwise Express's req.ip. */
+export function getClientIp(req: Request): string {
+  return req.get('cf-connecting-ip') || req.ip || req.socket?.remoteAddress || '';
+}
+
 /** One-way digest for single-use tokens we store (the plaintext only ever travels in the email link). */
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');

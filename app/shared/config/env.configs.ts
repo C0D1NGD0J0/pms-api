@@ -2,7 +2,6 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import type {
-  AuthCookieConfig,
   AnthropicConfig,
   BullBoardConfig,
   BoldsignConfig,
@@ -34,7 +33,6 @@ class EnvVariables {
   public DATABASE: DatabaseConfig;
   public SERVER: ServerConfig;
   public CLAMAV: ClamavConfig;
-  public AUTH_COOKIE: AuthCookieConfig;
   public FRONTEND: FrontendConfig;
   public CAPTCHA: CaptchaConfig;
   public GEOCODER: GeocoderConfig;
@@ -62,24 +60,16 @@ class EnvVariables {
       SENTRY_JOB_FAILURE_THROTTLE_MS:
         Number(process.env.SENTRY_JOB_FAILURE_THROTTLE_MS) || 24 * 60 * 60 * 1000,
       DLQ_RETENTION_DAYS: Number(process.env.DLQ_RETENTION_DAYS ?? 30),
-      CLAMDSCAN_SOCKET: process.env.CLAMDSCAN_SOCKET || '/tmp/clamd.sock',
-    };
-    this.AUTH_COOKIE = {
-      NAME: process.env.AUTH_COOKIE_NAME || '',
     };
     this.BULL_BOARD = {
       BASE_PATH: process.env.BULL_BOARD_BASE_PATH || '',
     };
     this.REDIS = {
-      PORT: Number(process.env.REDIS_PORT) || 6379,
-      HOST: process.env.REDIS_HOST || '',
       URL:
         process.env.REDIS_URL ||
         process.env.REDIS_PRIVATE_URL ||
         process.env.REDIS_PUBLIC_URL ||
         '',
-      PASSWORD: process.env.REDIS_PASSWORD || '',
-      USERNAME: process.env.REDIS_USERNAME || '',
     };
     this.AWS = {
       REGION: process.env.AWS_REGION || '',
@@ -160,8 +150,6 @@ class EnvVariables {
     };
     this.STRIPE = {
       SECRET_KEY: process.env.STRIPE_SECRET_KEY || '',
-      PUBLIC_KEY: process.env.STRIPE_PUBLIC_KEY || '',
-      REDIRECT_URL: process.env.STRIPE_REDIRECT_URL || '',
       WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET || '',
       CONNECT_WEBHOOK_SECRET: process.env.STRIPE_CONNECT_WEBHOOK_SECRET || '',
       // Default: $3,000 USD (in cents). Conservative limit that covers both USD and CAD.
@@ -186,7 +174,6 @@ class EnvVariables {
         'noreply@propertydesk.live',
     };
     this.GEOCODER = {
-      PROVIDER: process.env.GEOCODER_PROVIDER || '',
       PROVIDER_KEY: process.env.GEOCODER_PROVIDER_KEY || '',
     };
     this.CLAMAV = {

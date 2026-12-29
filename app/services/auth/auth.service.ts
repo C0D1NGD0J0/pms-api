@@ -1069,7 +1069,7 @@ export class AuthService {
       to: user.email,
       data: {
         fullname: user.profile?.fullname || '',
-        resetUrl: `${process.env.FRONTEND_URL}/reset_password/${user.passwordResetToken}`,
+        resetUrl: `${envVariables.FRONTEND.URL}/reset_password/${user.passwordResetToken}`,
       },
       emailType: MailType.FORGOT_PASSWORD,
     };

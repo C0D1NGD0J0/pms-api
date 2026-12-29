@@ -22,21 +22,10 @@ export interface ServerConfig {
   PROCESS_TYPE: 'api' | 'worker';
   ENABLE_CONSOLE_LOGS: boolean;
   DLQ_RETENTION_DAYS: number;
-  CLAMDSCAN_SOCKET: string;
   CRON_ENABLED: boolean;
   LOG_LEVEL: string;
   PORT: number;
   ENV: string;
-}
-
-export interface StripeConfig {
-  PAD_PRE_NOTIFICATION_DAYS: number;
-  CONNECT_WEBHOOK_SECRET: string;
-  ACSS_PER_TXN_LIMIT: number;
-  WEBHOOK_SECRET: string;
-  REDIRECT_URL: string;
-  SECRET_KEY: string;
-  PUBLIC_KEY: string;
 }
 
 export interface JwtConfig {
@@ -48,6 +37,14 @@ export interface JwtConfig {
   EXTENDED_ACCESS_TOKEN_EXPIRY: string;
   EXPIREIN: string;
   SECRET: string;
+}
+
+export interface StripeConfig {
+  PAD_PRE_NOTIFICATION_DAYS: number;
+  CONNECT_WEBHOOK_SECRET: string;
+  ACSS_PER_TXN_LIMIT: number;
+  WEBHOOK_SECRET: string;
+  SECRET_KEY: string;
 }
 
 export interface EmailProviderConfig {
@@ -83,14 +80,6 @@ export interface TwilioConfig {
   VERIFY_SERVICE_SID: string;
   ACCOUNT_SID: string;
   AUTH_TOKEN: string;
-}
-
-export interface RedisConfig {
-  USERNAME?: string;
-  PASSWORD?: string;
-  PORT: number;
-  HOST: string;
-  URL: string;
 }
 
 export interface AwsConfig {
@@ -132,11 +121,6 @@ export interface AnthropicConfig {
   MODEL: string;
 }
 
-export interface GeocoderConfig {
-  PROVIDER_KEY: string;
-  PROVIDER: string;
-}
-
 // Paystack (Nigeria): rent, maintenance charges and payouts. Webhooks are signed with the
 // secret key, so there is no separate webhook secret.
 export interface PaystackConfig {
@@ -144,14 +128,18 @@ export interface PaystackConfig {
   BASE_URL: string;
 }
 
+export interface GeocoderConfig {
+  PROVIDER_KEY: string;
+}
+
 export interface BullBoardConfig {
   BASE_PATH: string;
 }
 
-export interface AuthCookieConfig {
-  NAME: string;
+export interface FrontendConfig {
+  URL: string;
 }
 
-export interface FrontendConfig {
+export interface RedisConfig {
   URL: string;
 }

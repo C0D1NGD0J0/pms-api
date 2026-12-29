@@ -22,6 +22,7 @@ import {
 import { ErrorLogArchive } from './errorLogArchive';
 import {
   AI_UNKNOWN_MODEL_PRICING_PER_MTOK,
+  CRON_HEARTBEAT_MAX_AGE_MS,
   AI_MODEL_PRICING_PER_MTOK,
   JWT_KEY_NAMES,
 } from './constants';
@@ -318,6 +319,11 @@ export function asyncWrapper(fn: AsyncRequestHandler) {
       return next(err);
     });
   };
+}
+
+/** True when the worker finished a cron job recently enough (see CRON_HEARTBEAT_MAX_AGE_MS). */
+export function isCronHeartbeatFresh(lastSuccessAt: number | null, now = Date.now()): boolean {
+  return lastSuccessAt !== null && now - lastSuccessAt < CRON_HEARTBEAT_MAX_AGE_MS;
 }
 
 /** The visitor's real IP: behind Cloudflare it arrives in CF-Connecting-IP, otherwise Express's req.ip. */

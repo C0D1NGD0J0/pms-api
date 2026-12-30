@@ -1,0 +1,31 @@
+<div class="content">
+  <p>A scheduled background job failed and will not run again until its next scheduled time.</p>
+
+  <div class="detail-card">
+    <table class="detail-table">
+      <tr>
+        <td class="detail-label">Job</td>
+        <td class="detail-value"><%= jobName %></td>
+      </tr>
+      <tr>
+        <td class="detail-label">Failed at</td>
+        <td class="detail-value"><%= failedAt %></td>
+      </tr>
+      <tr>
+        <td class="detail-label">Attempts</td>
+        <td class="detail-value"><%= attemptsMade %></td>
+      </tr>
+      <tr>
+        <td class="detail-label">Environment</td>
+        <td class="detail-value"><%= environment %></td>
+      </tr>
+    </table>
+  </div>
+
+  <h3>Error</h3>
+  <div class="message-quote">
+    <%= errorMessage %>
+  </div>
+
+  <p>Check the pms-worker logs in Railway and Sentry for details. You'll get at most one email per job per day.</p>
+</div>

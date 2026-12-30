@@ -190,6 +190,7 @@ export const MAIL_POLICY: Record<MailType, MailPolicy> = {
   [MailType.GUEST_PASS_CODE]: required(),
   [MailType.REPORT_READY]: required(),
   [MailType.USER_FEEDBACK]: required(),
+  [MailType.CRON_JOB_FAILED]: required(),
 };
 
 type ChannelPrefs = Partial<

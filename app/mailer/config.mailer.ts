@@ -342,6 +342,13 @@ export const TEMPLATE_HERO_CONFIG: Record<string, HeroConfig> = {
     title: 'User Feedback',
     subtitle: 'A user submitted feedback',
   },
+
+  // Platform alerts (sent to our own inbox)
+  [MailType.CRON_JOB_FAILED]: {
+    icon: '&#x26A0;&#xFE0F;',
+    title: 'Scheduled Job Failed',
+    subtitle: 'A background job did not finish',
+  },
 };
 
 export class MailService {
@@ -645,6 +652,9 @@ export class MailService {
       case MailType.GUEST_PASS_CODE:
         template = await this.buildTemplate('guest-pass-code', emailData, 'guestPass');
         break;
+      case MailType.CRON_JOB_FAILED:
+        template = await this.buildTemplate('cron-job-failed', emailData, 'system');
+        break;
       case MailType.PAYMENT_FAILED:
         template = await this.buildTemplate('payment-failed', emailData, 'payment');
         break;
@@ -797,6 +807,7 @@ export class MailService {
       [MailType.COMPANY_CLOSURE_OWNER]: 'Account Closure Confirmation',
       [MailType.REPORT_READY]: 'Your Property Report is Ready',
       [MailType.USER_FEEDBACK]: 'User Feedback Submitted',
+      [MailType.CRON_JOB_FAILED]: 'Scheduled Job Failed',
     };
 
     return subjectMap[mailType] || subjectMap.default;

@@ -1,7 +1,11 @@
+import { Job } from 'bull';
 import { container } from '@di/setup';
-import { QUEUE_NAMES } from '@utils/constants';
+import { envVariables } from '@shared/config';
+import { MailType } from '@interfaces/utils.interface';
+import { PLATFORM_ALERT_EMAIL, QUEUE_NAMES } from '@utils/constants';
 
-import { BaseQueue } from './base.queue';
+import type { EmailQueue } from './email.queue';
+import { shouldReportNow, BaseQueue } from './base.queue';
 
 export class CronQueue extends BaseQueue {
   constructor() {
@@ -12,6 +16,29 @@ export class CronQueue extends BaseQueue {
     this.processQueueJobs('*', 1, async (job) => {
       const cronWorker = container.resolve('cronWorker');
       return cronWorker.executeCronJob(job);
+    });
+  }
+
+  /**
+   * Emails our inbox when a cron job fails for good, at most once per job per throttle window
+   * (a day by default) so a broken hourly job doesn't send an email every hour.
+   */
+  protected async onJobFailedPermanently(job: Job, error: Error): Promise<void> {
+    const jobName: string = job.data?.jobName || job.name;
+    if (!shouldReportNow(`cron-alert|${jobName}`)) return;
+
+    const emailQueue = container.resolve<EmailQueue>(QUEUE_NAMES.EMAIL_QUEUE);
+    await emailQueue.addToEmailQueue(MailType.CRON_JOB_FAILED, {
+      to: PLATFORM_ALERT_EMAIL,
+      subject: `[Cron failed] ${jobName}`,
+      emailType: MailType.CRON_JOB_FAILED,
+      data: {
+        jobName,
+        errorMessage: error.message,
+        attemptsMade: job.attemptsMade,
+        failedAt: new Date().toISOString(),
+        environment: envVariables.SERVER.ENV,
+      },
     });
   }
 

@@ -14,11 +14,16 @@ import swaggerUi from 'swagger-ui-express';
 import { envVariables } from '@shared/config';
 import mongoSanitize from 'express-mongo-sanitize';
 import { generateOpenApiDocument } from '@shared/openapi';
-import { httpStatusCodes, createLogger } from '@utils/index';
 import { IUserRole } from '@shared/constants/roles.constants';
 import { DatabaseService, RedisService } from '@database/index';
 import { rateLimiterFactory } from '@shared/middlewares/rateLimiterFactory';
 import express, { Application, urlencoded, Response, Request } from 'express';
+import {
+  isCronHeartbeatFresh,
+  CRON_HEARTBEAT_KEY,
+  httpStatusCodes,
+  createLogger,
+} from '@utils/index';
 import {
   errorHandlerMiddleware,
   requestSanitizer,
@@ -119,6 +124,26 @@ export class App implements IAppSetup {
     app.use(detectLanguage);
     app.use(setUserLanguage);
     app.use(`${this.BASE_PATH}/webhooks`, routes.webhookRoutes);
+    // For an external uptime monitor: 503 when no cron job has finished in the last hour, which
+    // means the worker is down, cron is switched off, or a job is stuck. Must come before the
+    // /healthcheck handler below, which matches every path under it.
+    app.get(`${this.BASE_PATH}/healthcheck/worker`, async (req, res) => {
+      try {
+        const redisService = req.container.resolve<RedisService>('redisService');
+        const storedAt = await redisService.client.GET(CRON_HEARTBEAT_KEY);
+        const lastSuccessAt = storedAt !== null ? Number(storedAt) : null;
+        const isHealthy = isCronHeartbeatFresh(lastSuccessAt);
+        // Public endpoint: the status code is all a monitor needs, so the timing stays in the logs
+        if (!isHealthy)
+          this.log.warn({ lastSuccessAt }, 'Worker health check: cron heartbeat is stale');
+        res.status(isHealthy ? 200 : 503).json({
+          message: isHealthy ? 'OK' : 'No cron job has finished in the last hour',
+        });
+      } catch (error) {
+        this.log.error({ error }, 'Worker health check error');
+        res.status(503).json({ message: 'Worker health check failed' });
+      }
+    });
     app.use(`${this.BASE_PATH}/healthcheck`, async (req, res) => {
       try {
         const redisService = req.container.resolve<RedisService>('redisService');

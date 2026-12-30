@@ -127,12 +127,15 @@ export type JobData = any;
 export let serverAdapter: ExpressAdapter;
 const bullMQAdapters: BullAdapter[] = [];
 
-// Sentry is on the free plan: each distinct failure (fingerprint) is reported at most once per
-// throttle window per process. Every occurrence still reaches the logs, DLQ and S3 error archive.
+// Each distinct failure (fingerprint) is reported at most once per throttle window per process:
+// Sentry is on the free plan, and alert emails (cron failures) must not flood the inbox. Every
+// occurrence still reaches the logs, DLQ and S3 error archive. Use a distinct fingerprint prefix
+// per kind of report (e.g. 'queue-job-failed|…', 'cron-alert|…') so they don't throttle each other.
 const MAX_THROTTLE_ENTRIES = 500;
 const jobFailureLastReportedAt = new Map<string, number>();
 
-export const shouldReportToSentry = (fingerprint: string): boolean => {
+/** True the first time a fingerprint is seen in the current throttle window. */
+export const shouldReportNow = (fingerprint: string): boolean => {
   const now = Date.now();
   const windowMs = envVariables.SERVER.SENTRY_JOB_FAILURE_THROTTLE_MS;
   const lastReportedAt = jobFailureLastReportedAt.get(fingerprint);
@@ -157,7 +160,7 @@ export const shouldReportToSentry = (fingerprint: string): boolean => {
 
 const reportPermanentJobFailure = (queueName: string, job: Queue.Job, err: Error): void => {
   const fingerprint = ['queue-job-failed', queueName, job.name, err.message];
-  if (!shouldReportToSentry(fingerprint.join('|'))) return;
+  if (!shouldReportNow(fingerprint.join('|'))) return;
 
   Sentry.withScope((scope) => {
     scope.setFingerprint(fingerprint);

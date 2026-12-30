@@ -8,7 +8,10 @@ jest.mock('@sentry/node', () => ({
 describe('CronWorker — Sentry cron monitor', () => {
   const getJobHandler = jest.fn();
   const getCronJob = jest.fn();
-  const worker = new CronWorker({ cronService: { getJobHandler, getCronJob } as any });
+  const worker = new CronWorker({
+    cronService: { getJobHandler, getCronJob } as any,
+    redisService: { client: { SET: jest.fn().mockResolvedValue('OK') } } as any,
+  });
 
   const job = (jobName: string) => ({ data: { jobName, service: 'PaymentCronService' } }) as any;
 

@@ -15,7 +15,13 @@ import { ITenantFeatureSettings } from '@interfaces/client.interface';
 import { ROLE_GROUPS, ROLES } from '@shared/constants/roles.constants';
 import { getStaffGrantSet } from '@services/permission/permissionGrants';
 import { PermissionService } from '@services/permission/permission.service';
-import { extractMulterFiles, generateShortUID, JWT_KEY_NAMES, createLogger } from '@utils/index';
+import {
+  extractMulterFiles,
+  generateShortUID,
+  JWT_KEY_NAMES,
+  createLogger,
+  getClientIp,
+} from '@utils/index';
 import {
   RateLimitOptions,
   IPermissionCheck,
@@ -358,7 +364,7 @@ export const verifyCaptcha = async (req: Request, _res: Response, next: NextFunc
   try {
     const response = await fetch(TURNSTILE_VERIFY_URL, {
       method: 'POST',
-      body: new URLSearchParams({ secret, response: token, remoteip: req.ip ?? '' }),
+      body: new URLSearchParams({ secret, response: token, remoteip: getClientIp(req) }),
       signal: AbortSignal.timeout(5000),
     });
     const result = (await response.json()) as { success: boolean };
@@ -381,7 +387,7 @@ export const requestLogger =
       const timestamp = new Date().toISOString();
       const duration = (s * 1000 + ns / 1e6).toFixed(2);
       const clientInfo = {
-        ip: req.ip || req.socket.remoteAddress,
+        ip: getClientIp(req),
         userAgent: req.get('user-agent'),
         referer: req.get('referer') || '-',
       };
@@ -543,7 +549,7 @@ export const contextBuilder = (req: Request, res: Response, next: NextFunction) 
       timestamp: new Date(),
       requestId,
       source,
-      ip: req.ip || req.socket.remoteAddress || '',
+      ip: getClientIp(req),
       userAgent: {
         raw: (req.headers['user-agent'] as string) || '',
         browser: uaResult.browser.name,

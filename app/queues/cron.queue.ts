@@ -5,7 +5,7 @@ import { MailType } from '@interfaces/utils.interface';
 import { PLATFORM_ALERT_EMAIL, QUEUE_NAMES } from '@utils/constants';
 
 import type { EmailQueue } from './email.queue';
-import { shouldReportToSentry, BaseQueue } from './base.queue';
+import { shouldReportNow, BaseQueue } from './base.queue';
 
 export class CronQueue extends BaseQueue {
   constructor() {
@@ -25,7 +25,7 @@ export class CronQueue extends BaseQueue {
    */
   protected async onJobFailedPermanently(job: Job, error: Error): Promise<void> {
     const jobName: string = job.data?.jobName || job.name;
-    if (!shouldReportToSentry(`cron-alert|${jobName}`)) return;
+    if (!shouldReportNow(`cron-alert|${jobName}`)) return;
 
     const emailQueue = container.resolve<EmailQueue>(QUEUE_NAMES.EMAIL_QUEUE);
     await emailQueue.addToEmailQueue(MailType.CRON_JOB_FAILED, {

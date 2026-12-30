@@ -130,11 +130,14 @@ export class App implements IAppSetup {
     app.get(`${this.BASE_PATH}/healthcheck/worker`, async (req, res) => {
       try {
         const redisService = req.container.resolve<RedisService>('redisService');
-        const lastSuccessAt = Number(await redisService.client.GET(CRON_HEARTBEAT_KEY)) || null;
+        const storedAt = await redisService.client.GET(CRON_HEARTBEAT_KEY);
+        const lastSuccessAt = storedAt !== null ? Number(storedAt) : null;
         const isHealthy = isCronHeartbeatFresh(lastSuccessAt);
+        // Public endpoint: the status code is all a monitor needs, so the timing stays in the logs
+        if (!isHealthy)
+          this.log.warn({ lastSuccessAt }, 'Worker health check: cron heartbeat is stale');
         res.status(isHealthy ? 200 : 503).json({
           message: isHealthy ? 'OK' : 'No cron job has finished in the last hour',
-          lastCronSuccessAt: lastSuccessAt ? new Date(lastSuccessAt).toISOString() : null,
         });
       } catch (error) {
         this.log.error({ error }, 'Worker health check error');

@@ -142,7 +142,7 @@ export class RateLimiterFactory {
       windowMs: options.windowMs || 2 * 60 * 1000, // 2 minutes default
       delayAfter: options.delayAfter || 20, // Start slowing down after 20 requests
       delayMs: options.delayMs || (() => 50000), // 50000ms delay default
-      keyGenerator: getClientIp,
+      keyGenerator: options.keyGenerator ?? getClientIp,
       skip: options.skip ?? shouldSkipRateLimits,
     });
 

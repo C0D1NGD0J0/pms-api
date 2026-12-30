@@ -42,3 +42,25 @@ describe('rate limiter client IP', () => {
     expect(blocked.status).toBe(429);
   });
 });
+
+describe('speed limiter key', () => {
+  it('uses a caller-supplied keyGenerator instead of the client IP', async () => {
+    const keyGenerator = jest.fn(() => 'invite-token-1');
+    const app = express();
+    // Unique window so this limiter isn't shared with other tests through the factory cache
+    const slower = rateLimiterFactory.getSpeedLimiter({
+      windowMs: 62_000,
+      delayAfter: 50,
+      keyGenerator,
+      skip: () => false,
+    });
+    app.get('/slowed', slower, (_req, res) => {
+      res.status(200).json({ ok: true });
+    });
+
+    const response = await request(app).get('/slowed').set('cf-connecting-ip', '102.89.1.30');
+
+    expect(response.status).toBe(200);
+    expect(keyGenerator).toHaveBeenCalled();
+  });
+});

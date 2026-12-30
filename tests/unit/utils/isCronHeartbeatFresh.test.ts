@@ -8,6 +8,10 @@ describe('isCronHeartbeatFresh', () => {
     expect(isCronHeartbeatFresh(now - 15 * 60 * 1000, now)).toBe(true);
   });
 
+  it('is still fresh one millisecond before the max age', () => {
+    expect(isCronHeartbeatFresh(now - CRON_HEARTBEAT_MAX_AGE_MS + 1, now)).toBe(true);
+  });
+
   it('is stale once no job has finished for the max age', () => {
     expect(isCronHeartbeatFresh(now - CRON_HEARTBEAT_MAX_AGE_MS, now)).toBe(false);
   });

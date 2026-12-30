@@ -5,9 +5,9 @@ import * as Sentry from '@sentry/node';
 import { envVariables } from '@shared/config';
 import { QueueFactory } from '@services/queue';
 import { UploadQueue } from '@queues/upload.queue';
+import { shouldReportNow } from '@queues/base.queue';
 import { createLogger, JOB_NAME } from '@utils/index';
 import { S3Service } from '@services/fileUpload/awsS3';
-import { shouldReportToSentry } from '@queues/base.queue';
 import { EventTypes } from '@interfaces/events.interface';
 import { EventEmitterService } from '@services/eventEmitter';
 import { AssetService } from '@services/asset/asset.service';
@@ -209,7 +209,7 @@ export class MediaUploadService {
       } catch (error) {
         // Not fatal (the upload itself succeeded), but the file is now unscanned, so alert on it
         this.logger.error({ error, resource }, 'Could not queue the virus scan for an upload');
-        if (shouldReportToSentry('media-scan-not-queued')) {
+        if (shouldReportNow('media-scan-not-queued')) {
           Sentry.withScope((scope) => {
             scope.setFingerprint(['media-scan-not-queued']);
             scope.setContext('upload', { ...resource });

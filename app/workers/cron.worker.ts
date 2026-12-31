@@ -2,20 +2,24 @@ import { Job } from 'bull';
 import Logger from 'bunyan';
 import * as Sentry from '@sentry/node';
 import { createLogger } from '@utils/index';
+import { RedisService } from '@database/redis-setup';
+import { CRON_HEARTBEAT_KEY } from '@utils/constants';
 import { CronService } from '@services/cron/cron.service';
+
+interface IConstructor {
+  redisService: RedisService;
+  cronService: CronService;
+}
 
 interface CronJobData {
   jobName: string;
   service: string;
 }
 
-interface IConstructor {
-  cronService: CronService;
-}
-
 export class CronWorker {
   private log: Logger;
   private cronService: CronService;
+  private redisService: RedisService;
 
   // In-process guard: prevents the same job from running concurrently if the cron
   // interval is shorter than the job's execution time. Bull's lock mechanism covers
@@ -23,9 +27,10 @@ export class CronWorker {
   // Phase 2: replace with a Redis SETNX-based distributed lock for multi-process safety.
   private activeJobs: Set<string> = new Set();
 
-  constructor({ cronService }: IConstructor) {
+  constructor({ cronService, redisService }: IConstructor) {
     this.log = createLogger('CronWorker');
     this.cronService = cronService;
+    this.redisService = redisService;
   }
 
   /**
@@ -58,6 +63,7 @@ export class CronWorker {
 
     try {
       await this.runHandler(jobName, handler);
+      await this.recordHeartbeat();
       const duration = Date.now() - startTime;
       this.log.info(
         `✓ Cron job completed: ${jobName} - Duration: (${duration}ms) - Service: ${service}`
@@ -74,6 +80,15 @@ export class CronWorker {
       this.activeJobs.delete(jobName);
     }
   };
+
+  /** Lets /healthcheck/worker tell that cron is still running. Never fails the job itself. */
+  private async recordHeartbeat(): Promise<void> {
+    try {
+      await this.redisService.client.SET(CRON_HEARTBEAT_KEY, String(Date.now()));
+    } catch (error: any) {
+      this.log.warn({ error: error.message }, 'CronWorker: could not record heartbeat');
+    }
+  }
 
   /** Monitored jobs send Sentry check-ins, so a missed or stuck run raises an alert. */
   private runHandler(jobName: string, handler: () => Promise<void>): Promise<void> {

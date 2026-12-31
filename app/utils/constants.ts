@@ -37,6 +37,14 @@ export const EMPLOYEE_ROLE = 'employee';
  */
 export const VERIFICATION_GRACE_DAYS = 3;
 
+/** Our own inbox for user feedback and platform alerts (failed cron jobs). */
+export const PLATFORM_ALERT_EMAIL = 'support@propertydesk.live';
+
+/** Redis key the worker updates after every successful cron job; read by /healthcheck/worker. */
+export const CRON_HEARTBEAT_KEY = 'cron:last-success-at';
+/** The 15-minute guest-pass job keeps the heartbeat fresh, so an hour without one means cron is stuck or down. */
+export const CRON_HEARTBEAT_MAX_AGE_MS = 60 * 60 * 1000;
+
 export const EMAIL_TEMPLATES = {
   PASSWORD_RESET: 'password-reset',
   FORGOT_PASSWORD: 'forgot-password',

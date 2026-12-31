@@ -2,9 +2,9 @@ import express, { Router } from 'express';
 import { EmailQueue } from '@queues/index';
 import { asyncWrapper } from '@utils/index';
 import { QueueFactory } from '@services/queue';
-import { httpStatusCodes } from '@utils/constants';
 import { AuthController } from '@controllers/index';
 import { validateRequest, AuthValidations } from '@shared/validations';
+import { PLATFORM_ALERT_EMAIL, httpStatusCodes } from '@utils/constants';
 import { PermissionResource, PermissionAction, MailType } from '@interfaces/utils.interface';
 import {
   requirePermission,
@@ -182,7 +182,7 @@ router.post(
     const emailQueue = queueFactory.getQueue('emailQueue') as EmailQueue;
 
     emailQueue.addToEmailQueue(MailType.USER_FEEDBACK, {
-      to: 'support@propertydesk.live',
+      to: PLATFORM_ALERT_EMAIL,
       requestId: req.context.requestId,
       subject: `[Feedback] ${category} — ${currentuser?.fullname || 'Unknown User'}`,
       emailType: MailType.USER_FEEDBACK,

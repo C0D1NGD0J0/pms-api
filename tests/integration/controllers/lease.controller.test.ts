@@ -800,14 +800,14 @@ describe('LeaseController Integration Tests', () => {
       });
     });
 
-    it('should return 403 for manager without lease delete permission', async () => {
-      // Manager role lacks lease delete:any permission in permissions.json
+    it('lets a manager delete a draft lease', async () => {
+      // Managers hold lease delete:any; admins and super-admins inherit it
       const response = await request(app)
         .delete(`/api/v1/leases/${testClient.cuid}/${draftLease.luid}`)
         .set('Cookie', authCookie(managerToken));
 
-      expect(response.status).toBe(403);
-      expect(response.body.success).toBe(false);
+      expect(response.status).toBe(200);
+      expect(response.body.success).toBe(true);
     });
 
     it('should return 401 without authentication', async () => {

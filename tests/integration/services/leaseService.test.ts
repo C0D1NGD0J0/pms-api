@@ -12,8 +12,12 @@ import { InvitationService } from '@services/invitation/invitation.service';
 import { LeaseDocumentService } from '@services/lease/leaseDocument.service';
 import { LeaseSignatureService } from '@services/lease/leaseSignature.service';
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
-import { PropertyUnit, Property, Profile, Client, Vendor, Lease, User } from '@models/index';
 import { ILeaseESignatureStatusEnum, LeaseStatus, LeaseType } from '@interfaces/lease.interface';
+import {
+  PaymentRecordStatus,
+  PaymentRecordType,
+  PaymentMethod,
+} from '@interfaces/payments.interface';
 import {
   mockSubscriptionService,
   mockQueueFactory,
@@ -21,9 +25,26 @@ import {
   mockQueue,
 } from '@tests/setup/externalMocks';
 import {
+  FacilityLedgerEntry,
+  MaintenanceRequest,
+  PropertyUnit,
+  Inspection,
+  Property,
+  Payment,
+  Profile,
+  Client,
+  Vendor,
+  Lease,
+  User,
+} from '@models/index';
+import {
+  MaintenanceRequestDAO,
+  FacilityLedgerDAO,
   PropertyUnitDAO,
+  InspectionDAO,
   InvitationDAO,
   PropertyDAO,
+  PaymentDAO,
   ProfileDAO,
   ClientDAO,
   VendorDAO,
@@ -269,7 +290,14 @@ const setupServices = () => {
       findByLease: jest.fn().mockResolvedValue({ items: [], pagination: {} }),
       list: jest.fn().mockResolvedValue({ items: [], pagination: {} }),
       updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
+      countDocuments: (filter: Record<string, unknown>) =>
+        new PaymentDAO({ paymentModel: Payment }).countDocuments(filter),
     } as any,
+    inspectionDAO: new InspectionDAO({ inspectionModel: Inspection }),
+    maintenanceRequestDAO: new MaintenanceRequestDAO({
+      maintenanceRequestModel: MaintenanceRequest,
+    }),
+    facilityLedgerDAO: new FacilityLedgerDAO({ facilityLedgerEntryModel: FacilityLedgerEntry }),
   } as any);
 
   return {
@@ -1423,6 +1451,53 @@ describe('LeaseService Integration Tests - Write Operations', () => {
       // Verify soft delete
       const deletedLease = await Lease.findOne({ luid: lease.luid });
       expect(deletedLease?.deletedAt).toBeDefined();
+    });
+
+    it('should block deletion of a draft lease with an unsettled payment', async () => {
+      const client = await createTestClient();
+      const manager = await createTestManagerUser(client.cuid, client._id);
+      const tenant = await createTestTenantUser(client.cuid, client._id);
+      const property = await createTestProperty(client.cuid, client._id);
+
+      const lease = await Lease.create({
+        luid: `lease-${Date.now()}`,
+        cuid: client.cuid,
+        tenantId: tenant._id,
+        property: { id: property._id, address: property.address.fullAddress },
+        duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+        fees: {
+          rentAmount: 150000,
+          securityDeposit: 300000,
+          rentDueDay: 1,
+          currency: 'USD',
+          acceptedPaymentMethod: 'e-transfer',
+        },
+        status: LeaseStatus.DRAFT,
+        approvalStatus: 'draft',
+        type: LeaseType.FIXED_TERM,
+        leaseNumber: `LEASE-${Date.now()}`,
+        createdBy: manager._id,
+      });
+      await Payment.create({
+        cuid: client.cuid,
+        lease: lease._id,
+        tenant: tenant._id,
+        paymentType: PaymentRecordType.RENT,
+        paymentMethod: PaymentMethod.ONLINE,
+        status: PaymentRecordStatus.PENDING,
+        baseAmount: 150000,
+        currency: 'USD',
+        dueDate: new Date(),
+        isManualEntry: false,
+      });
+
+      await expect(
+        leaseService.deleteLease(client.cuid, lease.luid, manager._id.toString())
+      ).rejects.toMatchObject({
+        errorInfo: { openCases: ['1 unsettled payment(s) or refund(s)'] },
+      });
+      const stillThere = await Lease.findOne({ luid: lease.luid });
+      expect(stillThere?.deletedAt).toBeFalsy();
     });
 
     it('should block deletion of active lease', async () => {

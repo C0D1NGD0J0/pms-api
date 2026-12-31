@@ -45,6 +45,7 @@ import {
   requireTenantDirectoryPermission,
   requirePermissionWithContext,
   requirePropertyPermission,
+  requireLeasePermission,
   requirePermission,
 } from '@shared/middlewares';
 
@@ -257,6 +258,96 @@ describe('requirePropertyPermission — staff property edits', () => {
         )
       );
     }
+  });
+});
+
+describe('requireLeasePermission — lease edits and deletes', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const OTHER_USER = 'someone-else-sub';
+  const PROPERTY_ID = 'property-object-id';
+
+  function makeLeaseReq(
+    department: string,
+    {
+      lease = { property: { id: PROPERTY_ID }, createdBy: OTHER_USER },
+      property = { managedBy: OTHER_USER, assignedStaff: [] as string[] },
+    }: {
+      lease?: { property: { id: string }; createdBy: string } | null;
+      property?: { managedBy: string; assignedStaff: string[] } | null;
+    } = {}
+  ): Partial<AppRequest> {
+    const req = makeReq(department);
+    req.params = { cuid: CUID, luid: 'luid-1' };
+    (req.container as any).cradle.leaseDAO = { findFirst: jest.fn().mockResolvedValue(lease) };
+    (req.container as any).cradle.propertyDAO = {
+      findFirst: jest.fn().mockResolvedValue(property),
+    };
+    return req;
+  }
+
+  const update = () => requireLeasePermission(PermissionAction.UPDATE);
+  const remove = () => requireLeasePermission(PermissionAction.DELETE);
+
+  it('lets management staff edit and delete leases on properties they manage or are assigned to', async () => {
+    for (const middleware of [update(), remove()]) {
+      allowed(
+        await run(
+          middleware,
+          makeLeaseReq('management', {
+            property: { managedBy: STAFF_ID, assignedStaff: [] },
+          })
+        )
+      );
+      allowed(
+        await run(
+          middleware,
+          makeLeaseReq('management', {
+            property: { managedBy: OTHER_USER, assignedStaff: [STAFF_ID] },
+          })
+        )
+      );
+    }
+  });
+
+  it('lets management staff act on a lease they created', async () => {
+    allowed(
+      await run(
+        remove(),
+        makeLeaseReq('management', {
+          lease: { property: { id: PROPERTY_ID }, createdBy: STAFF_ID },
+        })
+      )
+    );
+  });
+
+  it("stops management staff from editing or deleting another staff member's lease", async () => {
+    denied(await run(update(), makeLeaseReq('management')));
+    denied(await run(remove(), makeLeaseReq('management')));
+  });
+
+  it('denies staff when the lease does not exist', async () => {
+    denied(await run(remove(), makeLeaseReq('management', { lease: null })));
+  });
+
+  it('keeps security, maintenance and accounting staff out even on their own properties', async () => {
+    for (const department of ['security', 'maintenance', 'accounting']) {
+      const req = makeLeaseReq(department, {
+        lease: { property: { id: PROPERTY_ID }, createdBy: STAFF_ID },
+        property: { managedBy: STAFF_ID, assignedStaff: [STAFF_ID] },
+      });
+      denied(await run(update(), req));
+      denied(await run(remove(), req));
+    }
+  });
+
+  it('lets managers delete any lease without looking it up', async () => {
+    const req = makeLeaseReq('management');
+    (req.context as any).currentuser.client.role = ROLES.MANAGER;
+    (req.context as any).currentuser.employeeInfo = undefined;
+
+    allowed(await run(remove(), req));
+    expect((req.container as any).cradle.leaseDAO.findFirst).not.toHaveBeenCalled();
   });
 });
 

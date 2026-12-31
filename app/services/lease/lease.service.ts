@@ -12,18 +12,23 @@ import { QueueFactory } from '@services/queue';
 import { AuthCache } from '@caching/auth.cache';
 import { UserCache } from '@caching/user.cache';
 import { IUserBasicInfo } from '@dao/interfaces';
+import { InspectionDAO } from '@dao/inspectionDAO';
 import { getSystemBotUserId } from '@utils/systemBot';
 import { PropertyUnitDAO } from '@dao/propertyUnitDAO';
 import { ICurrentUser } from '@interfaces/user.interface';
 import { EventTypes } from '@interfaces/events.interface';
+import { FacilityLedgerDAO } from '@dao/facilityLedgerDAO';
 import { LEASING_CHECK_SELECT } from '@utils/propertyLeasing';
 import { isPaystackReference } from '@utils/paystackReference';
-import { ROLE_GROUPS, IUserRole } from '@shared/constants/roles.constants';
+import { MaintenanceRequestDAO } from '@dao/maintenanceRequestDAO';
+import { InspectionStatus } from '@interfaces/inspection.interface';
 import { PropertyUnitStatusEnum } from '@interfaces/propertyUnit.interface';
 import { IPaymentGatewayProvider } from '@interfaces/subscription.interface';
 import { PropertyTypeManager } from '@services/property/PropertyTypeManager';
 import { IPropertyDocument, SMSMessageType, ICronJob } from '@interfaces/index';
+import { ROLE_GROUPS, IUserRole, ROLES } from '@shared/constants/roles.constants';
 import { SubscriptionService } from '@services/subscription/subscription.service';
+import { MaintenanceRequestStatus } from '@interfaces/maintenanceRequest.interface';
 import { DEFAULT_LATE_FEE_GRACE_DAYS, FinancialCalculator } from '@utils/financial';
 import { getUidsByUserId, getUserIdsByUid } from '@services/property/propertyHelpers';
 import { ProcessedWebhookData } from '@services/external/esignature/boldSign.service';
@@ -117,6 +122,7 @@ import {
   handleClosedStatusUpdate,
   calculateRenewalMetadata,
   getLeasePropertyCurrency,
+  DELETABLE_LEASE_STATUSES,
   applyRentFrequencyRules,
   validateAnnualLeaseTerm,
   rejectRestrictedFields,
@@ -145,6 +151,7 @@ const LEASE_RENEWAL_REFS_MISMATCH_MESSAGE =
 
 interface IConstructor {
   paymentGatewayService?: PaymentGatewayService;
+  maintenanceRequestDAO: MaintenanceRequestDAO;
   leaseSignatureService: LeaseSignatureService;
   leaseDocumentService: LeaseDocumentService;
   leaseTemplateService: LeaseTemplateService;
@@ -153,11 +160,13 @@ interface IConstructor {
   notificationService: NotificationService;
   paymentProcessorDAO: PaymentProcessorDAO;
   mediaUploadService: MediaUploadService;
+  facilityLedgerDAO: FacilityLedgerDAO;
   invitationService: InvitationService;
   emitterService: EventEmitterService;
   leasePdfService: LeasePdfService;
   boldSignService: BoldSignService;
   propertyUnitDAO: PropertyUnitDAO;
+  inspectionDAO: InspectionDAO;
   invitationDAO: InvitationDAO;
   mailerService: MailService;
   queueFactory: QueueFactory;
@@ -202,6 +211,9 @@ export class LeaseService {
   private readonly leasePdfService: LeasePdfService;
   private readonly smsService: SMSService;
   private readonly paymentDAO: PaymentDAO;
+  private readonly inspectionDAO: InspectionDAO;
+  private readonly facilityLedgerDAO: FacilityLedgerDAO;
+  private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly paymentGatewayService?: PaymentGatewayService;
   private readonly userCache: UserCache;
   private readonly authCache?: AuthCache;
@@ -209,6 +221,9 @@ export class LeaseService {
 
   constructor({
     boldSignService,
+    facilityLedgerDAO,
+    inspectionDAO,
+    maintenanceRequestDAO,
     clientDAO,
     emitterService,
     invitationDAO,
@@ -263,6 +278,9 @@ export class LeaseService {
     this.leaseSignatureService = leaseSignatureService;
     this.smsService = smsService;
     this.paymentDAO = paymentDAO;
+    this.inspectionDAO = inspectionDAO;
+    this.facilityLedgerDAO = facilityLedgerDAO;
+    this.maintenanceRequestDAO = maintenanceRequestDAO;
     this.paymentProcessorDAO = paymentProcessorDAO;
     this.paymentGatewayService = paymentGatewayService;
     this.userCache = userCache;
@@ -850,7 +868,9 @@ export class LeaseService {
       // The feed names staff and shows approval and rejection notes, so tenants don't get it
       response.activity = userRole === IUserRole.TENANT ? [] : constructActivityFeed(lease);
       response.timeline = buildLeaseTimeline(lease);
-      response.permissions = getUserPermissions(lease, cxt.currentuser!);
+      response.permissions = getUserPermissions(lease, cxt.currentuser!, {
+        isUnderUserControl: await this.isLeaseUnderUserControl(lease, cxt.currentuser!),
+      });
       response.financialSummary = calculateFinancialSummary(lease, leasePayments || []);
 
       const pendingChangesPreview = generatePendingChangesPreview(lease, cxt.currentuser!);
@@ -1337,8 +1357,7 @@ export class LeaseService {
 
     preventTenantConflict(userId, lease.tenantId as any);
 
-    // Only DRAFT and CANCELLED leases can be deleted
-    if (lease.status !== LeaseStatus.DRAFT && lease.status !== LeaseStatus.CANCELLED) {
+    if (!DELETABLE_LEASE_STATUSES.includes(lease.status as LeaseStatus)) {
       throw new ValidationRequestError({
         message: `Cannot delete ${lease.status} lease`,
         errorInfo: {
@@ -1346,6 +1365,14 @@ export class LeaseService {
             `Only DRAFT and CANCELLED leases can be deleted. This lease has status: ${lease.status}. Please cancel the lease first if you want to remove it.`,
           ],
         },
+      });
+    }
+
+    const openCases = await this.findOpenCasesForLease(cuid, lease);
+    if (openCases.length > 0) {
+      throw new ValidationRequestError({
+        message: 'Cannot delete a lease with open items',
+        errorInfo: { openCases },
       });
     }
 
@@ -1372,6 +1399,98 @@ export class LeaseService {
       data: true,
       message: t('common.success.deleted', { resource: 'Lease' }),
     };
+  }
+
+  /**
+   * Staff only: whether the lease is theirs to manage — they manage or are assigned to its
+   * property, or created it. Mirrors requireLeasePermission, which enforces it on writes.
+   */
+  private async isLeaseUnderUserControl(
+    lease: ILeaseDocument,
+    currentuser: ICurrentUser
+  ): Promise<boolean> {
+    if (currentuser.client.role !== ROLES.STAFF) return false;
+    if (lease.createdBy?.toString() === currentuser.sub) return true;
+
+    const propertyId = (lease.property?.id as any)?._id ?? lease.property?.id;
+    if (!propertyId) return false;
+    const property = await this.propertyDAO.findFirst(
+      { _id: propertyId, cuid: lease.cuid, deletedAt: null },
+      { projection: { managedBy: 1, assignedStaff: 1 } }
+    );
+    return (
+      property?.managedBy?.toString() === currentuser.sub ||
+      (property?.assignedStaff ?? []).some((staffId) => staffId.toString() === currentuser.sub)
+    );
+  }
+
+  /**
+   * Records still in progress against a lease that deleting it would orphan: unsettled
+   * payments or refunds, unfinished inspections, open service requests for the tenant's
+   * unit, a facility wallet balance, or a renewal in progress. One line per kind found.
+   */
+  private async findOpenCasesForLease(cuid: string, lease: ILeaseDocument): Promise<string[]> {
+    const [openPayments, openInspections, openServiceRequests, walletBalance, openRenewal] =
+      await Promise.all([
+        this.paymentDAO.countDocuments({
+          cuid,
+          lease: lease._id,
+          deletedAt: null,
+          status: {
+            $in: [
+              PaymentRecordStatus.PENDING,
+              PaymentRecordStatus.OVERDUE,
+              PaymentRecordStatus.FAILED,
+              PaymentRecordStatus.PROCESSING,
+              PaymentRecordStatus.PENDING_REFUND,
+            ],
+          },
+        }),
+        this.inspectionDAO.countDocuments({
+          cuid,
+          leaseId: lease._id,
+          deletedAt: null,
+          status: {
+            $in: [
+              InspectionStatus.SCHEDULED,
+              InspectionStatus.IN_PROGRESS,
+              InspectionStatus.SUBMITTED,
+              InspectionStatus.PENDING_REVIEW,
+              InspectionStatus.DISPUTED,
+            ],
+          },
+        }),
+        lease.tenantId
+          ? this.maintenanceRequestDAO.countDocuments({
+              cuid,
+              tenantId: lease.tenantId,
+              propertyId: lease.property?.id,
+              ...(lease.property?.unitId && { propertyUnitId: lease.property.unitId }),
+              deletedAt: null,
+              status: {
+                $in: [
+                  MaintenanceRequestStatus.PENDING,
+                  MaintenanceRequestStatus.OPEN,
+                  MaintenanceRequestStatus.ASSIGNED,
+                  MaintenanceRequestStatus.IN_PROGRESS,
+                  MaintenanceRequestStatus.AWAITING_INVOICE,
+                ],
+              },
+            })
+          : 0,
+        this.facilityLedgerDAO.getBalance(cuid, lease.luid),
+        this.leaseDAO.findOpenRenewalForLease(cuid, lease._id.toString()),
+      ]);
+
+    const openCases: string[] = [];
+    if (openPayments > 0) openCases.push(`${openPayments} unsettled payment(s) or refund(s)`);
+    if (openInspections > 0) openCases.push(`${openInspections} inspection(s) not yet finished`);
+    if (openServiceRequests > 0) openCases.push(`${openServiceRequests} open service request(s)`);
+    // Either direction blocks: money owed by the tenant, or a credit still owed back to them
+    if (walletBalance !== 0)
+      openCases.push('a facility wallet balance (owing or credit) to settle');
+    if (openRenewal) openCases.push('a renewal in progress');
+    return openCases;
   }
 
   /**

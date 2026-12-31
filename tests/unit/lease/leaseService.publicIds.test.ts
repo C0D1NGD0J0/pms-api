@@ -89,6 +89,9 @@ describe('LeaseService — public id resolution', () => {
     };
 
     leaseService = new LeaseService({
+      maintenanceRequestDAO: {} as any,
+      facilityLedgerDAO: {} as any,
+      inspectionDAO: {} as any,
       paymentProcessorDAO: { findFirst: jest.fn() } as any,
       subscriptionService: mockSubscriptionService as any,
       leaseDAO,

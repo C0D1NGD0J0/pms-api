@@ -1371,36 +1371,51 @@ export const calculateNextAnnualPaymentDate = (
   return nextPayment.toDate();
 };
 
+/** Only these leases can be deleted; LeaseService.deleteLease and getUserPermissions share it. */
+export const DELETABLE_LEASE_STATUSES: LeaseStatus[] = [LeaseStatus.DRAFT, LeaseStatus.CANCELLED];
+
 /**
- * Get user permissions for a lease based on role
+ * What the current user may do with a lease. Managers and above act on any lease; management
+ * staff only on leases under their control (`isUnderUserControl`: they manage or are assigned
+ * to the lease's property, or created the lease). Staff edits still go to a manager for approval.
  */
-export const getUserPermissions = (lease: ILeaseDocument, user: any): any => {
+export const getUserPermissions = (
+  lease: ILeaseDocument,
+  user: any,
+  { isUnderUserControl = false }: { isUnderUserControl?: boolean } = {}
+): any => {
   const role = convertUserRoleToEnum(user.client.role);
 
   const isSuperAdmin = role === IUserRole.SUPER_ADMIN || role === IUserRole.ROOT_ADMIN;
   const isAdmin = role === IUserRole.ADMIN;
   const isManager = role === IUserRole.MANAGER;
   const isStaff = role === IUserRole.STAFF;
+  const isManagerOrAbove = isSuperAdmin || isAdmin || isManager;
+  const isManagementStaffInControl =
+    isStaff && user.employeeInfo?.department === 'management' && isUnderUserControl;
+  const canManageLease = isManagerOrAbove || isManagementStaffInControl;
 
   const isClosed = [LeaseStatus.TERMINATED, LeaseStatus.CANCELLED, LeaseStatus.EXPIRED].includes(
     lease.status as LeaseStatus
   );
+  // Open payments/inspections are checked by LeaseService.deleteLease itself
+  const isDeletableStatus = DELETABLE_LEASE_STATUSES.includes(lease.status as LeaseStatus);
 
   // Closed leases: only super-admins can edit (limited to internalNotes)
-  const canEdit = isClosed ? isSuperAdmin : isSuperAdmin || isAdmin || isManager;
+  const canEdit = isClosed ? isSuperAdmin : canManageLease;
 
   return {
     canEdit,
     limitedEdit: isClosed && isSuperAdmin,
-    canDelete: isSuperAdmin || isAdmin,
-    canTerminate: isSuperAdmin || isAdmin || isManager,
-    canActivate: isSuperAdmin || isAdmin || isManager,
+    canDelete: canManageLease && isDeletableStatus,
+    canTerminate: isManagerOrAbove,
+    canActivate: isManagerOrAbove,
     canDownload: true,
     canViewDocuments: true,
-    canUploadDocuments: isSuperAdmin || isAdmin || isManager || isStaff,
-    canViewActivity: isSuperAdmin || isAdmin || isManager || isStaff,
+    canUploadDocuments: isManagerOrAbove || isStaff,
+    canViewActivity: isManagerOrAbove || isStaff,
     canViewFinancials: true,
-    canManageSignatures: isSuperAdmin || isAdmin || isManager,
+    canManageSignatures: isManagerOrAbove,
     canGeneratePDF: true,
   };
 };

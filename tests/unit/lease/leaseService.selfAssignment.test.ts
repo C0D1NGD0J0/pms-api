@@ -114,6 +114,9 @@ describe('LeaseService - Tenant Self-Assignment Prevention', () => {
     } as any;
 
     leaseService = new LeaseService({
+      maintenanceRequestDAO: {} as any,
+      facilityLedgerDAO: {} as any,
+      inspectionDAO: {} as any,
       paymentProcessorDAO: { findFirst: jest.fn() } as any,
       subscriptionService: mockSubscriptionService as any,
       leaseDAO: mockLeaseDAO,
@@ -544,6 +547,9 @@ describe('LeaseService - Tenant Self-Assignment Prevention', () => {
     beforeEach(() => {
       // Provide full leaseCache mock required by getFilteredLeases
       leaseService = new LeaseService({
+        maintenanceRequestDAO: {} as any,
+        facilityLedgerDAO: {} as any,
+        inspectionDAO: {} as any,
         paymentProcessorDAO: { findFirst: jest.fn() } as any,
         subscriptionService: mockSubscriptionService as any,
         leaseDAO: mockLeaseDAO,

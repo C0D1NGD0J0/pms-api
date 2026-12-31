@@ -6,12 +6,14 @@ import { LeaseService } from '@services/lease/lease.service';
 import { ValidationRequestError } from '@shared/customErrors';
 import { VendorService } from '@services/vendor/vendor.service';
 import { LeasePdfService } from '@services/lease/leasePdf.service';
+import { InspectionStatus } from '@interfaces/inspection.interface';
 import { LeaseRenewalService } from '@services/lease/leaseRenewal.service';
 import { PermissionService } from '@services/permission/permission.service';
 import { InvitationService } from '@services/invitation/invitation.service';
 import { LeaseDocumentService } from '@services/lease/leaseDocument.service';
 import { LeaseSignatureService } from '@services/lease/leaseSignature.service';
 import { EventEmitterService } from '@services/eventEmitter/eventsEmitter.service';
+import { MaintenanceRequestStatus } from '@interfaces/maintenanceRequest.interface';
 import { ILeaseESignatureStatusEnum, LeaseStatus, LeaseType } from '@interfaces/lease.interface';
 import {
   PaymentRecordStatus,
@@ -1496,6 +1498,88 @@ describe('LeaseService Integration Tests - Write Operations', () => {
       ).rejects.toMatchObject({
         errorInfo: { openCases: ['1 unsettled payment(s) or refund(s)'] },
       });
+      const stillThere = await Lease.findOne({ luid: lease.luid });
+      expect(stillThere?.deletedAt).toBeFalsy();
+    });
+
+    // Raw inserts: findOpenCasesForLease only reads the fields it filters on
+    it.each([
+      [
+        'an unfinished inspection',
+        '1 inspection(s) not yet finished',
+        (lease: any) =>
+          Inspection.collection.insertOne({
+            cuid: lease.cuid,
+            leaseId: lease._id,
+            status: InspectionStatus.SCHEDULED,
+            deletedAt: null,
+          }),
+      ],
+      [
+        "an open service request on the tenant's unit",
+        '1 open service request(s)',
+        (lease: any) =>
+          MaintenanceRequest.collection.insertOne({
+            cuid: lease.cuid,
+            tenantId: lease.tenantId,
+            propertyId: lease.property.id,
+            status: MaintenanceRequestStatus.IN_PROGRESS,
+            deletedAt: null,
+          }),
+      ],
+      [
+        'a facility wallet credit',
+        'a facility wallet balance (owing or credit) to settle',
+        (lease: any) =>
+          FacilityLedgerEntry.collection.insertOne({
+            cuid: lease.cuid,
+            accountId: lease.luid,
+            amountInCents: -2500,
+            deletedAt: null,
+          }),
+      ],
+      [
+        'a renewal in progress',
+        'a renewal in progress',
+        (lease: any) =>
+          Lease.collection.insertOne({
+            cuid: lease.cuid,
+            luid: `renewal-${Date.now()}`,
+            previousLeaseId: lease._id,
+            status: LeaseStatus.DRAFT_RENEWAL,
+            deletedAt: null,
+          }),
+      ],
+    ])('should block deletion of a draft lease with %s', async (_label, openCase, addOpenItem) => {
+      const client = await createTestClient();
+      const manager = await createTestManagerUser(client.cuid, client._id);
+      const tenant = await createTestTenantUser(client.cuid, client._id);
+      const property = await createTestProperty(client.cuid, client._id);
+
+      const lease = await Lease.create({
+        luid: `lease-${Date.now()}`,
+        cuid: client.cuid,
+        tenantId: tenant._id,
+        property: { id: property._id, address: property.address.fullAddress },
+        duration: { startDate: new Date('2025-01-01'), endDate: new Date('2026-01-01') },
+        fees: {
+          rentAmount: 150000,
+          securityDeposit: 300000,
+          rentDueDay: 1,
+          currency: 'USD',
+          acceptedPaymentMethod: 'e-transfer',
+        },
+        status: LeaseStatus.DRAFT,
+        approvalStatus: 'draft',
+        type: LeaseType.FIXED_TERM,
+        leaseNumber: `LEASE-${Date.now()}`,
+        createdBy: manager._id,
+      });
+      await addOpenItem(lease);
+
+      await expect(
+        leaseService.deleteLease(client.cuid, lease.luid, manager._id.toString())
+      ).rejects.toMatchObject({ errorInfo: { openCases: [openCase] } });
       const stillThere = await Lease.findOne({ luid: lease.luid });
       expect(stillThere?.deletedAt).toBeFalsy();
     });

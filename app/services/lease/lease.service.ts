@@ -122,6 +122,7 @@ import {
   handleClosedStatusUpdate,
   calculateRenewalMetadata,
   getLeasePropertyCurrency,
+  DELETABLE_LEASE_STATUSES,
   applyRentFrequencyRules,
   validateAnnualLeaseTerm,
   rejectRestrictedFields,
@@ -149,8 +150,8 @@ const LEASE_RENEWAL_REFS_MISMATCH_MESSAGE =
   'A renewal keeps the property, unit and tenant of the lease being renewed';
 
 interface IConstructor {
-  maintenanceRequestDAO?: MaintenanceRequestDAO;
   paymentGatewayService?: PaymentGatewayService;
+  maintenanceRequestDAO: MaintenanceRequestDAO;
   leaseSignatureService: LeaseSignatureService;
   leaseDocumentService: LeaseDocumentService;
   leaseTemplateService: LeaseTemplateService;
@@ -159,13 +160,13 @@ interface IConstructor {
   notificationService: NotificationService;
   paymentProcessorDAO: PaymentProcessorDAO;
   mediaUploadService: MediaUploadService;
-  facilityLedgerDAO?: FacilityLedgerDAO;
+  facilityLedgerDAO: FacilityLedgerDAO;
   invitationService: InvitationService;
   emitterService: EventEmitterService;
   leasePdfService: LeasePdfService;
   boldSignService: BoldSignService;
   propertyUnitDAO: PropertyUnitDAO;
-  inspectionDAO?: InspectionDAO;
+  inspectionDAO: InspectionDAO;
   invitationDAO: InvitationDAO;
   mailerService: MailService;
   queueFactory: QueueFactory;
@@ -210,9 +211,9 @@ export class LeaseService {
   private readonly leasePdfService: LeasePdfService;
   private readonly smsService: SMSService;
   private readonly paymentDAO: PaymentDAO;
-  private readonly inspectionDAO?: InspectionDAO;
-  private readonly facilityLedgerDAO?: FacilityLedgerDAO;
-  private readonly maintenanceRequestDAO?: MaintenanceRequestDAO;
+  private readonly inspectionDAO: InspectionDAO;
+  private readonly facilityLedgerDAO: FacilityLedgerDAO;
+  private readonly maintenanceRequestDAO: MaintenanceRequestDAO;
   private readonly paymentGatewayService?: PaymentGatewayService;
   private readonly userCache: UserCache;
   private readonly authCache?: AuthCache;
@@ -1356,8 +1357,7 @@ export class LeaseService {
 
     preventTenantConflict(userId, lease.tenantId as any);
 
-    // Only DRAFT and CANCELLED leases can be deleted
-    if (lease.status !== LeaseStatus.DRAFT && lease.status !== LeaseStatus.CANCELLED) {
+    if (!DELETABLE_LEASE_STATUSES.includes(lease.status as LeaseStatus)) {
       throw new ValidationRequestError({
         message: `Cannot delete ${lease.status} lease`,
         errorInfo: {
@@ -1446,7 +1446,7 @@ export class LeaseService {
             ],
           },
         }),
-        this.inspectionDAO?.countDocuments({
+        this.inspectionDAO.countDocuments({
           cuid,
           leaseId: lease._id,
           deletedAt: null,
@@ -1459,8 +1459,8 @@ export class LeaseService {
               InspectionStatus.DISPUTED,
             ],
           },
-        }) ?? 0,
-        lease.tenantId && this.maintenanceRequestDAO
+        }),
+        lease.tenantId
           ? this.maintenanceRequestDAO.countDocuments({
               cuid,
               tenantId: lease.tenantId,
@@ -1478,7 +1478,7 @@ export class LeaseService {
               },
             })
           : 0,
-        this.facilityLedgerDAO?.getBalance(cuid, lease.luid) ?? 0,
+        this.facilityLedgerDAO.getBalance(cuid, lease.luid),
         this.leaseDAO.findOpenRenewalForLease(cuid, lease._id.toString()),
       ]);
 
@@ -1486,7 +1486,9 @@ export class LeaseService {
     if (openPayments > 0) openCases.push(`${openPayments} unsettled payment(s) or refund(s)`);
     if (openInspections > 0) openCases.push(`${openInspections} inspection(s) not yet finished`);
     if (openServiceRequests > 0) openCases.push(`${openServiceRequests} open service request(s)`);
-    if (walletBalance !== 0) openCases.push('a facility wallet balance that has not been settled');
+    // Either direction blocks: money owed by the tenant, or a credit still owed back to them
+    if (walletBalance !== 0)
+      openCases.push('a facility wallet balance (owing or credit) to settle');
     if (openRenewal) openCases.push('a renewal in progress');
     return openCases;
   }

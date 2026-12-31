@@ -1371,6 +1371,9 @@ export const calculateNextAnnualPaymentDate = (
   return nextPayment.toDate();
 };
 
+/** Only these leases can be deleted; LeaseService.deleteLease and getUserPermissions share it. */
+export const DELETABLE_LEASE_STATUSES: LeaseStatus[] = [LeaseStatus.DRAFT, LeaseStatus.CANCELLED];
+
 /**
  * What the current user may do with a lease. Managers and above act on any lease; management
  * staff only on leases under their control (`isUnderUserControl`: they manage or are assigned
@@ -1395,10 +1398,8 @@ export const getUserPermissions = (
   const isClosed = [LeaseStatus.TERMINATED, LeaseStatus.CANCELLED, LeaseStatus.EXPIRED].includes(
     lease.status as LeaseStatus
   );
-  // Matches LeaseService.deleteLease; open payments/inspections are checked when deleting
-  const isDeletableStatus = [LeaseStatus.CANCELLED, LeaseStatus.DRAFT].includes(
-    lease.status as LeaseStatus
-  );
+  // Open payments/inspections are checked by LeaseService.deleteLease itself
+  const isDeletableStatus = DELETABLE_LEASE_STATUSES.includes(lease.status as LeaseStatus);
 
   // Closed leases: only super-admins can edit (limited to internalNotes)
   const canEdit = isClosed ? isSuperAdmin : canManageLease;

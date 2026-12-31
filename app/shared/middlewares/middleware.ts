@@ -1074,6 +1074,8 @@ export const requireLeasePermission = (action: PermissionAction | string) => {
       scope: PermissionScope.ANY,
       context: { clientId: currentuser.client.cuid, userId: currentuser.sub },
     });
+    // Only staff can fall back to :assigned. Any other role gets no assignees, so the check
+    // below runs at :any scope and denies them unless they hold it.
     if (holdsAnyScope || currentuser.client.role !== ROLES.STAFF) return {};
 
     const lease = await leaseDAO.findFirst(

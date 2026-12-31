@@ -35,7 +35,7 @@
       "property": ["create:mine", "delete:mine", "list:any", "read:any", "update:any"],
       "tenant": ["create:any", "read:any", "update:any", "list:any"],
       "vendor": ["create:any", "read:any", "update:any", "list:any"],
-      "lease": ["create:any", "list:any", "read:any", "update:any"],
+      "lease": ["create:any", "list:any", "read:any", "update:any", "delete:any"],
       "guest_pass": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
       "inspection": [
         "create:any",
@@ -118,7 +118,7 @@
             "list:any",
             "stats:any"
           ],
-          "lease": ["create:any", "read:any", "update:any", "delete:any", "list:any"],
+          "lease": ["create:any", "read:any", "update:assigned", "delete:assigned", "list:any"],
           "tenant": ["read:any", "update:any", "list:any"],
           "payment": ["read:any", "list:any", "create:any"],
           "user": ["read:any", "update:any", "list:any", "read:mine", "update:mine", "delete:mine"],

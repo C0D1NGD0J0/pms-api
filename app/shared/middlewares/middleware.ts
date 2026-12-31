@@ -3,6 +3,7 @@ import { container } from '@di/index';
 import { t } from '@shared/languages';
 import { UAParser } from 'ua-parser-js';
 import ProfileDAO from '@dao/profileDAO';
+import { LeaseDAO } from '@dao/leaseDAO';
 import { PropertyDAO } from '@dao/propertyDAO';
 import { AuthCache } from '@caching/auth.cache';
 import { ClamScannerService, envVariables } from '@shared/config';
@@ -1046,6 +1047,55 @@ export const requirePropertyPermission = (action: PermissionAction | string) => 
       };
     }
     return { resourceId: pid, ownerId: managedBy, assignedUsers };
+  });
+};
+
+/**
+ * Lease writes (update, delete, lifecycle). Staff hold lease grants as :assigned, so they may
+ * only act on leases under their control: they manage the lease's property, are assigned to
+ * it, or created the lease. Roles holding :any skip the lookup.
+ */
+export const requireLeasePermission = (action: PermissionAction | string) => {
+  return requirePermissionWithContext(PermissionResource.LEASE, action, async (req: Request) => {
+    const { luid, cuid } = req.params;
+    if (!luid || !cuid) return {};
+
+    const { leaseDAO, propertyDAO, permissionService } = (req as AppRequest).container.cradle as {
+      permissionService: PermissionService;
+      propertyDAO: PropertyDAO;
+      leaseDAO: LeaseDAO;
+    };
+    const currentuser = (req as AppRequest).context.currentuser!;
+    const { granted: holdsAnyScope } = await permissionService.checkPermission({
+      role: currentuser.client.role,
+      department: currentuser.employeeInfo?.department,
+      resource: PermissionResource.LEASE,
+      action: action as string,
+      scope: PermissionScope.ANY,
+      context: { clientId: currentuser.client.cuid, userId: currentuser.sub },
+    });
+    if (holdsAnyScope || currentuser.client.role !== ROLES.STAFF) return {};
+
+    const lease = await leaseDAO.findFirst(
+      { luid, cuid, deletedAt: null },
+      { projection: { property: 1, createdBy: 1 } }
+    );
+    if (!lease) return {};
+
+    const property = lease.property?.id
+      ? await propertyDAO.findFirst(
+          { _id: lease.property.id, cuid, deletedAt: null },
+          { projection: { managedBy: 1, assignedStaff: 1 } }
+        )
+      : null;
+
+    const assignedUsers = [
+      ...(property?.assignedStaff ?? []).map((staffId) => staffId.toString()),
+      property?.managedBy?.toString(),
+      lease.createdBy?.toString(),
+    ].filter((userId): userId is string => !!userId);
+
+    return { assignedUsers };
   });
 };
 

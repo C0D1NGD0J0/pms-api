@@ -9,6 +9,7 @@ import { UtilsValidations, LeaseValidations, validateRequest } from '@shared/val
 import {
   requireActiveSubscription,
   subscriptionEntitlements,
+  requireLeasePermission,
   requireVerifiedClient,
   requireNotSuspended,
   requireActiveTenant,
@@ -217,7 +218,7 @@ router
   )
   .patch(
     basicLimiter(),
-    requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+    requireLeasePermission(PermissionAction.UPDATE),
     requireActiveSubscription,
     diskUpload(['leaseDocument[*].file']),
     scanFile,
@@ -233,7 +234,7 @@ router
   )
   .delete(
     basicLimiter(),
-    requirePermission(PermissionResource.LEASE, PermissionAction.DELETE),
+    requireLeasePermission(PermissionAction.DELETE),
     validateRequest({
       params: UtilsValidations.cuid.merge(UtilsValidations.luid),
     }),
@@ -248,7 +249,7 @@ router.post(
   '/:cuid/:luid/activate',
   // Manually activate a lease signed outside e-signature (multipart: signedDocument PDF + fields)
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireActiveTenant(),
   requireRole([ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.MANAGER]),
   requireVerifiedClient,
@@ -270,7 +271,7 @@ router.post(
   '/:cuid/:luid/terminate',
   // Terminate lease early (tenant moves out before end date)
   basicLimiter({ max: 5, windowMs: 15 * 60 * 1000 }),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireActiveTenant(),
   requireActiveSubscription,
   idempotency,
@@ -290,7 +291,7 @@ router
   .post(
     // Upload additional lease document (e.g., addendum, manual signed copy)
     basicLimiter(),
-    requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+    requireLeasePermission(PermissionAction.UPDATE),
     diskUpload(['document']),
     scanFile,
     idempotency,
@@ -317,7 +318,7 @@ router
   .delete(
     // Remove lease document
     basicLimiter(),
-    requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+    requireLeasePermission(PermissionAction.UPDATE),
     validateRequest({
       params: UtilsValidations.cuid.merge(UtilsValidations.luid),
     }),
@@ -333,7 +334,7 @@ router
   .post(
     // Send for e-signature OR cancel signing (manual signing goes through /activate)
     basicLimiter({ max: 10, windowMs: 15 * 60 * 1000 }),
-    requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+    requireLeasePermission(PermissionAction.UPDATE),
     requireActiveTenant(),
     subscriptionEntitlements,
     requireActiveSubscription,
@@ -450,7 +451,7 @@ router.post(
 router.patch(
   '/:cuid/:luid/vacate-request',
   basicLimiter(),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireActiveSubscription,
   validateRequest({
     params: UtilsValidations.cuid.merge(UtilsValidations.luid),
@@ -483,7 +484,7 @@ router.post(
 router.patch(
   '/:cuid/:luid/renewal-request',
   basicLimiter(),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireRole([ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.MANAGER]),
   requireActiveSubscription,
   validateRequest({
@@ -529,7 +530,7 @@ router.post(
 router.post(
   '/:cuid/:luid/approve',
   basicLimiter(),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireActiveSubscription,
   validateRequest({
     params: UtilsValidations.cuid.merge(UtilsValidations.luid),
@@ -544,7 +545,7 @@ router.post(
 router.post(
   '/:cuid/:luid/reject',
   basicLimiter(),
-  requirePermission(PermissionResource.LEASE, PermissionAction.UPDATE),
+  requireLeasePermission(PermissionAction.UPDATE),
   requireActiveSubscription,
   validateRequest({
     params: UtilsValidations.cuid.merge(UtilsValidations.luid),
